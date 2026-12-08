@@ -1,0 +1,21 @@
+# Profile: no egress; everything via the gateway. For sensitive data or bulk untrusted content.
+# PENDING(phase0 item 7): ZeroClaw config template (profiles/templates/sealed.config.toml).
+network: sealed            # ap-sealed (--internal): only the gateway is reachable
+runtime: runsc
+memory: 1g
+pids: 256
+models:
+  default: claude-sonnet-5-5
+budget:
+  tokens_per_day: 1000000
+autonomy: supervised
+channel: telegram
+telegram_token: gateway    # sealed has no egress, so this must go through the gateway
+tools:
+  builtin: [shell, file_read, file_write, file_edit, glob_search, content_search,
+            memory_recall, memory_store, memory_forget, git_operations,
+            ask_user, escalate_to_human]
+  approval_required: [shell, file_write, file_edit]
+  disabled: [web_fetch, web_search_tool, http_request, file_download, browser]
+mcp_tools: [fetch, search] # served by gateway backends on ap-mcp (to be built)
+fetch_domains: []          # TODO: allowlist policy for sealed fetch

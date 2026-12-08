@@ -1,0 +1,46 @@
+# agentgateway config template. agentctl renders it to /var/lib/agentplane/gateway/config.yaml.
+# Based on the working spike config (agentgateway v1.8.1).
+# ${...} are placeholders. PENDING(phase0 item 5): whether agentgateway reads env vars or files natively,
+# or agentctl must render the secrets in at start time.
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+config:
+  session:
+    key: "${GATEWAY_SESSION_KEY}"        # random 32-byte hex, generated once and kept in secrets/
+  logging:
+    format: json
+    fields:
+      add:
+        tool_args: 'mcp.tool.arguments'  # startup-only setting; needs a restart to change
+
+llm:
+  port: 4000
+  # PENDING(phase0 items 1-2): per-agent API keys + token budgets on this listener.
+  models:
+  - name: "claude-*"
+    provider: anthropic
+    params:
+      apiKey: "${ANTHROPIC_API_KEY}"
+      baseUrl: "https://api.anthropic.com/v1"   # must end in /v1
+  # PENDING(phase0 item 4): OpenCode Go endpoint / API shape.
+  # - name: "opencode-*"
+  #   provider: openAI
+  #   params:
+  #     apiKey: "${OPENCODE_GO_API_KEY}"
+  #     baseUrl: "TODO"
+
+mcp:
+  port: 3000
+  policies:
+    apiKey:
+      mode: strict
+      keys:
+      # Rendered by agentctl: one entry per agent.
+      # - key: "${AGENT_TOKEN_<name>}"
+      #   metadata: {user: "<name>", profile: "<profile>"}
+    mcpAuthorization:
+      rules:
+      # Rendered by agentctl from each profile's mcp_tools allowlist, e.g.
+      # 'jwt.sub == "assistant" && mcp.tool.name in ["fetch"]'   (TODO: exact CEL on apiKey metadata)
+  targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists
+
+# PENDING(phase0 item 3): Telegram route on :4100 (if the token is held by the gateway).

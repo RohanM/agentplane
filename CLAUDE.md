@@ -1,0 +1,20 @@
+# CLAUDE.md
+
+Infrastructure-as-code for a single-host agent plane. Read `README.md`, then `docs/architecture.md` and `docs/decisions/`.
+
+## Invariants (do not break without a new ADR)
+
+- No real secrets in this repo, in agent images, or in agent containers. Secrets live only in `/etc/agentplane/secrets/` and are mounted into the gateway alone.
+- Never mount `/var/run/docker.sock` into any agent or the gateway.
+- Every agent container runs with `--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-privileges`, as a non-root user, with memory and pids limits.
+- `agentctl` accepts only fixed subcommands and validated names. Never pass free-form arguments through to `docker`.
+- All versions and checksums are in `versions.env`. Never use `latest`.
+- `install.sh` must stay idempotent, and must support `--check`.
+- Site-specific values (IDs, hostnames, subnets) go in the site config, not in the repo.
+
+## Working here
+
+- Claude runs as the unprivileged user, which is not in the `docker` group. Privileged steps are run by the human (`! sudo …`), or through `sudo -u agentplane agentctl`.
+- Shell: bash with `set -euo pipefail`. Run `shellcheck` on scripts before committing.
+- Unverified assumptions are marked `PENDING(phase0)` or `TODO`.
+- Record decisions as short ADRs in `docs/decisions/NNNN-title.md`: context, decision, consequences.

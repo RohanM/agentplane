@@ -1,0 +1,238 @@
+# agentplane: architecture and roadmap
+
+Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recorded in `decisions/`. Host: Ubuntu 24.04, 8 cores, ~8 GB usable RAM, KVM available.
+
+## 1. Goals
+
+- Run ZeroClaw as a Telegram-driven agent that **holds no real LLM or service secrets**. It holds its own gateway token, plus at most the Telegram bot token (see Phase 0).
+- All **credentialed** traffic (LLM providers, MCP backends with keys) goes through one gateway (agentgateway). The gateway injects credentials, enforces allowlists, logs calls and counts tokens.
+- Each agent profile chooses its network mode. `web` allows guarded internet egress. `sealed` has no egress, and everything goes through the gateway (§3).
+- Keep the shape of the "infinite agent plane": agents are disposable OCI containers, each with its own identity (token), budget and tool allowlist. The isolation runtime can be swapped (runc → gVisor → Kata/Firecracker) without changing anything else.
+- `rohan` stays unprivileged. A dedicated `agentplane` user owns the stack, and `rohan` drives it through a narrow `agentctl` command.
+
+## 2. Decisions so far
+
+| Topic | Decision |
+|---|---|
+| Isolation runtime | Docker + gVisor (`runsc`). Agent image kept runtime-agnostic. |
+| Docker access | Only the `agentplane` system user is in the `docker` group. `rohan` uses `sudo -u agentplane agentctl …`. |
+| Gateway | agentgateway (Rust, ~35–45 MB RSS) for both the LLM and MCP routes. LiteLLM only if budget caps turn out to need it. |
+| LLM providers | Anthropic (native Messages API via gateway), OpenCode Go (OpenAI-compatible, to verify). |
+| Channel | Telegram (long polling, outbound only, so no ingress needed). |
+| Network mode | Per profile. The first assistant uses **`web`**: egress allowed, but private/LAN/host ranges are firewalled and DNS is logged. `sealed` is kept for sensitive agents. |
+| Telegram token | Gateway or agent: decided in Phase 0. |
+| Approvals | Over Telegram: ZeroClaw posts `APPROVAL REQUIRED [token]`, and you reply `token yes/no`. |
+| MCP transport | ZeroClaw `transport="http"` → agentgateway Streamable HTTP. (`sse` failed in the spike.) |
+| Budgets | Verify agentgateway token/rate limits first (Phase 0), then decide. |
+
+## 3. Architecture
+
+```
+ rohan ──sudo -u agentplane──► agentctl ──► docker (as agentplane)
+
+  ap-web (bridge, egress allowed)            ap-sealed (--internal, no route out)
+ ┌──────────────────────────────────┐       ┌──────────────────────────────────┐
+ │ zc-assistant  [profile: web]     │       │ zc-<x>  [profile: sealed]        │
+ │  • LLM  → gateway:4000           │       │  • LLM  → gateway:4000           │
+ │  • MCP  → gateway:3000/mcp       │       │  • MCP  → gateway:3000/mcp       │
+ │  • web_fetch/search/http: direct │       │    (fetch/search via MCP)        │
+ │  • Telegram: direct or gateway   │       │  • Telegram → gateway:4100       │
+ │  • DNS → ap-dns (logged)         │       │                                  │
+ └──────┬───────────────────────────┘       └─────────────┬────────────────────┘
+        │  DOCKER-USER firewall: drop RFC1918,            │
+        │  link-local, CGNAT, host, ULA (gateway +        │
+        │  resolver are the only internal exceptions)     │
+        ▼                                                 ▼
+    internet            gateway (agentgateway) ◄── secrets: /etc/agentplane/secrets
+                        on ap-web, ap-sealed, ap-mcp, ap-egress; no host ports
+                              │
+                  Anthropic · OpenCode Go · Telegram · MCP backends (on ap-mcp)
+```
+
+Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`, uid 10001, a memory and pids limit, and only its own `/workspace` + state volumes.
+
+### Network modes
+
+| | `web` | `sealed` |
+|---|---|---|
+| Internet egress | Yes, except private/LAN/host/metadata ranges (firewall) | None (`--internal`) |
+| Secrets in agent | Gateway token (+ maybe Telegram token) | Gateway token only |
+| Built-in `web_fetch`, `web_search_tool`, `http_request` | Work directly | Disabled; replaced by MCP fetch/search behind the gateway |
+| Shell `git clone`, `pip install`, `curl` | Work | Fail |
+| Audit | Gateway logs (LLM/MCP) + DNS query log | Gateway logs everything, with arguments |
+| Use for | General assistant, research, coding with public deps | Sensitive data, bulk untrusted content, credentialed actions |
+
+- In both modes the gateway's ports are reachable only from the agent networks. It **publishes no host ports**, except metrics/admin bound to `127.0.0.1`.
+- **The `web` firewall is the security control, not ZeroClaw's own setting.** `allow_private_hosts=false` covers only ZeroClaw's HTTP tool, not shell `curl`.
+
+## 4. ZeroClaw tools: keep, replace or disable
+
+ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect directly and deliberately ignore proxies (to pin DNS). They work in `web` mode. In `sealed` mode they would fail, so they are disabled there and replaced through the gateway.
+
+| Tool(s) | Plan | Notes |
+|---|---|---|
+| `shell`, `file_read/write/edit`, `glob_search`, `content_search` | **Keep** | Confined to the container's `/workspace`. Keep ZeroClaw's command allow/deny list as defence in depth. The image must include the CLI tools you want the agent to have (git, python3, ripgrep, jq…). |
+| `memory_recall/store/forget` | **Keep** | Stored in the agent's state volume. |
+| `git_operations` | **Keep (local only)** | No push until GitHub is added via the gateway. |
+| `ask_user`, `escalate_to_human` | **Keep** | Routed to Telegram. |
+| `cron_*`, `schedule` | **Keep, review later** | Lets the agent run unattended. Fine inside a sandbox, but watch budgets. |
+| `spawn_subagent`, `delegate` | **Keep for now** | These are in-process children with the *same* container and identity. Truly isolated spawning comes later via the gateway → `agentctl` (Phase 7). |
+| `web_fetch` | **web: keep** · sealed: replace | Sealed: MCP fetch server behind the gateway (e.g. the reference `mcp-server-fetch`). |
+| `web_search_tool` | **web: keep** · sealed: replace | Default provider is DuckDuckGo, which needs no key. If you want a keyed provider (Brave/Tavily), consider an MCP search server behind the gateway even in `web` mode so the key stays out of the agent. |
+| `http_request`, `file_download` | **web: keep, approval-gated** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
+| `browser` | **Disable** | Opt-in anyway. Headless Chromium costs a lot of RAM. Revisit as an MCP Playwright container if needed. |
+| ZeroClaw `sandbox` backend | **`none`** | The container *is* the sandbox. ZeroClaw's docker backend would need the Docker socket, which is never allowed, and firejail/landlock inside gVisor add little. |
+
+Implementation: per profile, in `[tools]`, set `optional` to an explicit list (minimal plus the extras above). For `sealed`, also give the network tools empty allowed-domains lists. Exact keys to be confirmed against `zc-schema.json` (Phase 0).
+
+## 5. Phases
+
+### Phase 0: verification spike #2 (no sudo; use mock upstreams where possible)
+
+Continue in `spike/`. Each item is pass/fail:
+
+1. **Budgets:** agentgateway token-based rate limits / quotas per API key on the LLM route. Can it hard-cap tokens per key per day? If not, can its local rate limit plus provider console caps do the job? → decide on LiteLLM.
+2. **Per-agent identity on the LLM route:** require a per-agent key on `:4000` and check that `agentgateway.user` (or similar) appears in LLM access logs and metrics labels.
+3. **Telegram token: gateway vs agent.** Can the gateway route `/bot<DUMMY>/…` and `/file/bot<DUMMY>/…` → real token (path rewrite with a secret)? Does ZeroClaw's Telegram channel work against a non-Telegram `api_base_url`, including file and media downloads, and does it validate the token format? What does each option cost in setup and risk? Test against a mock. Produce a recommendation.
+4. **OpenCode Go:** confirm the endpoint, auth header and API shape (OpenAI chat-completions?) and whether it supports native tools. Check its terms of service on use via a proxy or by agents.
+5. **Secrets in agentgateway config:** can `apiKey` values come from environment variables or files rather than inline YAML?
+6. **Native tools:** check that ZeroClaw with `native_tools=true` against the Anthropic route sends real tool definitions (the spike saw `tools_count:0` on the custom route).
+7. **ZeroClaw tool config keys:** the exact keys for tool selection, per-tool domain allowlists, sandbox backend `none`, autonomy/approval settings, shell command allow/deny lists, and the Telegram peer group. Draft a `web` profile `config.toml`.
+8. **`web` firewall design:** the exact `DOCKER-USER` / `INPUT` rules (IPv4 and IPv6) to drop private, link-local, CGNAT and host traffic from the `ap-web` subnet while allowing the gateway and resolver. Do these rules apply to gVisor (`runsc`) containers the same way as runc ones? Is Docker's embedded DNS (127.0.0.11) affected? (Research only; applied in Phase 1.)
+9. **DNS logging:** compare CoreDNS and blocky (RAM, query-log format, blocklists) as the `ap-web` resolver, and how to point a container at it.
+
+Phase 1 (Docker/gVisor) must be done before the remaining checks:
+
+10. ZeroClaw image runs under `runsc` with a read-only rootfs and non-root user.
+11. Egress tests:
+    - `web`: internet works; `192.168.x.x`, the Docker host and `169.254.169.254` are blocked; the gateway is reachable.
+    - `sealed`: everything except the gateway fails.
+12. `docker stats` RAM for the gateway, agent, resolver and MCP backends.
+
+### Phase 1: host preparation (privileged; you run these)
+
+Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Idempotent.
+
+1. Install gVisor from its official apt repo. Register `runsc` in `/etc/docker/daemon.json` (`"runtimes": {"runsc": {"path": "/usr/bin/runsc"}}`) and restart Docker.
+2. Create the system user `agentplane` (no login shell, home `/var/lib/agentplane`) and add it to the `docker` group.
+3. Create directories:
+   - `/opt/agentplane/`: images, compose files and configs, owned by root, read-only to `agentplane`
+   - `/etc/agentplane/secrets/`: provider keys, Telegram token and MCP backend keys. `root:agentplane 0640`, mounted into the gateway only.
+   - `/var/lib/agentplane/agents/<id>/{workspace,state}`, owned by uid 10001
+   - `/var/log/agentplane/`: gateway logs
+4. Create the Docker networks with fixed subnets: `ap-web` (bridge), `ap-sealed` (`--internal`), `ap-mcp` (`--internal`) and `ap-egress`.
+5. Install the `web` firewall rules from Phase 0 item 8, persisted via a systemd unit or `iptables-persistent`, so they're re-applied after Docker restarts. Run the resolver container (CoreDNS/blocky) on `ap-web` with query logs written to `/var/log/agentplane/dns.log`.
+6. Install `/usr/local/sbin/agentctl` (root-owned, 0755) and the sudoers drop-in:
+   ```
+   rohan ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl
+   ```
+   This runs as `agentplane`, never as root.
+7. Verify the rules: from a throwaway `runsc` container on `ap-web`, confirm the LAN, host and metadata ranges are blocked and the internet is reachable.
+
+### Phase 2: gateway
+
+- Pin agentgateway by version and image digest, or use the release binary in a minimal image with its checksum verified.
+- Config `/opt/agentplane/gateway/config.yaml`:
+  - `:4000` LLM route: Anthropic (`baseUrl …/v1`) and OpenCode Go. Require a per-agent API key. JSON access logs. Token metrics.
+  - `:3000` MCP: per-agent bearer token, a CEL tool allowlist per agent, and tool arguments logged (a startup-only setting). There are no backends at first. Add `fetch` and `search` on `ap-mcp` when the first `sealed` agent is created, or a keyed search provider is wanted.
+  - `:4100` Telegram route, only if Phase 0 chooses the gateway option (it is always needed for `sealed`).
+  - Budgets/limits per the Phase 0 result.
+  - Metrics on `127.0.0.1:15020` and admin UI on loopback only.
+- Logs go to `/var/log/agentplane/gateway.jsonl`, rotated with logrotate.
+- Run it under a systemd unit (`agentplane-gateway.service`, `User=agentplane`) that runs `docker run`/compose.
+
+### Phase 3: agent image and config
+
+- `Dockerfile`: a slim Debian base. Add the ZeroClaw v0.9.0 release tarball (sha256 pinned), git, python3, ripgrep, jq and ca-certificates. Run as user 10001 with entrypoint `zeroclaw daemon`.
+- The config is generated per agent by `agentctl` from a profile template:
+  - Anthropic provider `uri=http://gateway:4000/…` and a custom `opencode-go` provider, both with `api_key=${AGENT_TOKEN}`. Set `native_tools=true` where supported.
+  - `[[mcp.servers]] name="gw" transport="http" url="http://gateway:3000/mcp"` with header `Authorization=Bearer ${AGENT_TOKEN}`, plus an `mcp_bundles` entry.
+  - `[channels.telegram.home]` with `enabled=true`, and either `api_base_url=http://gateway:4100` or the bot token direct (per Phase 0). `[peer_groups.telegram_home] external_peers=["<your numeric Telegram ID>"]`.
+  - Autonomy: Supervised, with `approval_timeout_secs=300`.
+  - The tool selection from §4 for the profile's network mode, and sandbox `none`.
+- Container flags (`--network` and `--dns` come from the profile):
+  ```
+  --runtime=runsc --network ap-web|ap-sealed [--dns <resolver-ip>] --read-only --tmpfs /tmp
+  --cap-drop ALL --security-opt no-new-privileges --user 10001
+  --memory 1g --pids-limit 256 --restart unless-stopped
+  -v /var/lib/agentplane/agents/<id>/workspace:/workspace
+  -v /var/lib/agentplane/agents/<id>/state:/home/zc/.zeroclaw
+  ```
+- Never mount `/var/run/docker.sock`, `/etc/agentplane` or anything from `/home/rohan`.
+
+### Phase 4: `agentctl`
+
+This is a small bash script (Python later if it grows). It accepts only fixed subcommands and profile names, never free-form Docker arguments.
+
+| Command | Action |
+|---|---|
+| `agentctl status` | gateway and agent containers, RAM, uptime |
+| `agentctl up [gateway\|<agent>]` / `down …` | start or stop |
+| `agentctl logs <agent\|gateway> [-f]` | tail logs |
+| `agentctl spawn <profile> [name]` | new agent: generate a token, register it with the gateway (key + budget + tool allowlist), render the config, start the container |
+| `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
+| `agentctl stats [--since 1d]` | tokens and calls per agent and model, from the gateway access log |
+| `agentctl kill-all` | emergency stop: stop all agents and switch the gateway to deny-all |
+
+Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode (`web`/`sealed`), the model(s), budget, ZeroClaw tool selection, MCP tool allowlist, memory limit and channel.
+
+### Phase 5: first agent live
+
+1. Create the bot with BotFather and put the token in `/etc/agentplane/secrets/`.
+2. Run `agentctl spawn assistant` and pair from Telegram (`/bind` code, or a pre-set numeric ID).
+3. Smoke tests (`web` profile):
+   - chat
+   - a shell command in the workspace (should prompt for approval in Telegram)
+   - built-in `web_fetch` and `web_search_tool`
+   - LAN, host and metadata access from the shell (should fail)
+   - the lookups appear in the DNS log
+   - a gateway call with a wrong token (should get 401)
+4. Check `agentctl stats` and the gateway logs.
+
+### Phase 6: operations
+
+- **Updates:** pin versions and digests. To update, bump the pin, read the release notes, rebuild, then `agentctl` restart. (LiteLLM's March 2026 PyPI compromise is a reminder of why pinning matters.)
+- **Backups:** `/var/lib/agentplane/agents/*/workspace` and `state`, plus `/opt/agentplane` configs. Secrets are backed up separately, if at all.
+- **Key rotation:** provider keys are changed only in `/etc/agentplane/secrets`, followed by a gateway restart. Agent tokens rotate through `destroy`/`spawn`, or with a future `agentctl rotate`.
+- **Monitoring:** a daily `agentctl stats` summary sent to Telegram (via the gateway); alerts on 401/403 spikes, denied tool calls and container restarts/OOMs.
+
+### Phase 7: later (agent-plane growth)
+
+- **Gateway-mediated spawning:** a `spawn_agent` MCP tool on the gateway calls a tiny broker running as `agentplane`, which runs `agentctl spawn` with policy: maximum number of agents, budget no higher than the parent's remainder, an allowed profile list, and depth limits.
+- **GitHub:** a GitHub MCP server behind the gateway with a fine-grained token or GitHub App, plus a repo allowlist.
+- **Stronger isolation:** Kata Containers or Firecracker as an alternative runtime for higher-risk profiles. Same image, different `--runtime`.
+- **Rootless Docker** for `agentplane`, if the AppArmor userns trade-off is acceptable.
+- Possibly a local model, if RAM allows (it probably doesn't on this box).
+
+## 6. RAM budget (estimates; spike measured native RSS)
+
+| Component | Estimate |
+|---|---|
+| agentgateway | ~50 MB |
+| ZeroClaw daemon (per agent) + gVisor overhead | ~100–150 MB |
+| DNS resolver (CoreDNS/blocky) | ~20–40 MB |
+| MCP fetch + search backends (only for `sealed`) | ~100–200 MB |
+| LiteLLM + Postgres (only if needed) | ~500–600 MB |
+| **Total, 1 agent, no LiteLLM** | **~0.3–0.4 GB** |
+
+There is room for 10+ concurrent agents. The real limit will be what agents *run* in their shells (builds, Python), which is capped by `--memory`.
+
+## 7. Residual risks
+
+- **Prompt injection via fetched or searched content** is the main risk. Mitigations: Supervised approvals for shell, no secrets in the agent, and tight tool allowlists.
+- **Exfiltration of workspace or conversation data** in `web` mode, through any tool or shell. In `sealed` mode it's still possible through MCP fetch unless fetch is domain-allowlisted. Accepted for the general assistant. Keep sensitive data in `sealed` agents only.
+- **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
+- **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
+- **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them.
+- **The gateway holds every secret.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
+- **`agentplane` is effectively root** (docker group). Only systemd units and `agentctl` run as it.
+- **The Telegram bot token, if it ends up held by the agent (Phase 0 fallback),** could be used to impersonate the bot. It is revocable via BotFather.
+- **gVisor syscall compatibility:** some tools may misbehave under `runsc`. Fall back per profile to runc plus a tighter seccomp profile.
+
+## 8. Open items
+
+- [ ] Phase 0 results (budgets, Telegram token placement, OpenCode Go, secret loading, config keys, firewall rules, resolver)
+- [ ] Your numeric Telegram user ID
+- [ ] Search: DuckDuckGo default (no key) for now; Brave/Tavily via gateway MCP later?
+- [ ] Which CLI tools to put in the agent image
+- [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)

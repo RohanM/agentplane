@@ -1,0 +1,56 @@
+# agentplane
+
+A small, self-hosted "agent plane" for one Linux host. Disposable, sandboxed AI agents (starting with
+[ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw)) run in gVisor containers. They hold **no LLM or
+service secrets**: a single gateway ([agentgateway](https://github.com/agentgateway/agentgateway))
+injects credentials, enforces per-agent allowlists and budgets, and logs every call.
+
+> Status: **scaffold**. Host setup and the gateway are being built; see `docs/architecture.md` (roadmap §5).
+> Items marked `PENDING(phase0)` wait on verification results.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `versions.env` | Every pinned version and checksum. Updates are deliberate PRs. |
+| `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, `agentplane` user, networks, firewall, units, sudoers). |
+| `bin/agentctl` | The only interface to the stack: `status`, `up`, `down`, `logs`, `spawn`, `destroy`, `stats`, `kill-all`. |
+| `host/` | systemd units, sudoers drop-in, firewall rules. |
+| `gateway/` | agentgateway config template. |
+| `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
+| `images/zeroclaw/` | Agent image (checksum-verified release binary). |
+| `profiles/` | Agent profiles: network mode (`web`/`sealed`), models, budget, tools. |
+| `site.example/` | Template for host-specific config. Keep the real one out of this repo. |
+| `tests/` | Smoke tests (egress blocked, gateway auth, approvals). |
+| `docs/` | Architecture and decision records (`docs/decisions/`). |
+
+## What lives where
+
+| Ingredient | Location | In this repo? |
+|---|---|---|
+| Code and templates | this repo | yes |
+| Site config (Telegram ID, agents, subnets) | separate private `agentplane-site` repo, or local | no |
+| Secrets (provider keys, bot token) | `/etc/agentplane/secrets/` on the host, backed up in a password manager | **never** |
+| State (workspaces, memory, logs) | `/var/lib/agentplane`, `/var/log/agentplane` | no (backups) |
+
+## Install / reinstall
+
+```sh
+git clone <this repo> && cd agentplane
+sudo ./install.sh --check --site ../agentplane-site   # show what would change
+sudo ./install.sh          --site ../agentplane-site
+# put secrets in /etc/agentplane/secrets/ (see site.example/secrets.README)
+sudo -u agentplane agentctl up
+sudo -u agentplane agentctl restore <backup.tar>       # when rebuilding
+```
+
+Uninstall: `sudo ./uninstall.sh` (keeps `/var/lib/agentplane` unless you pass `--purge`).
+
+## Security model (short)
+
+- **Agents:** run under `runsc`, with a read-only rootfs, `cap-drop ALL`, non-root, memory and pids limits, and only their own workspace mounted. They never get the Docker socket.
+- **`web` mode:** internet egress, with LAN, host and metadata ranges firewalled and DNS logged.
+- **`sealed` mode:** no egress; everything goes through the gateway.
+- **`agentplane` user:** the only account in the `docker` group. Humans use `sudo -u agentplane agentctl`.
+
+See `docs/architecture.md` and `docs/decisions/`.

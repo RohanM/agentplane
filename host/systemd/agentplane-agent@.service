@@ -1,0 +1,16 @@
+[Unit]
+Description=agentplane agent %i
+After=agentplane-gateway.service
+Requires=agentplane-gateway.service
+
+[Service]
+Type=simple
+User=agentplane
+# Created by `agentctl spawn`; supervised here.
+ExecStart=/usr/bin/docker start -a zc-%i
+ExecStop=/usr/bin/docker stop -t 20 zc-%i
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

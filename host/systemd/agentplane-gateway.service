@@ -1,0 +1,16 @@
+[Unit]
+Description=agentplane gateway (agentgateway)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=agentplane
+# The container is created by agentctl (`agentctl up gateway` writes it). This unit only supervises it.
+ExecStart=/usr/bin/docker start -a ap-gateway
+ExecStop=/usr/bin/docker stop -t 10 ap-gateway
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

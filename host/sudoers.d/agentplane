@@ -1,0 +1,3 @@
+# Installed by agentplane install.sh. @OPERATOR@ is replaced with the installing user.
+# The operator may run agentctl, and only agentctl, as the agentplane user (not root).
+@OPERATOR@ ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl

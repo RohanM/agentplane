@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# agentctl: the only interface to the agentplane stack.
+# Runs as the `agentplane` user, which has docker access. Humans call it via:
+#   sudo -u agentplane agentctl <command>
+# It accepts only fixed subcommands and validated names. Never pass free-form args to docker.
+set -euo pipefail
+
+AP_OPT=/opt/agentplane
+AP_HOME=/var/lib/agentplane
+AP_ETC=/etc/agentplane
+# shellcheck source=../versions.env
+source "$AP_OPT/versions.env"
+
+die() { echo "agentctl: $*" >&2; exit 1; }
+[[ "$(id -un)" == agentplane ]] || die "run as agentplane: sudo -u agentplane agentctl $*"
+
+NAME_RE='^[a-z][a-z0-9-]{0,30}$'
+valid_name()    { [[ "$1" =~ $NAME_RE ]] || die "invalid name: $1"; }
+valid_profile() { valid_name "$1"; [[ -f "$AP_OPT/profiles/$1.yaml" ]] || die "no such profile: $1"; }
+container_for() { [[ "$1" == gateway ]] && echo ap-gateway || echo "zc-$1"; }
+
+usage() {
+  cat <<'EOF'
+usage: agentctl <command> [args]
+  status                       gateway and agents: state, RAM, uptime
+  up   [gateway|<agent>]       start (default: everything)
+  down [gateway|<agent>]       stop  (default: everything)
+  logs <gateway|agent> [-f]    show logs
+  spawn <profile> [name]       create and start a new agent
+  destroy <name> [--keep-workspace]
+  stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
+  backup <file>                tar of agent state + site config (no secrets)
+  restore <file>
+  kill-all                     emergency stop: all agents down, gateway deny-all
+EOF
+}
+
+cmd_status() {
+  docker ps -a --filter label=agentplane=1 \
+    --format 'table {{.Names}}\t{{.Status}}\t{{.Label "agentplane.profile"}}'
+  echo
+  docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' \
+    $(docker ps -q --filter label=agentplane=1) 2>/dev/null || true
+}
+
+cmd_logs() {
+  [[ $# -ge 1 ]] || die "logs needs a target"
+  valid_name "$1"
+  local follow=()
+  [[ "${2:-}" == -f ]] && follow=(-f)
+  docker logs --tail 200 "${follow[@]}" "$(container_for "$1")"
+}
+
+not_yet() { die "'$1' not implemented yet (roadmap: docs/architecture.md §5)"; }
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  status)   cmd_status ;;
+  logs)     cmd_logs "$@" ;;
+  up|down|spawn|destroy|stats|backup|restore|kill-all) not_yet "$cmd" ;;
+  ""|-h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

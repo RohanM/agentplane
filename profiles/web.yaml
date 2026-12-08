@@ -1,0 +1,22 @@
+# Profile: general assistant with guarded internet egress.
+# PENDING(phase0 item 7): ZeroClaw config template (profiles/templates/web.config.toml).
+network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+runtime: runsc
+memory: 1g
+pids: 256
+models:
+  default: claude-sonnet-5-5
+  # fallback: opencode-…   PENDING(phase0 item 4)
+budget:                    # PENDING(phase0 item 1): enforcement mechanism
+  tokens_per_day: 2000000
+autonomy: supervised       # approvals over Telegram, timeout 300s
+channel: telegram
+telegram_token: gateway    # gateway|agent. PENDING(phase0 item 3)
+tools:
+  builtin: [shell, file_read, file_write, file_edit, glob_search, content_search,
+            memory_recall, memory_store, memory_forget, git_operations,
+            web_fetch, web_search_tool, http_request, ask_user, escalate_to_human,
+            cron_list, cron_add, cron_remove]
+  approval_required: [shell, file_write, file_edit, http_request, cron_add]
+  disabled: [browser, file_download]
+mcp_tools: []              # gateway-fronted tools allowed for this profile
