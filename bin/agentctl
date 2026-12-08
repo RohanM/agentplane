@@ -6,9 +6,11 @@
 set -euo pipefail
 
 AP_OPT=/opt/agentplane
+# shellcheck disable=SC2034  # used by up/spawn/backup (not yet implemented)
 AP_HOME=/var/lib/agentplane
+# shellcheck disable=SC2034
 AP_ETC=/etc/agentplane
-# shellcheck source=../versions.env
+# shellcheck source=SCRIPTDIR/../versions.env
 source "$AP_OPT/versions.env"
 
 die() { echo "agentctl: $*" >&2; exit 1; }
@@ -39,8 +41,15 @@ cmd_status() {
   docker ps -a --filter label=agentplane=1 \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Label "agentplane.profile"}}'
   echo
-  docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' \
-    $(docker ps -q --filter label=agentplane=1) 2>/dev/null || true
+  # Never call `docker stats` with an empty list: that shows every container on the host.
+  local ids
+  mapfile -t ids < <(docker ps -q --filter label=agentplane=1)
+  if (( ${#ids[@]} == 0 )); then
+    echo "no running agentplane containers"
+    return
+  fi
+  # A container can stop between `ps` and `stats`; that's not an error here.
+  docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${ids[@]}" 2>/dev/null || true
 }
 
 cmd_logs() {
