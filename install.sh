@@ -131,11 +131,13 @@ install_sudoers() {
 create_networks() {
   log "Docker networks"
   local spec name subnet flags
+  # Fixed bridge names so firewall rules can match on interface. ap-web: no inter-container traffic
+  # except what web-firewall.sh accepts (agent <-> gateway/resolver).
   for spec in \
-    "ap-web|$NET_WEB_SUBNET|" \
-    "ap-sealed|$NET_SEALED_SUBNET|--internal" \
-    "ap-mcp|$NET_MCP_SUBNET|--internal" \
-    "ap-egress|$NET_EGRESS_SUBNET|"; do
+    "ap-web|$NET_WEB_SUBNET|-o com.docker.network.bridge.name=br-ap-web -o com.docker.network.bridge.enable_icc=false" \
+    "ap-sealed|$NET_SEALED_SUBNET|--internal -o com.docker.network.bridge.name=br-ap-sealed" \
+    "ap-mcp|$NET_MCP_SUBNET|--internal -o com.docker.network.bridge.name=br-ap-mcp" \
+    "ap-egress|$NET_EGRESS_SUBNET|-o com.docker.network.bridge.name=br-ap-egress"; do
     IFS='|' read -r name subnet flags <<<"$spec"
     if docker network inspect "$name" >/dev/null 2>&1; then ok "$name"; else
       # shellcheck disable=SC2086
@@ -145,9 +147,16 @@ create_networks() {
 }
 
 install_firewall() {
-  log "web-mode egress firewall"
-  # PENDING(phase0 item 8): rules in host/firewall/, plus persistence across Docker restarts.
-  echo "    SKIPPED: firewall rules not finalised. web-mode agents must not be started until this is done."
+  log "web-mode egress firewall (rules NOT yet verified: run tests/smoke.sh egress-web before web agents)"
+  local backend
+  backend="$(docker info --format '{{.FirewallBackend.Driver}}' 2>/dev/null || true)"
+  [[ -z "$backend" || "$backend" == iptables* ]] \
+    || die "docker firewall backend is '$backend'; web-firewall.sh needs iptables (DOCKER-USER)"
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
+    echo "    note: ufw is active; check it doesn't conflict with DOCKER-USER rules"
+  fi
+  run chmod 0755 "$AP_OPT/host/firewall/web-firewall.sh"
+  run "$AP_OPT/host/firewall/web-firewall.sh"
 }
 
 install_units() {
@@ -159,7 +168,8 @@ install_units() {
     fi
   done
   run systemctl daemon-reload
-  # Units are enabled by `agentctl up`, not here.
+  run systemctl enable agentplane-firewall.service   # re-applies rules on every docker (re)start
+  # Gateway/agent units are enabled by `agentctl up`, not here.
 }
 
 preflight

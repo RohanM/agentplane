@@ -6,7 +6,7 @@ service secrets**: a single gateway ([agentgateway](https://github.com/agentgate
 injects credentials, enforces per-agent allowlists and budgets, and logs every call.
 
 > Status: **scaffold**. Host setup and the gateway are being built; see `docs/architecture.md` (roadmap §5).
-> Items marked `PENDING(phase0)` wait on verification results.
+> Phase 0 (verification against mocks) is done; Phase 1 needs Docker. Unverified items are marked `TODO`.
 
 ## Layout
 

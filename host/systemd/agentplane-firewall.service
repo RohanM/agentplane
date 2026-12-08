@@ -1,0 +1,14 @@
+[Unit]
+Description=agentplane: ap-web egress firewall
+# Re-applied whenever docker.service (re)starts, after Docker has (re)created its chains.
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/agentplane/host/firewall/web-firewall.sh
+
+[Install]
+WantedBy=multi-user.target docker.service

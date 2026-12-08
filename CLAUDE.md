@@ -16,5 +16,5 @@ Infrastructure-as-code for a single-host agent plane. Read `README.md`, then `do
 
 - Claude runs as the unprivileged user, which is not in the `docker` group. Privileged steps are run by the human (`! sudo …`), or through `sudo -u agentplane agentctl`.
 - Shell: bash with `set -euo pipefail`. Run `shellcheck` on scripts before committing.
-- Unverified assumptions are marked `PENDING(phase0)` or `TODO`.
+- Unverified assumptions are marked `TODO`, with what would verify them.
 - Record decisions as short ADRs in `docs/decisions/NNNN-title.md`: context, decision, consequences.

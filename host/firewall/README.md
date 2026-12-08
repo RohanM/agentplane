@@ -1,8 +1,12 @@
 # web-mode egress firewall
 
-PENDING(phase0 item 8). Intent:
+- `web-firewall.sh`: idempotent iptables rules for the `ap-web` bridge (`br-ap-web`). See the header for the design.
+- `../systemd/agentplane-firewall.service`: re-applies the rules whenever docker.service (re)starts.
 
-- From the `ap-web` subnet, DROP traffic to RFC1918, 169.254.0.0/16 (metadata), 100.64.0.0/10 (CGNAT/Tailscale), 127.0.0.0/8, multicast, the host's own addresses, and IPv6 fc00::/7 + fe80::/10.
-- ALLOW the gateway and resolver IPs, and established/related traffic.
-- The rules go in the `DOCKER-USER` chain (forwarded traffic) and `INPUT` (traffic addressed to the host).
-- The rules must survive Docker restarts and reboots. Smoke test: `tests/smoke.sh egress-web`.
+**Status: not yet run.** Phase 1 must verify, from a throwaway `runsc` container on `ap-web`:
+- internet works; 10/8, 192.168/16, the host, 169.254.169.254 and 100.64/10 are blocked
+- the gateway (3000/4000/4100) and resolver (53) are reachable; other agents are not
+- the rules survive `systemctl restart docker` and a reboot (Docker 29.x; watch for a start-up race)
+- `docker info` shows the iptables firewall backend, not nftables (with nftables, DOCKER-USER is unused)
+- ufw is not interfering
+- the gVisor (`runsc`) default netstack still passes through host netfilter. Never use `--network=host`.

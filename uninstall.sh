@@ -25,7 +25,12 @@ systemctl daemon-reload
 echo "==> networks"
 for n in ap-web ap-sealed ap-mcp ap-egress; do docker network rm "$n" 2>/dev/null || true; done
 echo "==> firewall"
-# PENDING(phase0 item 8): remove the DOCKER-USER rules that install.sh added
+for c in DOCKER-USER INPUT; do
+  while iptables -D "$c" -i br-ap-web -j "AP-WEB-$([[ $c == INPUT ]] && echo INPUT || echo EGRESS)" 2>/dev/null; do :; done
+done
+for ch in AP-WEB-EGRESS AP-WEB-INPUT; do iptables -F "$ch" 2>/dev/null || true; iptables -X "$ch" 2>/dev/null || true; done
+while ip6tables -D INPUT -i br-ap-web -j DROP 2>/dev/null; do :; done
+while ip6tables -D DOCKER-USER -i br-ap-web -j DROP 2>/dev/null; do :; done
 echo "==> files"
 rm -f /etc/sudoers.d/agentplane /usr/local/sbin/agentctl
 rm -rf /opt/agentplane

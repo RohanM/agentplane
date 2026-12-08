@@ -1,6 +1,6 @@
 # 0003: agentgateway is the single credential gateway (LLM + MCP)
 
-Date: 2026-12-08 · Status: accepted (budget enforcement pending phase0)
+Date: 2026-12-08 · Status: accepted (budgets verified in Phase 0)
 
 ## Context
 Agents must hold no provider or service secrets. Candidates: LiteLLM (best spend tracking, but Python ~400 MB plus Postgres; malicious PyPI releases 1.82.7/1.82.8 in March 2026), Caddy/nginx header injection (no token stats), agentgateway (Rust, LLM + MCP), Bifrost, Docker MCP Gateway (depends on Docker Desktop secrets).
@@ -14,5 +14,7 @@ Use agentgateway v1.8.1 for both LLM and MCP. The spike verified:
 
 ## Consequences
 - The gateway holds every secret. Keep it pinned, publish no host ports, keep its config minimal.
-- If per-key hard budgets are not possible in agentgateway (phase0 item 1), add LiteLLM for the LLM route only.
+- Per-key hard budgets work natively (Phase 0): `budgets: [{limit: {unit: Tokens|USD}, window: {rolling: 24h}, onBudgetExceeded: Block}]` returns 429, with usage persisted in SQLite. Caveats: charged after the response (one call can overshoot), windows are UTC-aligned, USD caps need a cost catalog. **LiteLLM is not needed.**
+- Per-agent identity: strict API keys with `metadata.user`, which appears in access logs; `config.metrics.fields.add: {agent: 'apiKey.user'}` gives per-agent token metrics; `allowedModels` per key.
+- ZeroClaw's Anthropic provider sends `x-api-key`, so the key `location` must be a CEL expression that accepts both `x-api-key` and `Authorization: Bearer`.
 - Anthropic `baseUrl` must end in `/v1`. Logging of tool arguments is a startup-only setting.

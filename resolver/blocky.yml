@@ -1,0 +1,19 @@
+# blocky resolver for ap-web agents (ADR 0004). Logs every query; optional denylist.
+# Runs as container ap-dns on ap-web at $AP_WEB_RESOLVER_IP (default 172.30.10.3); agents get --dns <that IP>.
+upstreams:
+  groups:
+    default: [1.1.1.1, 9.9.9.9]
+ports:
+  dns: 53
+queryLog:
+  type: csv                 # one CSV per day in /logs  ->  /var/log/agentplane/dns/
+  target: /logs
+  logRetentionDays: 30
+  fields: [clientIP, question, responseReason, responseAnswer, duration]
+blocking:
+  denylists:
+    malware: [https://small.oisd.nl/domainswild]   # optional; remove for log-only
+  clientGroupsBlock:
+    default: [malware]
+caching:
+  maxItemsCount: 20000

@@ -20,10 +20,12 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 | LLM providers | Anthropic (native Messages API via gateway), OpenCode Go (OpenAI-compatible, to verify). |
 | Channel | Telegram (long polling, outbound only, so no ingress needed). |
 | Network mode | Per profile. The first assistant uses **`web`**: egress allowed, but private/LAN/host ranges are firewalled and DNS is logged. `sealed` is kept for sensitive agents. |
-| Telegram token | Gateway or agent: decided in Phase 0. |
+| Telegram token | Held by the gateway, for every profile; agents use a dummy token (ADR 0007). |
 | Approvals | Over Telegram: ZeroClaw posts `APPROVAL REQUIRED [token]`, and you reply `token yes/no`. |
 | MCP transport | ZeroClaw `transport="http"` → agentgateway Streamable HTTP. (`sse` failed in the spike.) |
-| Budgets | Verify agentgateway token/rate limits first (Phase 0), then decide. |
+| Budgets | agentgateway per-key token budgets (hard 429, SQLite-persisted). No LiteLLM (ADR 0003). |
+| DNS resolver | blocky, with a CSV query log and optional denylist (`web` only). |
+| Config rendering | agentctl renders every config. Secrets come from files/env, in the gateway only (ADR 0008). |
 
 ## 3. Architecture
 
@@ -87,27 +89,32 @@ Implementation: per profile, in `[tools]`, set `optional` to an explicit list (m
 
 ## 5. Phases
 
-### Phase 0: verification spike #2 (no sudo; use mock upstreams where possible)
+### Phase 0: verification (done 2026-12-08)
 
-Continue in `spike/`. Each item is pass/fail:
+All tests ran against mocks with fake keys. The full report and the test configs are in `zeroclaw-setup/spike/phase0/` (outside this repo).
 
-1. **Budgets:** agentgateway token-based rate limits / quotas per API key on the LLM route. Can it hard-cap tokens per key per day? If not, can its local rate limit plus provider console caps do the job? → decide on LiteLLM.
-2. **Per-agent identity on the LLM route:** require a per-agent key on `:4000` and check that `agentgateway.user` (or similar) appears in LLM access logs and metrics labels.
-3. **Telegram token: gateway vs agent.** Can the gateway route `/bot<DUMMY>/…` and `/file/bot<DUMMY>/…` → real token (path rewrite with a secret)? Does ZeroClaw's Telegram channel work against a non-Telegram `api_base_url`, including file and media downloads, and does it validate the token format? What does each option cost in setup and risk? Test against a mock. Produce a recommendation.
-4. **OpenCode Go:** confirm the endpoint, auth header and API shape (OpenAI chat-completions?) and whether it supports native tools. Check its terms of service on use via a proxy or by agents.
-5. **Secrets in agentgateway config:** can `apiKey` values come from environment variables or files rather than inline YAML?
-6. **Native tools:** check that ZeroClaw with `native_tools=true` against the Anthropic route sends real tool definitions (the spike saw `tools_count:0` on the custom route).
-7. **ZeroClaw tool config keys:** the exact keys for tool selection, per-tool domain allowlists, sandbox backend `none`, autonomy/approval settings, shell command allow/deny lists, and the Telegram peer group. Draft a `web` profile `config.toml`.
-8. **`web` firewall design:** the exact `DOCKER-USER` / `INPUT` rules (IPv4 and IPv6) to drop private, link-local, CGNAT and host traffic from the `ap-web` subnet while allowing the gateway and resolver. Do these rules apply to gVisor (`runsc`) containers the same way as runc ones? Is Docker's embedded DNS (127.0.0.11) affected? (Research only; applied in Phase 1.)
-9. **DNS logging:** compare CoreDNS and blocky (RAM, query-log format, blocklists) as the `ap-web` resolver, and how to point a container at it.
+| # | Item | Result |
+|---|---|---|
+| 1 | Budgets | **Pass.** Per-key `budgets` (Tokens/USD, rolling window) block with 429 and persist in SQLite. Charged after the response, so one call can overshoot. `localRateLimit` (tokens per key) also works, but its counts are in memory only. |
+| 2 | Per-agent LLM identity | **Pass.** Strict keys with `metadata.user` appear in logs; a metrics label gives per-agent token stats; `allowedModels` per key. The key location needs a CEL expression to accept ZeroClaw's `x-api-key`. |
+| 3 | Telegram token | **Pass.** Gateway path rewrite plus a method allowlist plus TLS re-origination; ZeroClaw works with a custom `api_base_url` (long poll, files, `/bind`). Gateway it is (ADR 0007). |
+| 4 | OpenCode Go | **Partial.** $10/mo subscription for coding agents. Base URL probably `https://opencode.ai/inference/go` (docs inconsistent), Bearer auth, OpenAI- and/or Anthropic-shaped depending on model. Usage limits apply per 5h, per week and per month. Its terms expect coding-agent traffic, a product User-Agent and an `x-opencode-session` header. Whether autonomous use via your own gateway is allowed is **uncertain**: check `/v1/models` and ask support before relying on it. |
+| 5 | Gateway secrets | **Pass.** `{file: …}` (hot-reload) or `$ENV` (restart needed). Set `SESSION_KEY`, or the gateway rewrites its config file. |
+| 6 | Native tools | **Pass.** The Anthropic provider sends native `tools`. The custom provider needs `native_tools=true`; otherwise it sends no tools and a 64 KB text-protocol prompt. |
+| 7 | ZeroClaw config | **Pass.** `profiles/templates/{web,sealed}.config.toml` parse and run. There is no shell deny-list key (allowlist only). The Telegram approval timeout default is 120s (set to 300). The `sandbox_backend="none"` runtime effect is unverified. |
+| 8 | Firewall | **Designed, not run.** `host/firewall/web-firewall.sh`, reviewed and fixed: the resolver's upstream DNS was blocked, `icc=false` blocked agent→gateway, and one rule wasn't idempotent. |
+| 9 | Resolver | **blocky** (CSV query log, denylists). CoreDNS logs to stdout only, with no blocklists. |
 
-Phase 1 (Docker/gVisor) must be done before the remaining checks:
+Still to verify in Phase 1 (needs Docker/gVisor):
 
-10. ZeroClaw image runs under `runsc` with a read-only rootfs and non-root user.
+10. The ZeroClaw image runs under `runsc` with a read-only rootfs and non-root user.
 11. Egress tests:
-    - `web`: internet works; `192.168.x.x`, the Docker host and `169.254.169.254` are blocked; the gateway is reachable.
-    - `sealed`: everything except the gateway fails.
-12. `docker stats` RAM for the gateway, agent, resolver and MCP backends.
+    - `web`: internet works; LAN/host/metadata are blocked; only the gateway and resolver are reachable; the rules survive a Docker restart and a reboot.
+    - `sealed`: only the gateway is reachable.
+    - Also confirm that `runsc` traffic passes through host netfilter, and that Docker's embedded DNS works under `runsc`.
+12. RAM per component (`docker stats`).
+13. Real Telegram through the gateway: the TLS route, and multipart uploads.
+14. `sandbox_backend="none"` behaves as intended.
 
 ### Phase 1: host preparation (privileged; you run these)
 
@@ -148,7 +155,7 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
   - Anthropic provider `uri=http://gateway:4000/…` and a custom `opencode-go` provider, both with `api_key=${AGENT_TOKEN}`. Set `native_tools=true` where supported.
   - `[[mcp.servers]] name="gw" transport="http" url="http://gateway:3000/mcp"` with header `Authorization=Bearer ${AGENT_TOKEN}`, plus an `mcp_bundles` entry.
   - `[channels.telegram.home]` with `enabled=true`, and either `api_base_url=http://gateway:4100` or the bot token direct (per Phase 0). `[peer_groups.telegram_home] external_peers=["<your numeric Telegram ID>"]`.
-  - Autonomy: Supervised, with `approval_timeout_secs=300`.
+  - Autonomy: Supervised. The Telegram `approval_timeout_secs=300` (default 120). Shell is allowlist-only (`allowed_commands`); ZeroClaw has no deny list.
   - The tool selection from §4 for the profile's network mode, and sandbox `none`.
 - Container flags (`--network` and `--dns` come from the profile):
   ```
@@ -231,8 +238,11 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 
 ## 8. Open items
 
-- [ ] Phase 0 results (budgets, Telegram token placement, OpenCode Go, secret loading, config keys, firewall rules, resolver)
-- [ ] Your numeric Telegram user ID
+- [x] Phase 0 (see §5)
+- [ ] Phase 1 verifications (items 10–14)
+- [ ] Your numeric Telegram user ID (or use `/bind` pairing on first run)
+- [ ] OpenCode Go: confirm endpoint, models and terms before adding it as a fallback
 - [ ] Search: DuckDuckGo default (no key) for now; Brave/Tavily via gateway MCP later?
-- [ ] Which CLI tools to put in the agent image
+- [ ] Which CLI tools to put in the agent image, and the matching `allowed_commands`
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)
+- [ ] Gateway agent keys as `keyHash` instead of plaintext

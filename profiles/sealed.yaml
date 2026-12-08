@@ -1,5 +1,5 @@
 # Profile: no egress; everything via the gateway. For sensitive data or bulk untrusted content.
-# PENDING(phase0 item 7): ZeroClaw config template (profiles/templates/sealed.config.toml).
+# ZeroClaw config template: profiles/templates/sealed.config.toml
 network: sealed            # ap-sealed (--internal): only the gateway is reachable
 runtime: runsc
 memory: 1g
@@ -10,7 +10,7 @@ budget:
   tokens_per_day: 1000000
 autonomy: supervised
 channel: telegram
-telegram_token: gateway    # sealed has no egress, so this must go through the gateway
+telegram_token: gateway    # ADR 0007
 tools:
   builtin: [shell, file_read, file_write, file_edit, glob_search, content_search,
             memory_recall, memory_store, memory_forget, git_operations,

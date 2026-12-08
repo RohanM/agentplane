@@ -1,46 +1,110 @@
-# agentgateway config template. agentctl renders it to /var/lib/agentplane/gateway/config.yaml.
-# Based on the working spike config (agentgateway v1.8.1).
-# ${...} are placeholders. PENDING(phase0 item 5): whether agentgateway reads env vars or files natively,
-# or agentctl must render the secrets in at start time.
+# agentgateway config template (v1.8.1; syntax verified in Phase 0 against mocks).
+# agentctl renders it to /var/lib/agentplane/gateway/config.yaml (writable: the gateway may rewrite its config).
+#
+# Secrets never appear in the rendered file:
+#   - provider keys: read from files  -> {file: /run/secrets/<name>}   (hot-reloads on change)
+#   - Telegram token: env var          -> $TELEGRAM_BOT_TOKEN           (needs a restart to change)
+#   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
+# /etc/agentplane/secrets is mounted read-only at /run/secrets; env vars come from a root-only env-file.
+#
+# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @MCP_RULES@ are replaced by agentctl from the profiles (see examples below).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
-  session:
-    key: "${GATEWAY_SESSION_KEY}"        # random 32-byte hex, generated once and kept in secrets/
+  database:
+    url: sqlite:///data/gateway.db          # required for budgets; usage persists across restarts
   logging:
     format: json
     fields:
       add:
-        tool_args: 'mcp.tool.arguments'  # startup-only setting; needs a restart to change
+        tool_args: 'mcp.tool.arguments'     # startup-only setting
+  metrics:
+    fields:
+      add:
+        agent: 'apiKey.user'                # per-agent label on token metrics
 
+# ---------------------------------------------------------------- LLM :4000
 llm:
   port: 4000
-  # PENDING(phase0 items 1-2): per-agent API keys + token budgets on this listener.
+  policies:
+    apiKey:
+      mode: strict
+      # ZeroClaw's Anthropic provider sends x-api-key; OpenAI-style providers send Authorization: Bearer.
+      location:
+        expression: '"x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].stripPrefix("Bearer ")'
+      keys:
+      @AGENT_LLM_KEYS@
+      # example rendered entry:
+      # - key: "<agent token>"                 # TODO: switch to keyHash: sha256:<hex> (documented, untested)
+      #   metadata: {name: assistant, user: assistant}
+      #   allowedModels: ["claude-*", "opencode-*"]
+      #   budgets:
+      #   - {name: daily, limit: {unit: Tokens, amount: 2000000}, window: {rolling: 24h}, onBudgetExceeded: Block}
+      # Notes: windows are UTC-epoch aligned; usage is charged after the response (one call can overshoot);
+      # rotating a key resets its budget.
   models:
   - name: "claude-*"
     provider: anthropic
     params:
-      apiKey: "${ANTHROPIC_API_KEY}"
-      baseUrl: "https://api.anthropic.com/v1"   # must end in /v1
-  # PENDING(phase0 item 4): OpenCode Go endpoint / API shape.
+      apiKey: {file: /run/secrets/anthropic_api_key}
+      baseUrl: "https://api.anthropic.com/v1"       # must end in /v1
+  # OpenCode Go: docs inconsistent (see docs/architecture.md, Phase 0 item 4). Verify with GET /v1/models first.
+  # It also expects a product User-Agent and a stable x-opencode-session header per conversation.
   # - name: "opencode-*"
   #   provider: openAI
   #   params:
-  #     apiKey: "${OPENCODE_GO_API_KEY}"
-  #     baseUrl: "TODO"
+  #     apiKey: {file: /run/secrets/opencode_go_api_key}
+  #     baseUrl: "https://opencode.ai/inference/go/v1"
 
+# ---------------------------------------------------------------- MCP :3000
 mcp:
   port: 3000
   policies:
     apiKey:
       mode: strict
       keys:
-      # Rendered by agentctl: one entry per agent.
-      # - key: "${AGENT_TOKEN_<name>}"
-      #   metadata: {user: "<name>", profile: "<profile>"}
+      @AGENT_MCP_KEYS@
+      # - key: "<agent token>"
+      #   metadata: {user: assistant}
     mcpAuthorization:
       rules:
-      # Rendered by agentctl from each profile's mcp_tools allowlist, e.g.
-      # 'jwt.sub == "assistant" && mcp.tool.name in ["fetch"]'   (TODO: exact CEL on apiKey metadata)
-  targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists
+      @MCP_RULES@
+      # rendered per profile from mcp_tools. TODO: confirm the CEL variable for apiKey metadata in MCP rules.
+  targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists. Backend auth:
+  #   policies: {backendAuth: {key: {value: {file: /run/secrets/<name>}}}}
 
-# PENDING(phase0 item 3): Telegram route on :4100 (if the token is held by the gateway).
+# ---------------------------------------------------------------- Telegram :4100 (ADR 0007)
+# Agents use api_base_url=http://gateway:4100 and bot_token=000000:DUMMY. The gateway swaps in the real
+# token and allows only the methods listed. The token never appears in the gateway logs (only the dummy path does).
+gateways:
+  telegram:
+    port: 4100
+routes:
+- name: telegram-bot-api
+  gateways: [telegram]
+  matches:
+  - path: {pathPrefix: "/bot000000:DUMMY/"}
+  policies:
+    authorization:
+      rules:
+      # Not allowed: setWebhook, deleteWebhook, logOut, close, setMyName, ... (bot takeover / config changes)
+      - 'request.path.matches("^/bot000000:DUMMY/(getMe|getUpdates|getFile|sendMessage|editMessageText|deleteMessage|sendChatAction|setMessageReaction|setMyCommands|sendDocument|sendPhoto|sendVoice|sendVideo|sendAudio|sendMediaGroup|answerCallbackQuery|editMessageReplyMarkup|getChat|getChatMember)$")'
+    urlRewrite:
+      authority: {full: api.telegram.org}
+      path: {prefix: "/bot$TELEGRAM_BOT_TOKEN/"}
+  backends:
+  - host: api.telegram.org:443
+    policies:
+      backendTLS: {}
+- name: telegram-file-api
+  gateways: [telegram]
+  matches:
+  - path: {pathPrefix: "/file/bot000000:DUMMY/"}
+  policies:
+    urlRewrite:
+      authority: {full: api.telegram.org}
+      path: {prefix: "/file/bot$TELEGRAM_BOT_TOKEN/"}
+  backends:
+  - host: api.telegram.org:443
+    policies:
+      backendTLS: {}
+# Phase 1 TODO: confirm the real Telegram TLS route (tested only against a TLS mock), and multipart uploads (sendPhoto etc.).
