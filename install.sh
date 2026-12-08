@@ -1,24 +1,29 @@
 #!/usr/bin/env bash
 # Idempotent host setup for agentplane. Run as root.
-#   sudo ./install.sh --check [--site DIR]   show what would change, change nothing
-#   sudo ./install.sh         [--site DIR]   apply
+#   sudo ./install.sh --check --site DIR   show what would change, change nothing
+#   sudo ./install.sh         --site DIR   apply
+# DIR holds site.env (see site.example/). It is required: the firewall refuses to run without it.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=versions.env
 source "$REPO_DIR/versions.env"
 
+usage() { sed -n '2,5p' "$0"; }
+usage_err() { echo "error: $*" >&2; usage >&2; exit 2; }
+
 CHECK=0
 SITE_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --check) CHECK=1 ;;
-    --site) SITE_DIR="$2"; shift ;;
-    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
+    --site) [[ $# -ge 2 && -n "$2" ]] || usage_err "--site needs a directory"; SITE_DIR="$2"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage_err "unknown argument: $1" ;;
   esac
   shift
 done
+[[ -n "$SITE_DIR" ]] || usage_err "--site DIR is required"
 
 AP_USER=agentplane
 AP_HOME=/var/lib/agentplane
@@ -26,17 +31,6 @@ AP_OPT=/opt/agentplane
 AP_ETC=/etc/agentplane
 AP_LOG=/var/log/agentplane
 HUMAN_USER="${SUDO_USER:-}"
-
-# Default subnets; the site config may override them.
-NET_WEB_SUBNET=172.30.10.0/24
-NET_SEALED_SUBNET=172.30.20.0/24
-NET_MCP_SUBNET=172.30.30.0/24
-NET_EGRESS_SUBNET=172.30.40.0/24
-if [[ -n "$SITE_DIR" ]]; then
-  [[ -f "$SITE_DIR/site.env" ]] || { echo "no site.env in $SITE_DIR" >&2; exit 2; }
-  # shellcheck disable=SC1091
-  source "$SITE_DIR/site.env"
-fi
 
 log()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 ok()   { printf '    ok: %s\n' "$*"; }
@@ -51,6 +45,21 @@ preflight() {
   [[ -e /dev/kvm ]] || echo "    note: /dev/kvm missing (only needed for future microVM runtimes)"
   [[ -n "$HUMAN_USER" ]] || die "run via sudo so the operator user (SUDO_USER) is known"
   ok "root, docker present, operator=$HUMAN_USER"
+}
+
+# Sourced only after preflight has confirmed we are root via sudo. No defaults: every network value comes
+# from site.env, so install.sh and the firewall can't disagree. (The firewall re-validates the addresses.)
+load_site() {
+  log "Site config $SITE_DIR/site.env"
+  [[ -f "$SITE_DIR/site.env" ]] || die "no site.env in $SITE_DIR"
+  # shellcheck disable=SC1091
+  source "$SITE_DIR/site.env"
+  local v
+  for v in NET_WEB_SUBNET NET_WEB_DYNAMIC_RANGE NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE \
+           NET_MCP_SUBNET NET_EGRESS_SUBNET AP_WEB_GATEWAY_IP AP_WEB_RESOLVER_IP AP_SEALED_GATEWAY_IP; do
+    [[ -n "${!v:-}" ]] || die "$v is not set in $SITE_DIR/site.env (see site.example/site.env)"
+  done
+  ok "loaded"
 }
 
 install_gvisor() {
@@ -112,7 +121,7 @@ install_files() {
   if [[ -L /usr/local/sbin/agentctl ]]; then ok "agentctl symlink"; else
     run ln -sf "$AP_OPT/bin/agentctl" /usr/local/sbin/agentctl
   fi
-  if [[ -n "$SITE_DIR" ]]; then
+  if cmp -s "$SITE_DIR/site.env" "$AP_ETC/site.env" 2>/dev/null; then ok "site.env up to date"; else
     run install -m 0640 -o root -g "$AP_USER" "$SITE_DIR/site.env" "$AP_ETC/site.env"
   fi
 }
@@ -130,24 +139,40 @@ install_sudoers() {
 
 create_networks() {
   log "Docker networks"
-  local spec name subnet flags
-  # Fixed bridge names so firewall rules can match on interface. ap-web: no inter-container traffic
-  # except what web-firewall.sh accepts (agent <-> gateway/resolver).
+  # Network options can't be changed after creation, so an existing network must match exactly; a
+  # mismatch is an error (remove the network and re-run), never "ok".
+  # Fields: name | subnet | dynamic ip-range ("" = whole subnet) | enable_icc ("" = Docker default) | internal
+  # Fixed bridge names so firewall rules can match on interface. The ip-ranges keep Docker's automatic
+  # address assignment away from the fixed gateway/resolver IPs. icc=false on the agent networks: the
+  # firewall accepts only agent -> gateway/resolver traffic between containers.
+  local spec name subnet range icc internal want have
   for spec in \
-    "ap-web|$NET_WEB_SUBNET|-o com.docker.network.bridge.name=br-ap-web -o com.docker.network.bridge.enable_icc=false" \
-    "ap-sealed|$NET_SEALED_SUBNET|--internal -o com.docker.network.bridge.name=br-ap-sealed" \
-    "ap-mcp|$NET_MCP_SUBNET|--internal -o com.docker.network.bridge.name=br-ap-mcp" \
-    "ap-egress|$NET_EGRESS_SUBNET|-o com.docker.network.bridge.name=br-ap-egress"; do
-    IFS='|' read -r name subnet flags <<<"$spec"
-    if docker network inspect "$name" >/dev/null 2>&1; then ok "$name"; else
-      # shellcheck disable=SC2086
-      run docker network create --driver bridge --subnet "$subnet" $flags "$name"
+    "ap-web|$NET_WEB_SUBNET|$NET_WEB_DYNAMIC_RANGE|false|false" \
+    "ap-sealed|$NET_SEALED_SUBNET|$NET_SEALED_DYNAMIC_RANGE|false|true" \
+    "ap-mcp|$NET_MCP_SUBNET|||true" \
+    "ap-egress|$NET_EGRESS_SUBNET|||false"; do
+    IFS='|' read -r name subnet range icc internal <<<"$spec"
+    want="bridge=br-$name subnet=$subnet range=$range icc=$icc internal=$internal"
+    if have="$(docker network inspect "$name" --format \
+        'bridge={{index .Options "com.docker.network.bridge.name"}} subnet={{range .IPAM.Config}}{{.Subnet}}{{end}} range={{range .IPAM.Config}}{{.IPRange}}{{end}} icc={{index .Options "com.docker.network.bridge.enable_icc"}} internal={{.Internal}}' \
+        2>/dev/null)"; then
+      [[ "$have" == "$want" ]] || die "network $name exists with the wrong options:
+      have: $have
+      want: $want
+    Remove it (docker network rm $name, after stopping anything attached) and re-run."
+      ok "$name ($want)"
+    else
+      local args=(--driver bridge --subnet "$subnet" -o "com.docker.network.bridge.name=br-$name")
+      [[ -n "$range" ]] && args+=(--ip-range "$range")
+      [[ -n "$icc" ]] && args+=(-o "com.docker.network.bridge.enable_icc=$icc")
+      [[ "$internal" == true ]] && args+=(--internal)
+      run docker network create "${args[@]}" "$name"
     fi
   done
 }
 
 install_firewall() {
-  log "web-mode egress firewall (rules NOT yet verified: run tests/smoke.sh egress-web before web agents)"
+  log "Agent-bridge firewall (rules NOT yet verified: run tests/smoke.sh egress-web/egress-sealed before agents)"
   local backend
   backend="$(docker info --format '{{.FirewallBackend.Driver}}' 2>/dev/null || true)"
   [[ -z "$backend" || "$backend" == iptables* ]] \
@@ -173,6 +198,7 @@ install_units() {
 }
 
 preflight
+load_site
 install_gvisor
 create_user
 create_dirs

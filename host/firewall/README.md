@@ -1,6 +1,6 @@
 # web-mode egress firewall
 
-- `web-firewall.sh`: idempotent iptables rules for the `ap-web` bridge (`br-ap-web`). See the header for the design.
+- `web-firewall.sh`: idempotent iptables rules for the agent bridges (`br-ap-web`, `br-ap-sealed`). Reads and validates `/etc/agentplane/site.env`; fails closed. See the header for the design.
 - `../systemd/agentplane-firewall.service`: re-applies the rules whenever docker.service (re)starts.
 
 **Status: not yet run.** Phase 1 must verify, from a throwaway `runsc` container on `ap-web`:

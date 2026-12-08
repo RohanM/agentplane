@@ -25,12 +25,17 @@ systemctl daemon-reload
 echo "==> networks"
 for n in ap-web ap-sealed ap-mcp ap-egress; do docker network rm "$n" 2>/dev/null || true; done
 echo "==> firewall"
-for c in DOCKER-USER INPUT; do
-  while iptables -D "$c" -i br-ap-web -j "AP-WEB-$([[ $c == INPUT ]] && echo INPUT || echo EGRESS)" 2>/dev/null; do :; done
+# parent chain : bridge : our chain  (must match host/firewall/web-firewall.sh)
+for spec in DOCKER-USER:br-ap-web:AP-WEB-EGRESS INPUT:br-ap-web:AP-WEB-INPUT \
+            DOCKER-USER:br-ap-sealed:AP-SEALED-FWD INPUT:br-ap-sealed:AP-SEALED-INPUT; do
+  IFS=: read -r parent br ch <<<"$spec"
+  while iptables -w -D "$parent" -i "$br" -j "$ch" 2>/dev/null; do :; done
+  iptables -w -F "$ch" 2>/dev/null || true; iptables -w -X "$ch" 2>/dev/null || true
 done
-for ch in AP-WEB-EGRESS AP-WEB-INPUT; do iptables -F "$ch" 2>/dev/null || true; iptables -X "$ch" 2>/dev/null || true; done
-while ip6tables -D INPUT -i br-ap-web -j DROP 2>/dev/null; do :; done
-while ip6tables -D DOCKER-USER -i br-ap-web -j DROP 2>/dev/null; do :; done
+for br in br-ap-web br-ap-sealed; do
+  while ip6tables -w -D INPUT -i "$br" -j DROP 2>/dev/null; do :; done
+  while ip6tables -w -D DOCKER-USER -i "$br" -j DROP 2>/dev/null; do :; done
+done
 echo "==> files"
 rm -f /etc/sudoers.d/agentplane /usr/local/sbin/agentctl
 rm -rf /opt/agentplane
