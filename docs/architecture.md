@@ -102,7 +102,7 @@ All tests ran against mocks with fake keys. The full report and the test configs
 | 5 | Gateway secrets | **Pass.** `{file: …}` (hot-reload) or `$ENV` (restart needed). Set `SESSION_KEY`, or the gateway rewrites its config file. |
 | 6 | Native tools | **Pass.** The Anthropic provider sends native `tools`. The custom provider needs `native_tools=true`; otherwise it sends no tools and a 64 KB text-protocol prompt. |
 | 7 | ZeroClaw config | **Pass.** `profiles/templates/{web,sealed}.config.toml` parse and run. There is no shell deny-list key (allowlist only). The Telegram approval timeout default is 120s (set to 300). The `sandbox_backend="none"` runtime effect is unverified. |
-| 8 | Firewall | **Installed and tested (2026-12-09), except restart persistence.** `host/firewall/web-firewall.sh`; see item 11 for results. Earlier fixes: the resolver's upstream DNS was blocked, `icc=false` blocked agent→gateway, and one rule wasn't idempotent. |
+| 8 | Firewall | **Installed and tested (2026-12-09), including a Docker restart; reboot not yet.** `host/firewall/web-firewall.sh`; see item 11 for results. Earlier fixes: the resolver's upstream DNS was blocked, `icc=false` blocked agent→gateway, and one rule wasn't idempotent. |
 | 9 | Resolver | **blocky** (CSV query log, denylists). CoreDNS logs to stdout only, with no blocklists. |
 
 Still to verify in Phase 1 (needs Docker/gVisor):
@@ -115,7 +115,8 @@ Still to verify in Phase 1 (needs Docker/gVisor):
     - Agents get addresses from the dynamic range (`.129` onward); the bridge itself is `.128`, the first address of `--ip-range`. Harmless.
     - Spoofed source (review H1): not really tested. gVisor refused to bind an address the container doesn't own (`IP_FREEBIND` → "Cannot assign requested address"), and raw sockets need `CAP_NET_RAW`, which agents don't have. Plain UDP from `ap-web` to `ap-egress` was blocked. The firewall no longer trusts source addresses either way.
     - So `runsc` traffic does pass through host netfilter, including between containers on the same bridge.
-    - **Still to test:** rules come back after a Docker restart (`firewall-check.sh --restart-docker`) and a reboot; DNS attribution in the resolver log (review H5, needs the real resolver); Docker's embedded DNS under `runsc`; IPv6.
+    - Docker restart (`--restart-docker`, second run: 23 passed, 0 failed, 1 skipped): all four jumps came back, ours still first in `DOCKER-USER`; internet still open and the host still blocked from `ap-web`.
+    - **Still to test:** a reboot (same unit, so expected to hold: after boot, `sudo iptables -S DOCKER-USER` should start with the two `AP-` jumps); DNS attribution in the resolver log (review H5, needs the real resolver); Docker's embedded DNS under `runsc`; IPv6.
 12. RAM per component (`docker stats`).
 13. Real Telegram through the gateway: the TLS route, and multipart uploads.
 14. `sandbox_backend="none"` behaves as intended.
