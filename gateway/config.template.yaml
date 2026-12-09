@@ -5,9 +5,11 @@
 #   - provider keys: read from files  -> {file: /run/secrets/<name>}   (hot-reloads on change)
 #   - Telegram token: env var          -> $TELEGRAM_BOT_TOKEN           (needs a restart to change)
 #   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
-# /etc/agentplane/secrets is mounted read-only at /run/secrets; env vars come from a root-only env-file.
+# Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>
+# (never secrets/claude/). The env vars come from an env-file agentctl writes with mode 0600.
 #
-# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @MCP_RULES@ are replaced by agentctl from the profiles (see examples below).
+# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @MCP_RULES@ are replaced by agentctl with YAML flow lists, built
+# from the agents that exist ([] when there are none; see the examples below).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
   database:
@@ -33,9 +35,8 @@ llm:
       # VERIFIED against mocks 2026-12-09: Authorization is left untouched; missing/wrong token -> 401.
       location:
         expression: '"x-agentplane-token" in request.headers ? request.headers["x-agentplane-token"] : request.headers["authorization"].stripPrefix("Bearer ")'
-      keys:
-      @AGENT_LLM_KEYS@
-      # example rendered entry:
+      keys: @AGENT_LLM_KEYS@                  # rendered as a flow list: [] or [{...}, ...]
+      # example entry (one per agent; written by agentctl spawn, Phase 4):
       # - key: "<agent token>"                 # TODO: switch to keyHash: sha256:<hex> (documented, untested)
       #   metadata: {name: assistant, user: assistant}
       #   allowedModels: ["kimi-k3", "claude-*"]  # the profile's Go model(s); claude-* only if claude_code
@@ -83,13 +84,11 @@ mcp:
   policies:
     apiKey:
       mode: strict
-      keys:
-      @AGENT_MCP_KEYS@
+      keys: @AGENT_MCP_KEYS@
       # - key: "<agent token>"
       #   metadata: {user: assistant}
     mcpAuthorization:
-      rules:
-      @MCP_RULES@
+      rules: @MCP_RULES@
       # rendered per profile from mcp_tools. TODO: confirm the CEL variable for apiKey metadata in MCP rules.
   targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists. Backend auth:
   #   policies: {backendAuth: {key: {value: {file: /run/secrets/<name>}}}}

@@ -143,15 +143,18 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
 
 ### Phase 2: gateway
 
-- Pin agentgateway by version and image digest, or use the release binary in a minimal image with its checksum verified.
-- Config `/opt/agentplane/gateway/config.yaml`:
+Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/down [gateway|resolver]`, units ordered after the firewall. Gateway routing verified against mocks; first real run pending.
+
+- Release binaries in minimal images, checksums from `versions.env` (agentgateway v1.8.1, blocky v0.38.0).
+- Config rendered by `agentctl` to `/var/lib/agentplane/gateway/config.yaml` and validated before each start:
   - `:4000` LLM route: OpenCode Go (key injected) and Anthropic (pass-through of each agent's Claude Code subscription token, no key; ADR 0009). Require a per-agent gateway token (`x-agentplane-token` header for Claude Code). JSON access logs. Token metrics.
   - `:3000` MCP: per-agent bearer token, a CEL tool allowlist per agent, and tool arguments logged (a startup-only setting). There are no backends at first. Add `fetch` and `search` on `ap-mcp` when the first `sealed` agent is created, or a keyed search provider is wanted.
   - `:4100` Telegram route, only if Phase 0 chooses the gateway option (it is always needed for `sealed`).
   - Budgets/limits per the Phase 0 result.
   - Metrics on `127.0.0.1:15020` and admin UI on loopback only.
-- Logs go to `/var/log/agentplane/gateway.jsonl`, rotated with logrotate.
-- Run it under a systemd unit (`agentplane-gateway.service`, `User=agentplane`) that runs `docker run`/compose.
+- Logs: the gateway logs JSON to stdout (`journalctl -u agentplane-gateway`, `agentctl logs gateway`). TODO: decide on a file under `/var/log/agentplane` with logrotate, or journald retention.
+- The resolver (`ap-dns`, blocky) runs on ap-web at `AP_WEB_RESOLVER_IP`, query log in `/var/log/agentplane/dns/`.
+- Supervised by `agentplane-gateway.service` / `agentplane-resolver.service` (`User=agentplane`, `docker start -a`), which `agentctl up` enables.
 
 ### Phase 3: agent image and config
 

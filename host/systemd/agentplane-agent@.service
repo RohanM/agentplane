@@ -1,7 +1,8 @@
 [Unit]
 Description=agentplane agent %i
-After=agentplane-gateway.service
+After=agentplane-gateway.service agentplane-firewall.service
 Requires=agentplane-gateway.service
+Wants=agentplane-firewall.service
 
 [Service]
 Type=simple

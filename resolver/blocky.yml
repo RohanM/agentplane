@@ -1,9 +1,11 @@
 # blocky resolver for ap-web agents (ADR 0004). Logs every query; optional denylist.
-# Runs as container ap-dns on ap-web at $AP_WEB_RESOLVER_IP (default 172.30.10.3); agents get --dns <that IP>.
+# Runs as container ap-dns on ap-web at $AP_WEB_RESOLVER_IP; agents get --dns <that IP>. Mounted at
+# /config/blocky.yml; query logs go to /logs, which is /var/log/agentplane/dns on the host.
 # Upstreams are DoH to IP literals: the resolver needs only 443 egress (like any internet traffic), so the
 # firewall needs no source-IP exception for it, and plain DNS (53/853) stays blocked for everything on
-# ap-web. IP literals avoid a bootstrap lookup. TODO (Phase 1): verify blocky starts, refreshes denylists
-# and resolves with 53/853 blocked, and that both certificates validate for the IP literal.
+# ap-web. IP literals avoid a bootstrap lookup. Verified 2026-12-09 with v0.38.0 outside a container:
+# config valid, both DoH upstreams resolve with valid certificates, the denylist loads (65k entries).
+# TODO (live): confirm the denylist download also works inside the container, where plain DNS is blocked.
 upstreams:
   groups:
     default:

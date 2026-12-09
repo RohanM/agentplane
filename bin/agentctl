@@ -6,28 +6,37 @@
 set -euo pipefail
 
 AP_OPT=/opt/agentplane
-# shellcheck disable=SC2034  # used by up/spawn/backup (not yet implemented)
 AP_HOME=/var/lib/agentplane
-# shellcheck disable=SC2034
 AP_ETC=/etc/agentplane
+AP_LOG=/var/log/agentplane
+SECRETS=$AP_ETC/secrets
+GW_DIR=$AP_HOME/gateway
+DNS_LOG=$AP_LOG/dns
 # shellcheck source=SCRIPTDIR/../versions.env
 source "$AP_OPT/versions.env"
 
 die() { echo "agentctl: $*" >&2; exit 1; }
+say() { echo "agentctl: $*"; }
 [[ "$(id -un)" == agentplane ]] || die "run as agentplane: sudo -u agentplane agentctl $*"
 
 NAME_RE='^[a-z][a-z0-9-]{0,30}$'
 valid_name()    { [[ "$1" =~ $NAME_RE ]] || die "invalid name: $1"; }
 valid_profile() { valid_name "$1"; [[ -f "$AP_OPT/profiles/$1.yaml" ]] || die "no such profile: $1"; }
-container_for() { [[ "$1" == gateway ]] && echo ap-gateway || echo "zc-$1"; }
+container_for() {
+  case "$1" in
+    gateway)  echo ap-gateway ;;
+    resolver) echo ap-dns ;;
+    *)        echo "zc-$1" ;;
+  esac
+}
 
 usage() {
   cat <<'EOF'
 usage: agentctl <command> [args]
-  status                       gateway and agents: state, RAM, uptime
-  up   [gateway|<agent>]       start (default: everything)
-  down [gateway|<agent>]       stop  (default: everything)
-  logs <gateway|agent> [-f]    show logs
+  status                       gateway, resolver and agents: state, RAM
+  up   [gateway|resolver]      build/render/(re)create and start (default: both)
+  down [gateway|resolver]      stop and remove the container (default: both); state is kept
+  logs <gateway|resolver|agent> [-f]    show logs
   spawn <profile> [name]       create and start a new agent
   destroy <name> [--keep-workspace]
   stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
@@ -37,9 +46,146 @@ usage: agentctl <command> [args]
 EOF
 }
 
+load_site() {
+  [[ -r "$AP_ETC/site.env" ]] || die "$AP_ETC/site.env missing (run install.sh)"
+  # shellcheck disable=SC1091
+  source "$AP_ETC/site.env"
+}
+
+# Hardening shared by every container agentplane runs (agents add their own limits on top).
+BASE_FLAGS=(--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-privileges
+            --tmpfs /tmp --label agentplane=1)
+# Infrastructure containers run as the agentplane user's own uid/gid: they can read the group-agentplane
+# secret files they're given and write their own state and logs, and are never root.
+INFRA_USER="$(id -u):$(id -g)"
+
+GW_IMAGE="agentplane/gateway:${AGENTGATEWAY_VERSION}"
+DNS_IMAGE="agentplane/resolver:${BLOCKY_VERSION}"
+GW_SECRETS=(opencode_go_api_key telegram_bot_token)
+
+# ensure_image TAG DIR BUILD_ARG=VALUE...: build images/DIR once per tag (versions are in the tag).
+ensure_image() {
+  local tag=$1 dir=$2 a; shift 2
+  docker image inspect "$tag" >/dev/null 2>&1 && return 0
+  local args=()
+  for a in "$@"; do args+=(--build-arg "$a"); done
+  say "building $tag"
+  docker build -q "${args[@]}" -t "$tag" "$AP_OPT/images/$dir" >/dev/null
+}
+
+# The units only supervise containers agentctl has created; agentplane may run exactly these systemctl
+# commands as root (host/sudoers.d/agentplane). Units start after the firewall (ADR 0010).
+svc_enable()  { sudo -n /usr/bin/systemctl enable --now "agentplane-$1.service"; }
+svc_disable() { sudo -n /usr/bin/systemctl disable --now "agentplane-$1.service"; }
+
+down_one() {
+  local c; c=$(container_for "$1")
+  if systemctl is-enabled --quiet "agentplane-$1.service" 2>/dev/null \
+     || systemctl is-active --quiet "agentplane-$1.service" 2>/dev/null; then
+    svc_disable "$1"
+  fi
+  docker rm -f "$c" >/dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------- gateway
+render_gateway_config() {
+  # TODO (Phase 4): build the key lists and MCP rules from the agents that exist; none do yet.
+  sed -e 's/@AGENT_LLM_KEYS@/[]/' -e 's/@AGENT_MCP_KEYS@/[]/' -e 's/@MCP_RULES@/[]/' \
+    "$AP_OPT/gateway/config.template.yaml"
+}
+
+# gw_docker run|create ARGS...: docker with the gateway's hardening, mounts and secret env. Secret values
+# pass through this process's environment (-e NAME), never on a command line or in a file.
+gw_docker() {
+  local verb=$1; shift
+  SESSION_KEY=$(<"$GW_DIR/session_key") TELEGRAM_BOT_TOKEN=$(<"$SECRETS/telegram_bot_token") \
+  docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \
+    -e SESSION_KEY -e TELEGRAM_BOT_TOKEN \
+    -v "$GW_DIR:/data" \
+    -v "$SECRETS/opencode_go_api_key:/run/secrets/opencode_go_api_key:ro" \
+    "$@"
+}
+
+up_gateway() {
+  load_site
+  local s missing=()
+  for s in "${GW_SECRETS[@]}"; do [[ -s "$SECRETS/$s" ]] || missing+=("$s"); done
+  (( ${#missing[@]} == 0 )) || die "missing in $SECRETS: ${missing[*]} (see site.example/secrets.README)"
+  ensure_image "$GW_IMAGE" gateway "BASE_IMAGE=$BASE_IMAGE" "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION" \
+    "AGENTGATEWAY_ASSET=$AGENTGATEWAY_ASSET" "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256"
+  install -d -m 0700 "$GW_DIR"
+  # The gateway's session key is its own state, not a provider secret: generated once, kept here.
+  [[ -s "$GW_DIR/session_key" ]] || (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$GW_DIR/session_key")
+  render_gateway_config >"$GW_DIR/config.yaml.new"
+  mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
+  gw_docker run --rm --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml --validate-only \
+    >/dev/null || die "gateway config failed validation (see above)"
+  down_one gateway
+  gw_docker create --name ap-gateway --label agentplane.role=gateway --memory 256m --pids-limit 256 \
+    --network "name=ap-egress,gw-priority=100" \
+    --network "name=ap-web,ip=$AP_WEB_GATEWAY_IP,alias=gateway" \
+    --network "name=ap-sealed,ip=$AP_SEALED_GATEWAY_IP,alias=gateway" \
+    --network "name=ap-mcp,alias=gateway" \
+    "$GW_IMAGE" >/dev/null
+  svc_enable gateway
+  say "gateway up ($AP_WEB_GATEWAY_IP on ap-web, $AP_SEALED_GATEWAY_IP on ap-sealed)"
+}
+
+# ---------------------------------------------------------------- resolver
+dns_docker() {
+  local verb=$1; shift
+  docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \
+    -v "$AP_OPT/resolver/blocky.yml:/config/blocky.yml:ro" -v "$DNS_LOG:/logs" "$@"
+}
+
+up_resolver() {
+  load_site
+  ensure_image "$DNS_IMAGE" resolver "BASE_IMAGE=$BASE_IMAGE" "BLOCKY_VERSION=$BLOCKY_VERSION" \
+    "BLOCKY_ASSET=$BLOCKY_ASSET" "BLOCKY_SHA256=$BLOCKY_SHA256"
+  install -d -m 0750 "$DNS_LOG"
+  dns_docker run --rm --network none --entrypoint blocky "$DNS_IMAGE" validate --config /config/blocky.yml \
+    >/dev/null || die "resolver config failed validation (see above)"
+  down_one resolver
+  # Port 53 as a non-root user: allow unprivileged binds from 53 up, in this container's netns only.
+  dns_docker create --name ap-dns --label agentplane.role=resolver --memory 128m --pids-limit 128 \
+    --sysctl net.ipv4.ip_unprivileged_port_start=53 \
+    --network "name=ap-web,ip=$AP_WEB_RESOLVER_IP" \
+    "$DNS_IMAGE" >/dev/null
+  svc_enable resolver
+  say "resolver up ($AP_WEB_RESOLVER_IP on ap-web; query log in $DNS_LOG)"
+}
+
+# ---------------------------------------------------------------- commands
+not_yet() { die "'$1' not implemented yet (roadmap: docs/architecture.md §5)"; }
+
+infra_targets() {
+  case "${1:-}" in
+    "")               echo resolver gateway ;;
+    gateway|resolver) echo "$1" ;;
+    *)                valid_name "$1"; not_yet "up/down <agent>" ;;
+  esac
+}
+
+cmd_up() {
+  local targets t
+  targets=$(infra_targets "${1:-}")
+  for t in $targets; do "up_$t"; done
+}
+
+cmd_down() {
+  local targets t
+  targets=$(infra_targets "${1:-}")
+  for t in $targets; do down_one "$t"; say "$t down"; done
+}
+
 cmd_status() {
+  local u
+  for u in gateway resolver; do
+    printf '%-10s unit %s\n' "$u" "$(systemctl is-active "agentplane-$u.service" 2>/dev/null || true)"
+  done
+  echo
   docker ps -a --filter label=agentplane=1 \
-    --format 'table {{.Names}}\t{{.Status}}\t{{.Label "agentplane.profile"}}'
+    --format 'table {{.Names}}\t{{.Status}}\t{{.Label "agentplane.role"}}{{.Label "agentplane.profile"}}'
   echo
   # Never call `docker stats` with an empty list: that shows every container on the host.
   local ids
@@ -60,13 +206,13 @@ cmd_logs() {
   docker logs --tail 200 "${follow[@]}" "$(container_for "$1")"
 }
 
-not_yet() { die "'$1' not implemented yet (roadmap: docs/architecture.md §5)"; }
-
 cmd="${1:-}"; shift || true
 case "$cmd" in
   status)   cmd_status ;;
+  up)       cmd_up "$@" ;;
+  down)     cmd_down "$@" ;;
   logs)     cmd_logs "$@" ;;
-  up|down|spawn|destroy|stats|backup|restore|kill-all) not_yet "$cmd" ;;
+  spawn|destroy|stats|backup|restore|kill-all) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

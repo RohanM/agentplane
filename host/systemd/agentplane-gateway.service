@@ -1,12 +1,15 @@
 [Unit]
 Description=agentplane gateway (agentgateway)
-After=docker.service network-online.target
+# Start only once the agent-bridge firewall is in place (ADR 0010).
+After=docker.service network-online.target agentplane-firewall.service
+Wants=agentplane-firewall.service
 Requires=docker.service
 
 [Service]
 Type=simple
 User=agentplane
-# The container is created by agentctl (`agentctl up gateway` writes it). This unit only supervises it.
+# The container is created by `agentctl up gateway`, which also enables this unit; this unit only
+# supervises it. Logs: journalctl -u agentplane-gateway (or agentctl logs gateway).
 ExecStart=/usr/bin/docker start -a ap-gateway
 ExecStop=/usr/bin/docker stop -t 10 ap-gateway
 Restart=on-failure

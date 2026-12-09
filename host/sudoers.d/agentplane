@@ -1,3 +1,10 @@
 # Installed by agentplane install.sh. @OPERATOR@ is replaced with the installing user.
 # The operator may run agentctl, and only agentctl, as the agentplane user (not root).
 @OPERATOR@ ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl
+# agentctl (as agentplane) may enable/disable exactly the units that supervise the containers it creates
+# (ADR 0010). agentplane is already root-equivalent through the docker group; this adds nothing beyond
+# letting systemd, rather than Docker's restart policy, order the containers after the firewall.
+agentplane ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now agentplane-gateway.service, \
+                                /usr/bin/systemctl disable --now agentplane-gateway.service, \
+                                /usr/bin/systemctl enable --now agentplane-resolver.service, \
+                                /usr/bin/systemctl disable --now agentplane-resolver.service
