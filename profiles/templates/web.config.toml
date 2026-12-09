@@ -1,15 +1,11 @@
 # ZeroClaw v0.9.0 config template (validated with `zeroclaw config list` in Phase 0): profile "web" (egress allowed, firewalled; DNS logged).
-# Placeholders (${AGENT_NAME}, ${AGENT_TOKEN}, ${TELEGRAM_USER_ID}) are rendered by agentctl at spawn time. ZeroClaw does NOT expand ${VAR} in
+# Placeholders (${AGENT_NAME}, ${AGENT_TOKEN}, ${TELEGRAM_USER_ID}, ${CLAUDE_ALLOWED_TOOLS}) are rendered by agentctl at spawn time. ZeroClaw does NOT expand ${VAR} in
 # api_key or MCP headers (TESTED: sent literally -> 401). Only ZEROCLAW_providers__...__api_key style
 # env overrides are read natively.
 schema_version = 4
 
-# ---- LLM providers: all via gateway :4000, identity = per-agent virtual key ----
-[providers.models.anthropic.claude]
-uri = "http://gateway:4000"            # gateway route -> Anthropic; native tools (TESTED: 50 tool defs sent)
-api_key = "${AGENT_TOKEN}"             # sent as x-api-key; gateway must accept x-api-key (see agw-phase0.yaml location expr)
-model = "claude-sonnet-5-5"
-
+# ---- LLM provider: OpenCode Go via gateway :4000, identity = per-agent virtual key ----
+# No `anthropic` provider: a subscription token may only be used by the Claude Code binary (ADR 0009).
 [providers.models.custom.opencode-go]
 uri = "http://gateway:4000/v1"         # OpenAI-compatible route (OpenCode Go behind gateway)
 api_key = "${AGENT_TOKEN}"
@@ -51,6 +47,18 @@ timeout_secs = 60
 [runtime]
 kind = "native"                        # container is the sandbox; never "docker" (needs docker.sock)
 
+# ---- Claude via the unmodified Claude Code CLI (ADR 0009) ----
+# Rendered only when the profile sets claude_code.enabled. The container env holds CLAUDE_CODE_OAUTH_TOKEN
+# (this agent's subscription token), ANTHROPIC_BASE_URL=http://gateway:4000 and
+# ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: <agent gateway token>".
+# TODO (Phase 1): verify that only env_passthrough reaches the subprocess, and that claude -p works via the gateway.
+[claude_code]
+enabled = true
+allowed_tools = ${CLAUDE_ALLOWED_TOOLS}   # Claude Code's own tools; they run outside ZeroClaw's allowlist
+env_passthrough = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"]
+timeout_secs = 600
+
 # ---- Autonomy / approvals ----
 [risk_profiles.web]
 level = "supervised"                   # readonly | supervised | full
@@ -61,13 +69,13 @@ allowed_commands = ["git", "ls", "cat", "grep", "find", "echo", "pwd", "wc", "he
                     "python3", "pip", "jq", "rg", "curl"]   # allowlist only; no denylist key exists
 block_high_risk_commands = true
 require_approval_for_medium_risk = true
-always_ask = ["shell", "http_request"]
+always_ask = ["claude_code", "shell", "http_request"]   # claude_code: its Bash etc. bypass this profile
 auto_approve = ["file_read", "memory_recall", "web_search_tool", "web_fetch", "calculator", "glob_search", "content_search"]
 forbidden_paths = ["/etc", "/root", "/proc", "/sys", "/dev", "~/.ssh", "~/.zeroclaw"]
 
 # ---- Agent ----
 [agents.${AGENT_NAME}]
-model_provider = "anthropic.claude"
+model_provider = "custom.opencode-go"
 risk_profile = "web"
 channels = ["telegram.home"]
 mcp_bundles = ["gw"]

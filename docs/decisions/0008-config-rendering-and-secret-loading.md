@@ -1,6 +1,6 @@
 # 0008: agentctl renders all configs; secrets load from files/env in the gateway only
 
-Date: 2026-12-08 · Status: accepted (Phase 0 items 5, 7)
+Date: 2026-12-08 · Status: accepted (Phase 0 items 5, 7). **Amended by 0009:** an agent with Claude Code enabled also gets `CLAUDE_CODE_OAUTH_TOKEN` in its container environment, from `/etc/agentplane/secrets/claude/<agent>.oauth_token`.
 
 ## Context
 - ZeroClaw does **not** expand `${VAR}` in `api_key` or MCP headers (it sends the literal string → 401). It does read `ZEROCLAW_providers__models__<type>__<alias>__api_key` env overrides.

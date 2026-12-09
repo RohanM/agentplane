@@ -1,9 +1,11 @@
 # agentplane
 
 A small, self-hosted "agent plane" for one Linux host. Disposable, sandboxed AI agents (starting with
-[ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw)) run in gVisor containers. They hold **no LLM or
-service secrets**: a single gateway ([agentgateway](https://github.com/agentgateway/agentgateway))
-injects credentials, enforces per-agent allowlists and budgets, and logs every call.
+[ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw)) run in gVisor containers. They hold **no service
+secrets**: a single gateway ([agentgateway](https://github.com/agentgateway/agentgateway)) injects
+credentials, enforces per-agent allowlists and budgets, and logs every call. The one exception is Claude:
+it runs as the unmodified Claude Code CLI on the operator's subscription, so a Claude-enabled agent holds
+its own subscription token (ADR 0009).
 
 > Status: **scaffold**. Host setup and the gateway are being built; see `docs/architecture.md` (roadmap §5).
 > Phase 0 (verification against mocks) is done; Phase 1 needs Docker. Unverified items are marked `TODO`.
@@ -30,7 +32,7 @@ injects credentials, enforces per-agent allowlists and budgets, and logs every c
 |---|---|---|
 | Code and templates | this repo | yes |
 | Site config (Telegram ID, agents, subnets) | separate private `agentplane-site` repo, or local | no |
-| Secrets (provider keys, bot token) | `/etc/agentplane/secrets/` on the host, backed up in a password manager | **never** |
+| Secrets (OpenCode Go key, bot token, per-agent Claude tokens) | `/etc/agentplane/secrets/` on the host, backed up in a password manager | **never** |
 | State (workspaces, memory, logs) | `/var/lib/agentplane`, `/var/log/agentplane` | no (backups) |
 
 ## Install / reinstall

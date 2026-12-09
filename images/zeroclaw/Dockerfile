@@ -1,7 +1,9 @@
 # ZeroClaw agent image. Built by agentctl/CI with build args taken from versions.env:
 #   docker build --build-arg BASE_IMAGE --build-arg ZEROCLAW_VERSION \
 #                --build-arg ZEROCLAW_ASSET --build-arg ZEROCLAW_SHA256 -t agentplane/zeroclaw:<ver> .
-# Holds no secrets. The config is mounted at runtime and contains only the agent's gateway token.
+# Holds no secrets. The config is mounted at runtime and contains only the agent's gateway token; a
+# Claude-enabled agent also gets CLAUDE_CODE_OAUTH_TOKEN in its environment at run time (ADR 0009).
+# TODO (ADR 0009): install the pinned Claude Code binary (CLAUDE_CODE_VERSION/SHA256), auto-update off.
 ARG BASE_IMAGE=debian:bookworm-slim
 FROM ${BASE_IMAGE} AS fetch
 ARG ZEROCLAW_VERSION

@@ -4,7 +4,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 
 ## 1. Goals
 
-- Run ZeroClaw as a Telegram-driven agent that **holds no real LLM or service secrets**. It holds its own gateway token, plus at most the Telegram bot token (see Phase 0).
+- Run ZeroClaw as a Telegram-driven agent that **holds no service secrets** beyond its own gateway token. The exception is Claude (ADR 0009): a Claude-enabled agent also holds its own Claude subscription token, because only the unmodified Claude Code binary may use it.
 - All **credentialed** traffic (LLM providers, MCP backends with keys) goes through one gateway (agentgateway). The gateway injects credentials, enforces allowlists, logs calls and counts tokens.
 - Each agent profile chooses its network mode. `web` allows guarded internet egress. `sealed` has no egress, and everything goes through the gateway (§3).
 - Keep the shape of the "infinite agent plane": agents are disposable OCI containers, each with its own identity (token), budget and tool allowlist. The isolation runtime can be swapped (runc → gVisor → Kata/Firecracker) without changing anything else.
@@ -17,13 +17,13 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 | Isolation runtime | Docker + gVisor (`runsc`). Agent image kept runtime-agnostic. |
 | Docker access | Only the `agentplane` system user is in the `docker` group. `rohan` uses `sudo -u agentplane agentctl …`. |
 | Gateway | agentgateway (Rust, ~35–45 MB RSS) for both the LLM and MCP routes. LiteLLM only if budget caps turn out to need it. |
-| LLM providers | Anthropic (native Messages API via gateway), OpenCode Go (OpenAI-compatible, to verify). |
+| LLM providers | OpenCode Go (OpenAI-compatible, via the gateway) is ZeroClaw's main model. Claude only through the unmodified Claude Code CLI on the operator's subscription, passed through the gateway; no Anthropic API key (ADR 0009). |
 | Channel | Telegram (long polling, outbound only, so no ingress needed). |
 | Network mode | Per profile. The first assistant uses **`web`**: egress allowed, but private/LAN/host ranges are firewalled and DNS is logged. `sealed` is kept for sensitive agents. |
 | Telegram token | Held by the gateway, for every profile; agents use a dummy token (ADR 0007). |
 | Approvals | Over Telegram: ZeroClaw posts `APPROVAL REQUIRED [token]`, and you reply `token yes/no`. |
 | MCP transport | ZeroClaw `transport="http"` → agentgateway Streamable HTTP. (`sse` failed in the spike.) |
-| Budgets | agentgateway per-key token budgets (hard 429, SQLite-persisted). No LiteLLM (ADR 0003). |
+| Budgets | agentgateway per-key token budgets (hard 429, SQLite-persisted) for OpenCode Go. Claude is bounded by the subscription's plan limits (ADR 0009). No LiteLLM (ADR 0003). |
 | DNS resolver | blocky, with a CSV query log and optional denylist (`web` only). |
 | Config rendering | agentctl renders every config. Secrets come from files/env, in the gateway only (ADR 0008). |
 
@@ -58,7 +58,7 @@ Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`,
 | | `web` | `sealed` |
 |---|---|---|
 | Internet egress | Yes, except private/LAN/host/metadata ranges (firewall) | None (`--internal`) |
-| Secrets in agent | Gateway token (+ maybe Telegram token) | Gateway token only |
+| Secrets in agent | Gateway token (+ own Claude subscription token if Claude-enabled, ADR 0009) | Same; the token can only leave via the gateway's Anthropic route |
 | Built-in `web_fetch`, `web_search_tool`, `http_request` | Work directly | Disabled; replaced by MCP fetch/search behind the gateway |
 | Shell `git clone`, `pip install`, `curl` | Work | Fail |
 | Audit | Gateway logs (LLM/MCP) + DNS query log | Gateway logs everything, with arguments |
@@ -124,7 +124,7 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
 2. Create the system user `agentplane` (no login shell, home `/var/lib/agentplane`) and add it to the `docker` group.
 3. Create directories:
    - `/opt/agentplane/`: images, compose files and configs, owned by root, read-only to `agentplane`
-   - `/etc/agentplane/secrets/`: provider keys, Telegram token and MCP backend keys. `root:agentplane 0640`, mounted into the gateway only.
+   - `/etc/agentplane/secrets/`: provider keys, Telegram token and MCP backend keys. `root:agentplane 0640`, mounted into the gateway only. Exception: `claude/<agent>.oauth_token`, passed by `agentctl` to that agent's container only (ADR 0009).
    - `/var/lib/agentplane/agents/<id>/{workspace,state}`, owned by uid 10001
    - `/var/log/agentplane/`: gateway logs
 4. Create the Docker networks with fixed subnets: `ap-web` (bridge), `ap-sealed` (`--internal`), `ap-mcp` (`--internal`) and `ap-egress`.
@@ -140,7 +140,7 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
 
 - Pin agentgateway by version and image digest, or use the release binary in a minimal image with its checksum verified.
 - Config `/opt/agentplane/gateway/config.yaml`:
-  - `:4000` LLM route: Anthropic (`baseUrl …/v1`) and OpenCode Go. Require a per-agent API key. JSON access logs. Token metrics.
+  - `:4000` LLM route: OpenCode Go (key injected) and Anthropic (pass-through of each agent's Claude Code subscription token, no key; ADR 0009). Require a per-agent gateway token (`x-agentplane-token` header for Claude Code). JSON access logs. Token metrics.
   - `:3000` MCP: per-agent bearer token, a CEL tool allowlist per agent, and tool arguments logged (a startup-only setting). There are no backends at first. Add `fetch` and `search` on `ap-mcp` when the first `sealed` agent is created, or a keyed search provider is wanted.
   - `:4100` Telegram route, only if Phase 0 chooses the gateway option (it is always needed for `sealed`).
   - Budgets/limits per the Phase 0 result.
@@ -152,7 +152,8 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
 
 - `Dockerfile`: a slim Debian base. Add the ZeroClaw v0.9.0 release tarball (sha256 pinned), git, python3, ripgrep, jq and ca-certificates. Run as user 10001 with entrypoint `zeroclaw daemon`.
 - The config is generated per agent by `agentctl` from a profile template:
-  - Anthropic provider `uri=http://gateway:4000/…` and a custom `opencode-go` provider, both with `api_key=${AGENT_TOKEN}`. Set `native_tools=true` where supported.
+  - A custom `opencode-go` provider with `uri=http://gateway:4000/v1`, `api_key=${AGENT_TOKEN}` and `native_tools=true`. No `anthropic` provider (ADR 0009).
+  - For Claude-enabled profiles: `[claude_code]` (always approval-gated), with the container env holding `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL=http://gateway:4000` and the gateway token in `ANTHROPIC_CUSTOM_HEADERS`. The image installs the pinned Claude Code binary.
   - `[[mcp.servers]] name="gw" transport="http" url="http://gateway:3000/mcp"` with header `Authorization=Bearer ${AGENT_TOKEN}`, plus an `mcp_bundles` entry.
   - `[channels.telegram.home]` with `enabled=true`, and either `api_base_url=http://gateway:4100` or the bot token direct (per Phase 0). `[peer_groups.telegram_home] external_peers=["<your numeric Telegram ID>"]`.
   - Autonomy: Supervised. The Telegram `approval_timeout_secs=300` (default 120). Shell is allowlist-only (`allowed_commands`); ZeroClaw has no deny list.
@@ -231,7 +232,10 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
 - **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
 - **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them.
-- **The gateway holds every secret.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
+- **The gateway holds every secret but the Claude tokens.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
+- **A Claude-enabled agent holds its own subscription token** (ADR 0009). Claude Code's own tools can read it, and in `web` mode a prompt-injected agent can exfiltrate it. Mitigations: one token per agent, approval on every `claude_code` call, and `sealed` mode for sensitive work. How to revoke a token quickly is still unknown.
+- **Claude Code's own tools (Bash, Edit, Write) bypass ZeroClaw's allowlist and approvals.** The approval on each `claude_code` call is the control point.
+- **Subscription usage limits.** Plan limits assume ordinary, individual use. Several always-on Claude-enabled agents may hit them or draw enforcement.
 - **`agentplane` is effectively root** (docker group). Only systemd units and `agentctl` run as it.
 - **The Telegram bot token, if it ends up held by the agent (Phase 0 fallback),** could be used to impersonate the bot. It is revocable via BotFather.
 - **gVisor syscall compatibility:** some tools may misbehave under `runsc`. Fall back per profile to runc plus a tighter seccomp profile.
@@ -241,7 +245,9 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - [x] Phase 0 (see §5)
 - [ ] Phase 1 verifications (items 10–14)
 - [ ] Your numeric Telegram user ID (or use `/bind` pairing on first run)
-- [ ] OpenCode Go: confirm endpoint, models and terms before adding it as a fallback
+- [ ] OpenCode Go: confirm endpoint, models and terms. It is now ZeroClaw's main model (ADR 0009), so this blocks the first agent
+- [ ] ADR 0009 verifications: gateway pass-through of subscription OAuth, `claude_code` env passthrough, token revocation, Claude Code pinning
+- [ ] Claude-Code-only agent kind: image, profile, channel
 - [ ] Search: DuckDuckGo default (no key) for now; Brave/Tavily via gateway MCP later?
 - [ ] Which CLI tools to put in the agent image, and the matching `allowed_commands`
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)

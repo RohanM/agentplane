@@ -5,9 +5,11 @@ runtime: runsc
 memory: 1g
 pids: 256
 models:
-  default: claude-sonnet-5-5
-  # fallback: opencode-…   (OpenCode Go: verify endpoint + ToS first)
-budget:                    # agentgateway per-key budget (hard block, 429), rolling 24h UTC window
+  default: opencode-go     # OpenCode Go via the gateway (ADR 0009). TODO: pick the model id from live /v1/models
+claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
+  enabled: true            # gives the container CLAUDE_CODE_OAUTH_TOKEN; set false for agents that don't need Claude
+  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools: these bypass ZeroClaw's allowlist
+budget:                    # agentgateway per-key budget (hard 429, rolling 24h UTC) for OpenCode Go; Claude is bounded by plan limits
   tokens_per_day: 2000000
 autonomy: supervised       # approvals over Telegram, timeout 300s
 channel: telegram
@@ -17,6 +19,6 @@ tools:
             memory_recall, memory_store, memory_forget, git_operations,
             web_fetch, web_search_tool, http_request, ask_user, escalate_to_human,
             cron_list, cron_add, cron_remove]
-  approval_required: [shell, file_write, file_edit, http_request, cron_add]
+  approval_required: [claude_code, shell, file_write, file_edit, http_request, cron_add]
   disabled: [browser, file_download]
 mcp_tools: []              # gateway-fronted tools allowed for this profile
