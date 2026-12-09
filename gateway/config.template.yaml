@@ -30,7 +30,7 @@ llm:
       mode: strict
       # Claude Code sends its subscription token in Authorization, so its gateway token comes in a custom
       # header (ANTHROPIC_CUSTOM_HEADERS). ZeroClaw's OpenAI-style provider sends Authorization: Bearer.
-      # TODO (Phase 1): verify, and that the policy leaves Authorization untouched for the Claude route.
+      # VERIFIED against mocks 2026-12-09: Authorization is left untouched; missing/wrong token -> 401.
       location:
         expression: '"x-agentplane-token" in request.headers ? request.headers["x-agentplane-token"] : request.headers["authorization"].stripPrefix("Bearer ")'
       keys:
@@ -38,33 +38,44 @@ llm:
       # example rendered entry:
       # - key: "<agent token>"                 # TODO: switch to keyHash: sha256:<hex> (documented, untested)
       #   metadata: {name: assistant, user: assistant}
-      #   allowedModels: ["opencode-*", "claude-*"]   # claude-* only for agents with claude_code enabled
-      #   budgets:                              # meaningful for OpenCode Go only (ADR 0009)
+      #   allowedModels: ["kimi-k3", "claude-*"]  # the profile's Go model(s); claude-* only if claude_code
+      #                                           # is enabled. Patterns work; others get 403 (VERIFIED).
+      #   budgets:                              # counts Claude too: passthrough "detect" logs its usage
       #   - {name: daily, limit: {unit: Tokens, amount: 2000000}, window: {rolling: 24h}, onBudgetExceeded: Block}
       # Notes: windows are UTC-epoch aligned; usage is charged after the response (one call can overshoot);
       # rotating a key resets its budget.
   models:
   # Claude: pass-through only (ADR 0009). No provider key: Claude Code's own subscription token
-  # (Authorization) and the OAuth anthropic-beta value must reach Anthropic unchanged.
-  # TODO (Phase 1): verify agentgateway forwards both with no apiKey set; else use a plain proxy route.
+  # (Authorization) and the OAuth anthropic-beta value reach Anthropic unchanged, and the agent's gateway
+  # token is stripped. VERIFIED 2026-12-09 against a mock and an HTTPS echo service: both headers forwarded
+  # as sent, x-agentplane-token removed, no x-api-key added, Host set to the upstream, path /v1/messages
+  # (also /v1/messages/count_tokens), and per-agent token usage still logged.
+  # Not yet tested: real Claude Code against real api.anthropic.com (Phase 2, live check).
   - name: "claude-*"
     provider: anthropic
+    passthrough: detect                             # forward unmodified; still extract usage
     params:
       baseUrl: "https://api.anthropic.com/v1"       # must end in /v1
+    requestHeaders:
+      remove: [x-agentplane-token]
   # OpenCode Go: ZeroClaw's main model (ADR 0009; docs/architecture.md Phase 0 item 4).
   # Chat completions: https://opencode.ai/inference/go/openai/v1/chat/completions (Bearer key).
   # Go requires, on every chat request:
   #   - User-Agent naming our product (not a generic SDK/HTTP-library name), e.g. "agentplane/0.1"
   #   - x-opencode-session: ses_<id>, stable per conversation (routing/cache). ZeroClaw sends neither.
-  # TODO (Phase 2): set both here with a request-header policy. One session id per agent is the fallback
-  # if per-conversation isn't possible; confirm with OpenCode that this is acceptable.
-  # TODO: Go model ids are bare (e.g. kimi-k3), so this name pattern must match what ZeroClaw sends, or
-  # ZeroClaw sends an alias the gateway maps. Check the live list: GET https://opencode.ai/inference/go/v1/models.
-  - name: "opencode-*"
+  # Both are set below (VERIFIED against a mock). ZeroClaw has no conversation id to pass on, so the
+  # session id is per agent. TODO: confirm with OpenCode that this is acceptable.
+  # Go model ids are bare (e.g. kimi-k3), so this route is the catch-all after claude-*; each key's
+  # allowedModels limits what an agent may ask for. Live list: GET https://opencode.ai/inference/go/v1/models.
+  - name: "*"
     provider: openAI
     params:
       apiKey: {file: /run/secrets/opencode_go_api_key}
       baseUrl: "https://opencode.ai/inference/go/openai/v1"
+    requestHeaders:
+      set: {user-agent: "agentplane/0.1"}
+    requestTransformation:
+      set: {x-opencode-session: '"ses_agentplane_" + apiKey.user'}
 
 # ---------------------------------------------------------------- MCP :3000
 mcp:

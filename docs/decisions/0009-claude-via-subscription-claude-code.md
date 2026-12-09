@@ -66,8 +66,12 @@ So:
   (architecture Phase 0 item 4).
 
 ## To verify (Phase 1/2)
-- agentgateway forwards `Authorization` and `anthropic-beta` unchanged on a route with no provider key,
-  while its API-key policy reads the gateway token from a custom header.
+- ~~agentgateway forwards `Authorization` and `anthropic-beta` unchanged on a route with no provider key,
+  while its API-key policy reads the gateway token from a custom header.~~ **Verified 2026-12-09** against
+  a mock and an HTTPS echo service, with `passthrough: detect` and `requestHeaders.remove:
+  [x-agentplane-token]`: both headers forwarded as sent, the agent token stripped, no key added, `Host` set
+  to the upstream, and per-agent token usage still logged (so gateway budgets can cover Claude after all).
+  Per-agent `allowedModels: ["claude-*", ...]` keeps Claude off agents that don't have it enabled (403).
 - Claude Code with `CLAUDE_CODE_OAUTH_TOKEN` + `ANTHROPIC_BASE_URL` + `ANTHROPIC_CUSTOM_HEADERS` works
   through that route, from a `sealed` container with no other egress.
 - ZeroClaw's `claude_code` tool passes exactly the variables in `env_passthrough` and nothing else.
