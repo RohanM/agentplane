@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Firewall for the agent bridges (ap-web, ap-sealed). Idempotent; re-applied by agentplane-firewall.service
 # whenever docker.service (re)starts.
-# STATUS: applied on the host 2026-12-09; behaviour NOT YET VERIFIED. Verify with tests/firewall-check.sh
-# (Phase 1) before starting any agent.
+# STATUS: verified on the host 2026-12-09, incl. a Docker restart (docs/architecture.md, Phase 1 item 11).
+# After changing it, re-run that check from the clone (it reads versions.env relative to itself):
+#   git show 114da14:tests/firewall-check.sh > tests/firewall-check.sh && sudo bash tests/firewall-check.sh
 #
 # The networks are created (and their options verified) by install.sh:
 #   ap-web:    br-ap-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE

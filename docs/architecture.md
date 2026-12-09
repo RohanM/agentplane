@@ -108,7 +108,7 @@ All tests ran against mocks with fake keys. The full report and the test configs
 Still to verify in Phase 1 (needs Docker/gVisor):
 
 10. The ZeroClaw image runs under `runsc` with a read-only rootfs and non-root user.
-11. Egress tests. **Run 2026-12-09 with `tests/firewall-check.sh` (temporary; stand-in gateway and peers, agent container flags under `runsc`): 19 passed, 0 failed, 1 skipped.**
+11. Egress tests. **Run 2026-12-09 with `tests/firewall-check.sh` (temporary, removed afterwards; recover with `git show 114da14:tests/firewall-check.sh`; stand-in gateway and peers, agent container flags under `runsc`): 19 passed, 0 failed, 1 skipped.**
     - `web`, reachable: internet (1.1.1.1:443), stand-in gateway :4000.
     - `web`, blocked (all by DROP, i.e. timeout): other gateway ports, another agent on the bridge, the host via bridge IP and LAN IP, the LAN router on 443/53 (80 skipped: closed from the host too), 169.254.169.254 (no control possible), outside DNS over UDP/TCP 53, DoT 853.
     - `sealed`, reachable: stand-in gateway :4000. Blocked: other gateway ports, another agent, the host via bridge IP and LAN IP, the internet.

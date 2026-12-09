@@ -173,7 +173,7 @@ create_networks() {
 }
 
 install_firewall() {
-  log "Agent-bridge firewall (rules NOT yet verified: run tests/firewall-check.sh before agents)"
+  log "Agent-bridge firewall (verified 2026-12-09; see docs/architecture.md Phase 1 item 11)"
   local backend
   backend="$(docker info --format '{{.FirewallBackend.Driver}}' 2>/dev/null || true)"
   [[ -z "$backend" || "$backend" == iptables* ]] \
