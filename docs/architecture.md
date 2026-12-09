@@ -102,16 +102,20 @@ All tests ran against mocks with fake keys. The full report and the test configs
 | 5 | Gateway secrets | **Pass.** `{file: …}` (hot-reload) or `$ENV` (restart needed). Set `SESSION_KEY`, or the gateway rewrites its config file. |
 | 6 | Native tools | **Pass.** The Anthropic provider sends native `tools`. The custom provider needs `native_tools=true`; otherwise it sends no tools and a 64 KB text-protocol prompt. |
 | 7 | ZeroClaw config | **Pass.** `profiles/templates/{web,sealed}.config.toml` parse and run. There is no shell deny-list key (allowlist only). The Telegram approval timeout default is 120s (set to 300). The `sandbox_backend="none"` runtime effect is unverified. |
-| 8 | Firewall | **Designed, not run.** `host/firewall/web-firewall.sh`, reviewed and fixed: the resolver's upstream DNS was blocked, `icc=false` blocked agent→gateway, and one rule wasn't idempotent. |
+| 8 | Firewall | **Installed and tested (2026-12-09), except restart persistence.** `host/firewall/web-firewall.sh`; see item 11 for results. Earlier fixes: the resolver's upstream DNS was blocked, `icc=false` blocked agent→gateway, and one rule wasn't idempotent. |
 | 9 | Resolver | **blocky** (CSV query log, denylists). CoreDNS logs to stdout only, with no blocklists. |
 
 Still to verify in Phase 1 (needs Docker/gVisor):
 
 10. The ZeroClaw image runs under `runsc` with a read-only rootfs and non-root user.
-11. Egress tests:
-    - `web`: internet works; LAN/host/metadata are blocked; only the gateway and resolver are reachable; the rules survive a Docker restart and a reboot.
-    - `sealed`: only the gateway is reachable.
-    - Also confirm that `runsc` traffic passes through host netfilter, and that Docker's embedded DNS works under `runsc`.
+11. Egress tests. **Run 2026-12-09 with `tests/firewall-check.sh` (temporary; stand-in gateway and peers, agent container flags under `runsc`): 19 passed, 0 failed, 1 skipped.**
+    - `web`, reachable: internet (1.1.1.1:443), stand-in gateway :4000.
+    - `web`, blocked (all by DROP, i.e. timeout): other gateway ports, another agent on the bridge, the host via bridge IP and LAN IP, the LAN router on 443/53 (80 skipped: closed from the host too), 169.254.169.254 (no control possible), outside DNS over UDP/TCP 53, DoT 853.
+    - `sealed`, reachable: stand-in gateway :4000. Blocked: other gateway ports, another agent, the host via bridge IP and LAN IP, the internet.
+    - Agents get addresses from the dynamic range (`.129` onward); the bridge itself is `.128`, the first address of `--ip-range`. Harmless.
+    - Spoofed source (review H1): not really tested. gVisor refused to bind an address the container doesn't own (`IP_FREEBIND` → "Cannot assign requested address"), and raw sockets need `CAP_NET_RAW`, which agents don't have. Plain UDP from `ap-web` to `ap-egress` was blocked. The firewall no longer trusts source addresses either way.
+    - So `runsc` traffic does pass through host netfilter, including between containers on the same bridge.
+    - **Still to test:** rules come back after a Docker restart (`firewall-check.sh --restart-docker`) and a reboot; DNS attribution in the resolver log (review H5, needs the real resolver); Docker's embedded DNS under `runsc`; IPv6.
 12. RAM per component (`docker stats`).
 13. Real Telegram through the gateway: the TLS route, and multipart uploads.
 14. `sandbox_backend="none"` behaves as intended.

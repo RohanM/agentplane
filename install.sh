@@ -173,7 +173,7 @@ create_networks() {
 }
 
 install_firewall() {
-  log "Agent-bridge firewall (rules NOT yet verified: run tests/smoke.sh egress-web/egress-sealed before agents)"
+  log "Agent-bridge firewall (rules NOT yet verified: run tests/firewall-check.sh before agents)"
   local backend
   backend="$(docker info --format '{{.FirewallBackend.Driver}}' 2>/dev/null || true)"
   [[ -z "$backend" || "$backend" == iptables* ]] \

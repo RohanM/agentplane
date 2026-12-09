@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Firewall for the agent bridges (ap-web, ap-sealed). Idempotent; re-applied by agentplane-firewall.service
 # whenever docker.service (re)starts.
-# STATUS: drafted from Phase 0 research and reviewed, but NOT YET RUN. Verify with tests/smoke.sh egress-web
-# and egress-sealed (Phase 1) before starting any agent.
+# STATUS: applied on the host 2026-12-09; behaviour NOT YET VERIFIED. Verify with tests/firewall-check.sh
+# (Phase 1) before starting any agent.
 #
 # The networks are created (and their options verified) by install.sh:
 #   ap-web:    br-ap-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE

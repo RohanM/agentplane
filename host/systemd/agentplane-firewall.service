@@ -1,5 +1,5 @@
 [Unit]
-Description=agentplane: ap-web egress firewall
+Description=agentplane: agent-bridge firewall (ap-web, ap-sealed)
 # Re-applied whenever docker.service (re)starts, after Docker has (re)created its chains.
 After=docker.service
 Requires=docker.service
