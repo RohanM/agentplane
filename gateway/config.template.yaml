@@ -51,14 +51,20 @@ llm:
     provider: anthropic
     params:
       baseUrl: "https://api.anthropic.com/v1"       # must end in /v1
-  # OpenCode Go: ZeroClaw's main model (ADR 0009). Docs inconsistent (docs/architecture.md, Phase 0 item 4):
-  # TODO verify the base URL with GET /v1/models. It also expects a product User-Agent and a stable
-  # x-opencode-session header per conversation.
+  # OpenCode Go: ZeroClaw's main model (ADR 0009; docs/architecture.md Phase 0 item 4).
+  # Chat completions: https://opencode.ai/inference/go/openai/v1/chat/completions (Bearer key).
+  # Go requires, on every chat request:
+  #   - User-Agent naming our product (not a generic SDK/HTTP-library name), e.g. "agentplane/0.1"
+  #   - x-opencode-session: ses_<id>, stable per conversation (routing/cache). ZeroClaw sends neither.
+  # TODO (Phase 2): set both here with a request-header policy. One session id per agent is the fallback
+  # if per-conversation isn't possible; confirm with OpenCode that this is acceptable.
+  # TODO: Go model ids are bare (e.g. kimi-k3), so this name pattern must match what ZeroClaw sends, or
+  # ZeroClaw sends an alias the gateway maps. Check the live list: GET https://opencode.ai/inference/go/v1/models.
   - name: "opencode-*"
     provider: openAI
     params:
       apiKey: {file: /run/secrets/opencode_go_api_key}
-      baseUrl: "https://opencode.ai/inference/go/v1"
+      baseUrl: "https://opencode.ai/inference/go/openai/v1"
 
 # ---------------------------------------------------------------- MCP :3000
 mcp:

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Idempotent host setup for agentplane. Run as root.
-#   sudo ./install.sh --check --site DIR   show what would change, change nothing
-#   sudo ./install.sh         --site DIR   apply
-# DIR holds site.env (see site.example/). It is required: the firewall refuses to run without it.
+#   sudo ./install.sh --check [--site DIR]   show what would change, change nothing
+#   sudo ./install.sh         [--site DIR]   apply
+# DIR holds site.env (copy site.example/site.env). Default: site/ in this repo (gitignored).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ -n "$SITE_DIR" ]] || usage_err "--site DIR is required"
+SITE_DIR="${SITE_DIR:-$REPO_DIR/site}"
 
 AP_USER=agentplane
 AP_HOME=/var/lib/agentplane
@@ -51,7 +51,8 @@ preflight() {
 # from site.env, so install.sh and the firewall can't disagree. (The firewall re-validates the addresses.)
 load_site() {
   log "Site config $SITE_DIR/site.env"
-  [[ -f "$SITE_DIR/site.env" ]] || die "no site.env in $SITE_DIR"
+  [[ -f "$SITE_DIR/site.env" ]] \
+    || die "no site.env in $SITE_DIR (mkdir -p site && cp site.example/site.env site/, then edit it)"
   # shellcheck disable=SC1091
   source "$SITE_DIR/site.env"
   local v

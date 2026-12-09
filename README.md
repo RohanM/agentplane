@@ -22,7 +22,7 @@ its own subscription token (ADR 0009).
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
 | `images/zeroclaw/` | Agent image (checksum-verified release binary). |
 | `profiles/` | Agent profiles: network mode (`web`/`sealed`), models, budget, tools. |
-| `site.example/` | Template for host-specific config. Keep the real one out of this repo. |
+| `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
 | `tests/` | Smoke tests (egress blocked, gateway auth, approvals). |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |
 
@@ -31,7 +31,7 @@ its own subscription token (ADR 0009).
 | Ingredient | Location | In this repo? |
 |---|---|---|
 | Code and templates | this repo | yes |
-| Site config (Telegram ID, agents, subnets) | separate private `agentplane-site` repo, or local | no |
+| Site config (Telegram ID, agents, subnets) | `site/` in your clone (gitignored), or a separate private repo | no |
 | Secrets (OpenCode Go key, bot token, per-agent Claude tokens) | `/etc/agentplane/secrets/` on the host, backed up in a password manager | **never** |
 | State (workspaces, memory, logs) | `/var/lib/agentplane`, `/var/log/agentplane` | no (backups) |
 
@@ -39,8 +39,9 @@ its own subscription token (ADR 0009).
 
 ```sh
 git clone <this repo> && cd agentplane
-sudo ./install.sh --check --site ../agentplane-site   # show what would change
-sudo ./install.sh          --site ../agentplane-site
+mkdir -p site && cp site.example/site.env site/ && $EDITOR site/site.env
+sudo ./install.sh --check   # show what would change (uses ./site; or pass --site DIR)
+sudo ./install.sh
 # put secrets in /etc/agentplane/secrets/ (see site.example/secrets.README)
 sudo -u agentplane agentctl up
 sudo -u agentplane agentctl restore <backup.tar>       # when rebuilding
