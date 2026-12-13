@@ -24,6 +24,12 @@ MEMORY_RE = re.compile(r"^[1-9][0-9]{0,4}[mg]$")
 TELEGRAM_ID_RE = re.compile(r"^[1-9][0-9]{4,19}$")
 CLAUDE_TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 CLAUDE_BLOCK_RE = re.compile(r"^# @CLAUDE_CODE_BEGIN@\n.*?^# @CLAUDE_CODE_END@\n", re.S | re.M)
+PRICE_RE = re.compile(r"^(0|[1-9][0-9]{0,3})(\.[0-9]{1,6})?$")
+# Model prices (ADR 0015), next to the gateway template: /opt/agentplane/gateway/model-catalog.json.
+CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.json"
+# The gateway's OpenCode Go route is provider: openAI, which the cost catalog knows as `openai`.
+GO_PROVIDER = "openai"
+RATE_FIELDS = ("input", "cacheRead", "output")
 
 
 def die(msg):
@@ -35,6 +41,30 @@ def check(pattern, value, what):
     if not isinstance(value, str) or not pattern.match(value):
         die(f"invalid {what}: {value!r}")
     return value
+
+
+def load_catalog():
+    """The model price catalog: {"providers": {...}}, checked field by field."""
+    try:
+        c = json.loads(CATALOG.read_text())
+    except (OSError, ValueError) as e:
+        die(f"{CATALOG}: {e}")
+    providers = c.get("providers") if isinstance(c, dict) else None
+    if not isinstance(providers, dict):
+        die(f"{CATALOG}: no providers mapping")
+    for prov, pv in providers.items():
+        check(MODEL_RE, prov, f"{CATALOG}: provider id")
+        models = pv.get("models") if isinstance(pv, dict) and set(pv) == {"models"} else None
+        if not isinstance(models, dict):
+            die(f"{CATALOG}: providers.{prov} must hold only a models mapping")
+        for model, mv in models.items():
+            check(MODEL_RE, model, f"{CATALOG}: model id under {prov}")
+            rates = mv.get("rates") if isinstance(mv, dict) and set(mv) == {"rates"} else None
+            if not isinstance(rates, dict) or set(rates) != set(RATE_FIELDS):
+                die(f"{CATALOG}: {prov}/{model} must have rates with exactly {', '.join(RATE_FIELDS)}")
+            for f in RATE_FIELDS:
+                check(PRICE_RE, rates[f], f"{CATALOG}: {prov}/{model} rates.{f} (a decimal string)")
+    return {"providers": providers}
 
 
 def load_profile(path):
@@ -58,9 +88,17 @@ def load_profile(path):
     if not isinstance(pids, int) or not 16 <= pids <= 4096:
         die(f"{where}: pids must be an integer from 16 to 4096")
     model = check(MODEL_RE, (p.get("models") or {}).get("model"), f"{where}: models.model")
-    budget = (p.get("budget") or {}).get("tokens_per_day")
-    if not isinstance(budget, int) or budget <= 0:
-        die(f"{where}: budget.tokens_per_day must be a positive integer")
+    # ADR 0015: a daily USD budget (the guard), and a token budget as the backstop in case pricing fails.
+    budget = p.get("budget") or {}
+    usd = budget.get("usd_per_day")
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd <= 1000:
+        die(f"{where}: budget.usd_per_day must be a number above 0, at most 1000")
+    tokens = budget.get("tokens_per_day")
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or not 0 < tokens <= 10**10:
+        die(f"{where}: budget.tokens_per_day must be a positive integer, at most 10^10")
+    # A USD budget charges nothing for a model the catalog can't price, so every profile's model must be in it.
+    if model not in load_catalog()["providers"].get(GO_PROVIDER, {}).get("models", {}):
+        die(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); add it (ADR 0015)")
 
     claude = p.get("claude_code") or {}
     if claude.get("enabled"):
@@ -77,7 +115,8 @@ def load_profile(path):
             "profiles that need them can't be spawned")
 
     return {
-        "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model, "budget": budget,
+        "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
+        "usd_per_day": usd, "tokens_per_day": tokens,
         "claude": bool(claude.get("enabled")), "claude_tools": claude_tools,
     }
 
@@ -155,7 +194,10 @@ def cmd_gateway(template, agents_dir, profiles_dir):
             "key": token,
             "metadata": {"name": name, "user": name},
             "allowedModels": models,
-            "budgets": [{"name": "daily", "limit": {"unit": "Tokens", "amount": p["budget"]},
+            # Windows are fixed 24h periods from midnight UTC, not rolling (agentgateway's `rolling` field).
+            "budgets": [{"name": "usd-24h", "limit": {"unit": "USD", "amount": p["usd_per_day"]},
+                         "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"},
+                        {"name": "tokens-24h", "limit": {"unit": "Tokens", "amount": p["tokens_per_day"]},
                          "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"}],
         })
         mcp_keys.append({"key": token, "metadata": {"user": name}})
@@ -163,7 +205,7 @@ def cmd_gateway(template, agents_dir, profiles_dir):
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
-                               ("@MCP_RULES@", [])):
+                               ("@MCP_RULES@", []), ("@MODEL_CATALOG@", [{"inline": load_catalog()}])):
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:

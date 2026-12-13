@@ -1,0 +1,20 @@
+{
+  "_comment": [
+    "Prices for the models agentplane uses through OpenCode Go (ADR 0015): USD per 1M tokens, as strings.",
+    "render.py inlines `providers` into the gateway config (config.modelCatalog) and refuses a profile",
+    "whose model isn't priced here: a USD budget doesn't charge an unpriced model at all.",
+    "Provider id: the gateway's openAI route logs gen_ai.provider.name=openai.",
+    "Source: https://opencode.ai/inference/go/v1/models (field cost), fetched 2026-12-13.",
+    "List prices; Go's weekday 2x peak multiplier (01-04 and 06-10 UTC) can't be expressed (tiers vary",
+    "only by context size and service tier), so peak usage costs Go up to twice what the gateway counts."
+  ],
+  "providers": {
+    "openai": {
+      "models": {
+        "deepseek-v4.1-flash": {
+          "rates": {"input": "0.15", "cacheRead": "0.003", "output": "0.6"}
+        }
+      }
+    }
+  }
+}

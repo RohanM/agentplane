@@ -71,11 +71,10 @@ is fixed; only the response comes back.
    analytics` uses, gives history beyond the log's reach.
 
 ## Open questions (`TODO`, each with how to check it)
-- **Do budgets count cached input tokens at full weight?** The docs don't say.
-  - To check: compare `/api/budgets/status` `usage.used` with the sum of `input_tokens` + `output_tokens`
-    from the log for one agent.
-  - If they count at full weight, size budgets for long `run`s, or switch to a `USD` budget, if the
-    cost catalog prices cache reads lower.
+- ~~Do budgets count cached input tokens at full weight?~~ **Yes**, for `Tokens` budgets (seen
+  2026-12-13: the reviewer's 429s started exactly at input + output = 2M). Budgets are now in USD,
+  with a token backstop (ADR 0015), so BUDGET shows the `usd-24h` budget, with `tokens-24h` as well
+  once that passes about 50%.
 - **The admin endpoint behind `agctl standalone analytics`** and its query parameters (step 2).
   - To check: the agctl reference, or `curl localhost:15000/api/...` from inside the gateway once `curl`
     is there.

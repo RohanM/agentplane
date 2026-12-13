@@ -10,11 +10,15 @@
 # a command line or a file.
 #
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @MCP_RULES@ are replaced by agentctl with YAML flow lists, built
-# from the agents that exist ([] when there are none; see the examples below).
+# from the agents that exist ([] when there are none; see the examples below). @MODEL_CATALOG@ becomes
+# gateway/model-catalog.json's prices, inline (ADR 0015).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
   database:
     url: sqlite:///data/gateway.db          # required for budgets; usage persists across restarts
+  # Prices for USD budgets and the per-request cost in the access log (agw.ai.usage.cost.total), merged
+  # over agentgateway's built-in catalog. Reloaded without a restart. ADR 0015.
+  modelCatalog: @MODEL_CATALOG@
   logging:
     format: json
   metrics:
@@ -47,10 +51,14 @@ llm:
       #   metadata: {name: assistant, user: assistant}
       #   allowedModels: ["kimi-k3", "claude-*"]  # the profile's Go model(s); claude-* only if claude_code
       #                                           # is enabled. Patterns work; others get 403 (VERIFIED).
-      #   budgets:                              # counts Claude too: passthrough "detect" logs its usage
-      #   - {name: daily, limit: {unit: Tokens, amount: 2000000}, window: {rolling: 24h}, onBudgetExceeded: Block}
-      # Notes: windows are UTC-epoch aligned; usage is charged after the response (one call can overshoot);
-      # rotating a key resets its budget.
+      #   budgets:                              # ADR 0015; from the profile's budget section
+      #   - {name: usd-24h, limit: {unit: USD, amount: 5}, window: {rolling: 24h}, onBudgetExceeded: Block}
+      #   - {name: tokens-24h, limit: {unit: Tokens, amount: 200000000}, window: {rolling: 24h}, onBudgetExceeded: Block}
+      # Notes: despite `rolling`, a window is a fixed 24h period from midnight UTC; usage is charged after
+      # the response (one call can overshoot); a USD budget charges only models the catalog prices;
+      # Tokens counts input (cache reads at full weight) + output; rotating a key resets its budgets.
+      # Claude (passthrough "detect") is logged too: once Claude is enabled, decide whether the built-in
+      # catalog's Claude prices should count against the USD budget (ADR 0015).
   models:
   # Claude: pass-through only (ADR 0009). No provider key: Claude Code's own subscription token
   # (Authorization) and the OAuth anthropic-beta value reach Anthropic unchanged, and the agent's gateway
