@@ -42,6 +42,8 @@ usage: agentctl <command> [args]
   destroy <name> [--keep-workspace]
   attach <agent>               pi agents: join the agent's tmux session (pi's terminal UI); Ctrl-b d detaches
   run <agent> [--json] < task  pi agents: one-shot task from stdin, output to stdout
+  push <agent> < files.tgz     unpack a gzipped tar from stdin into the agent's /workspace
+  pull <agent> > files.tgz     the agent's /workspace as a gzipped tar on stdout (untrusted: ADR 0013)
   stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
   backup <file>                tar of agent state + site config (no secrets)
   restore <file>
@@ -435,6 +437,38 @@ cmd_run() {
   exec docker exec -i "pi-$name" agentplane-pi "${mode[@]}"
 }
 
+# push/pull <agent>: move files into and out of an agent's /workspace as a gzipped tar on stdin/stdout
+# (ADR 0013). tar runs inside the agent's own container, as its own uid: the workspace belongs to uid
+# 10001 and is unreadable to agentplane. Fixed paths and flags; only the validated name reaches docker.
+running_agent() {
+  valid_name "$1"; reserved_name "$1"
+  local c; c=$(agent_container "$1" "$(agent_kind "$1")")
+  [[ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" == true ]] || die "$c isn't running"
+  echo "$c"
+}
+
+# push: the operator's archive, unpacked over /workspace (existing files with the same paths are
+# replaced). GNU tar already refuses absolute paths and `..`; --no-same-owner/--no-same-permissions:
+# everything belongs to the agent's uid and gets its umask.
+cmd_push() {
+  [[ $# -eq 1 ]] || die "usage: agentctl push <agent> < files.tgz"
+  [[ ! -t 0 ]] || die "give the archive on stdin: agentctl push $1 < files.tgz"
+  local c; c=$(running_agent "$1")
+  docker exec -i "$c" tar -xzf - --no-same-owner --no-same-permissions -C /workspace \
+    || die "unpacking into $c:/workspace failed (is stdin a .tgz?)"
+  say "unpacked into $c:/workspace"
+}
+
+# pull: everything in /workspace. The archive is the agent's output: untrusted (ADR 0013). Unpack it
+# into an empty directory, and never run git inside a repo from it (.git/config can run code).
+cmd_pull() {
+  [[ $# -eq 1 ]] || die "usage: agentctl pull <agent> > files.tgz"
+  [[ ! -t 1 ]] || die "redirect the archive to a file: agentctl pull $1 > files.tgz"
+  local c; c=$(running_agent "$1")
+  docker exec "$c" tar -czf - -C /workspace . || die "archiving $c:/workspace failed"
+  echo "agentctl: untrusted agent output: unpack into an empty directory; don't run git in it (ADR 0013)" >&2
+}
+
 # diag <agent>: fixed, read-only connectivity checks from inside the agent's container (no arguments
 # reach docker beyond the validated name). Shows what the agent sees: DNS config, lookups, gateway ports.
 cmd_diag() {
@@ -562,6 +596,8 @@ case "$cmd" in
   destroy)  cmd_destroy "$@" ;;
   attach)   cmd_attach "$@" ;;
   run)      cmd_run "$@" ;;
+  push)     cmd_push "$@" ;;
+  pull)     cmd_pull "$@" ;;
   stats|backup|restore|kill-all) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
