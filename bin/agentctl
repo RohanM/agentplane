@@ -187,18 +187,28 @@ ensure_zc_image() {
     "ZEROCLAW_ASSET=$ZEROCLAW_ASSET" "ZEROCLAW_SHA256=$ZEROCLAW_SHA256"
 }
 
-# agentplane can't own files for uid 10001, so a one-shot container (no network, gVisor, read-only
-# rootfs) does it on the agent's directory alone.
+# agentplane can't own files for uid 10001, so one-shot containers (no network, gVisor, read-only rootfs)
+# do it. They mount workspace/ and state/ on their own, never the agent directory: that is agentplane's,
+# mode 0750, so neither capability-less root nor uid 10001 could traverse it (and it holds the token).
+# agent_mounts DIR SUBDIR...: -v flags putting each subdirectory at /a/<subdir>.
+agent_mounts() {
+  local dir=$1 s; shift
+  for s in "$@"; do printf '%s\n' -v "$dir/$s:/a/$s"; done
+}
+
 agent_chown() {
-  docker run --rm "${BASE_FLAGS[@]}" --network none --user 0 --cap-add CHOWN -v "$1:/a" \
+  local mounts
+  mapfile -t mounts < <(agent_mounts "$1" workspace state)
+  docker run --rm "${BASE_FLAGS[@]}" --network none --user 0 --cap-add CHOWN "${mounts[@]}" \
     --entrypoint chown "$ZC_IMAGE" "$ZC_UID:$ZC_UID" /a/workspace /a/state
 }
 
 # agent_wipe DIR SUBDIR...: empty the subdirectories, as the agent's own uid (no capabilities needed).
 agent_wipe() {
-  local dir=$1 s paths=(); shift
+  local dir=$1 s mounts paths=(); shift
+  mapfile -t mounts < <(agent_mounts "$dir" "$@")
   for s in "$@"; do paths+=("/a/$s"); done
-  docker run --rm "${BASE_FLAGS[@]}" --network none --user "$ZC_UID:$ZC_UID" -v "$dir:/a" \
+  docker run --rm "${BASE_FLAGS[@]}" --network none --user "$ZC_UID:$ZC_UID" "${mounts[@]}" \
     --entrypoint /bin/sh "$ZC_IMAGE" -c 'chmod -R u+rwX "$@" 2>/dev/null; find "$@" -mindepth 1 -delete' sh "${paths[@]}"
 }
 
@@ -300,9 +310,13 @@ cmd_destroy() {
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
   rm -f "$dir/token.new" "$dir/config.toml" "$dir/profile"
-  local wipe=() s
-  [[ ! -d "$dir/state" ]] || wipe+=(state)
-  (( keep )) || [[ ! -d "$dir/workspace" ]] || wipe+=(workspace)
+  local subs=(state) wipe=() s
+  (( keep )) || subs+=(workspace)
+  for s in "${subs[@]}"; do
+    [[ -d "$dir/$s" ]] || continue
+    # Still agentplane's if a spawn failed before handing it to uid 10001: remove it directly.
+    if [[ -O "$dir/$s" ]]; then rm -rf -- "${dir:?}/$s"; else wipe+=("$s"); fi
+  done
   if (( ${#wipe[@]} )); then
     ensure_zc_image
     agent_wipe "$dir" "${wipe[@]}"
