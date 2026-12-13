@@ -1,6 +1,8 @@
 # agentplane: architecture and roadmap
 
-Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recorded in `decisions/`. Host: Ubuntu 24.04, 8 cores, ~8 GB usable RAM, KVM available.
+Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recorded in `decisions/`.
+
+"Review H1", "H5" etc. refer to an external safety review of commit `f071afe` (2026-12-09). Its findings were acted on in `232c466` and are tracked in this document; the review itself was never committed and was retired on 2026-12-13. Host: Ubuntu 24.04, 8 cores, ~8 GB usable RAM, KVM available.
 
 ## 1. Goals
 
