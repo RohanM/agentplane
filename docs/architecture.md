@@ -91,7 +91,7 @@ Implementation: per profile, in `[tools]`, set `optional` to an explicit list (m
 
 ### Phase 0: verification (done 2026-12-08)
 
-All tests ran against mocks with fake keys. The full report and the test configs are in `zeroclaw-setup/spike/phase0/` (outside this repo).
+All tests ran against mocks with fake keys. The test configs and mock servers are in `docs/phase0/`.
 
 | # | Item | Result |
 |---|---|---|

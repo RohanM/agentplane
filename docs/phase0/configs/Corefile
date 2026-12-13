@@ -1,0 +1,7 @@
+# CoreDNS alternative (logs to stdout -> docker logs; file output not documented for the log plugin)
+.:53 {
+    log . "{remote}:{port} {>id} {type} {name} {rcode} {duration}"
+    forward . 1.1.1.1 9.9.9.9
+    cache 30
+    errors
+}

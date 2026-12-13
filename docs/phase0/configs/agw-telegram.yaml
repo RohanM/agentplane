@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+# Telegram route: agent uses DUMMY token, gateway swaps in the real one (env var) on the path.
+gateways:
+  tg:
+    port: 4100
+routes:
+- name: telegram-bot-api
+  gateways: [tg]
+  matches:
+  - path: {pathPrefix: "/bot000000:DUMMY/"}
+  policies:
+    urlRewrite:
+      path: {prefix: "/bot$TG_REAL_TOKEN/"}
+  backends:
+  - host: 127.0.0.1:9103
+- name: telegram-file-api
+  gateways: [tg]
+  matches:
+  - path: {pathPrefix: "/file/bot000000:DUMMY/"}
+  policies:
+    urlRewrite:
+      path: {prefix: "/file/bot$TG_REAL_TOKEN/"}
+  backends:
+  - host: 127.0.0.1:9103

@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+# Combined phase0 config: LLM :4000 (virtual keys, budgets, env/file secrets), MCP :3000 (env/file secrets),
+# Telegram :4100 (plain mock) and :4101 (TLS mock + authority rewrite).
+config:
+  database:
+    url: sqlite://phase0-combined.db
+  logging:
+    format: json
+  metrics:
+    fields:
+      add:
+        agent: 'apiKey.user'
+llm:
+  port: 4000
+  policies:
+    apiKey:
+      mode: strict
+      location:   # accept both Anthropic-style x-api-key and OpenAI-style Authorization: Bearer
+        expression: '"x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].stripPrefix("Bearer ")'
+      keys:
+      - key: "$AGENT_A_KEY"
+        metadata: {name: agent-a, user: agent-a}
+        budgets:
+        - {name: a-daily, limit: {unit: Tokens, amount: 100000}, window: {rolling: 24h}, onBudgetExceeded: Block}
+      - key: "AGENT-B-KEY-inline"
+        metadata: {name: agent-b, user: agent-b}
+  models:
+  - name: "mock-gpt*"
+    provider: openAI
+    params:
+      apiKey: {file: /home/rohan/zeroclaw-setup/spike/phase0/secrets/openai.key}
+      baseUrl: "http://127.0.0.1:9101/v1"
+  - name: "claude-*"
+    provider: anthropic
+    params:
+      apiKey: "$ANTHROPIC_REAL_KEY"
+      baseUrl: "http://127.0.0.1:9101"
+mcp:
+  port: 3000
+  policies:
+    apiKey:
+      mode: strict
+      keys:
+      - key: "$MCP_AGENT_A_TOKEN"
+        metadata: {user: agent-a}
+    mcpAuthorization:
+      rules:
+      - 'mcp.tool.name == "echo" || mcp.tool.name == "add"'
+  targets:
+  - name: spike
+    mcp:
+      host: http://127.0.0.1:9102/mcp
+    policies:
+      backendAuth:
+        key:
+          value:
+            file: /home/rohan/zeroclaw-setup/spike/phase0/secrets/mcp-upstream.key
+gateways:
+  tg:
+    port: 4100
+  tgtls:
+    port: 4101
+routes:
+- name: telegram-plain-bot-api
+  gateways: [tg]
+  matches:
+  - path: {pathPrefix: "/bot000000:DUMMY/"}
+  policies:
+    authorization:   # method allowlist: block setWebhook, deleteWebhook, logOut, close, setMyName ...
+      rules:
+      - 'request.path.matches("^/bot000000:DUMMY/(getMe|getUpdates|getFile|sendMessage|editMessageText|deleteMessage|sendChatAction|setMessageReaction|setMyCommands|sendDocument|sendPhoto|sendVoice|sendVideo|sendAudio|sendMediaGroup|answerCallbackQuery|editMessageReplyMarkup|getChat|getChatMember)$")'
+    urlRewrite:
+      path: {prefix: "/bot$TG_REAL_TOKEN/"}
+  backends:
+  - host: 127.0.0.1:9103
+- name: telegram-plain-file-api
+  gateways: [tg]
+  matches:
+  - path: {pathPrefix: "/file/bot000000:DUMMY/"}
+  policies:
+    urlRewrite:
+      path: {prefix: "/file/bot$TG_REAL_TOKEN/"}
+  backends:
+  - host: 127.0.0.1:9103
+- name: telegram-tls-bot-api
+  gateways: [tgtls]
+  matches:
+  - path: {pathPrefix: "/bot000000:DUMMY/"}
+  policies:
+    urlRewrite:
+      authority: {full: api.telegram.org}
+      path: {prefix: "/bot$TG_REAL_TOKEN/"}
+  backends:
+  - host: 127.0.0.1:9443
+    policies:
+      backendTLS:
+        root: /home/rohan/zeroclaw-setup/spike/phase0/secrets/ca.crt
+        hostname: api.telegram.org
+- name: telegram-tls-file-api
+  gateways: [tgtls]
+  matches:
+  - path: {pathPrefix: "/file/bot000000:DUMMY/"}
+  policies:
+    urlRewrite:
+      authority: {full: api.telegram.org}
+      path: {prefix: "/file/bot$TG_REAL_TOKEN/"}
+  backends:
+  - host: 127.0.0.1:9443
+    policies:
+      backendTLS:
+        root: /home/rohan/zeroclaw-setup/spike/phase0/secrets/ca.crt
+        hostname: api.telegram.org
