@@ -160,6 +160,8 @@ Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/d
 
 ### Phase 3: agent image and config
 
+**Built 2026-12-13, not yet run on the host:** `agentctl spawn <profile> [name]` and `destroy <name> [--keep-workspace]`, with `bin/render.py` rendering the agent config and the gateway's per-agent keys (LLM key with `allowedModels` and a daily token budget, MCP key). Checked off-host: the rendered config parses in ZeroClaw v0.9.0; ZeroClaw doesn't write `config.toml` at startup, so it is mounted read-only; the gateway hot-reloads added and removed keys. ZeroClaw resets a malformed config section to defaults with only a warning (exit 0), so `spawn` fails on that warning. Not yet: Claude Code in the image (profiles refuse `claude_code.enabled: true`), and profiles with `mcp_tools` (needs MCP backends), so only `web` can be spawned.
+
 - `Dockerfile`: a slim Debian base. Add the ZeroClaw v0.9.0 release tarball (sha256 pinned), git, python3, ripgrep, jq and ca-certificates. Run as user 10001 with entrypoint `zeroclaw daemon`.
 - The config is generated per agent by `agentctl` from a profile template:
   - A custom `opencode-go` provider with `uri=http://gateway:4000/v1`, `api_key=${AGENT_TOKEN}` and `native_tools=true`. No `anthropic` provider (ADR 0009).

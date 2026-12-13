@@ -1,5 +1,5 @@
 # ZeroClaw v0.9.0 config template (validated with `zeroclaw config list` in Phase 0): profile "sealed" (internal network only; everything via gateway).
-# Placeholders (${AGENT_NAME}, ${AGENT_TOKEN}, ${TELEGRAM_USER_ID}, ${CLAUDE_ALLOWED_TOOLS}) are rendered by agentctl at spawn time. ZeroClaw does NOT expand ${VAR} in
+# Placeholders (${AGENT_NAME}, ${AGENT_TOKEN}, ${TELEGRAM_USER_ID}, ${MODEL}, ${CLAUDE_ALLOWED_TOOLS}) are rendered by bin/render.py at spawn time. ZeroClaw does NOT expand ${VAR} in
 # api_key or MCP headers (TESTED: sent literally -> 401). Only ZEROCLAW_providers__...__api_key style
 # env overrides are read natively.
 schema_version = 4
@@ -9,7 +9,7 @@ schema_version = 4
 [providers.models.custom.opencode-go]
 uri = "http://gateway:4000/v1"         # OpenAI-compatible route (OpenCode Go behind gateway)
 api_key = "${AGENT_TOKEN}"
-model = "kimi-k3"                      # example id; check live /v1/models
+model = "${MODEL}"                     # the profile's models.model
 native_tools = true                    # TESTED: without it ZeroClaw sends tools_count 0 + 64 KB text-protocol prompt
 
 # ---- Tools ----
@@ -47,8 +47,9 @@ timeout_secs = 60
 [runtime]
 kind = "native"                        # container is the sandbox; never "docker" (needs docker.sock)
 
+# @CLAUDE_CODE_BEGIN@
 # ---- Claude via the unmodified Claude Code CLI (ADR 0009) ----
-# Rendered only when the profile sets claude_code.enabled. The container env holds CLAUDE_CODE_OAUTH_TOKEN
+# Rendered only when the profile sets claude_code.enabled (render.py drops the marked block otherwise). The container env holds CLAUDE_CODE_OAUTH_TOKEN
 # (this agent's subscription token), ANTHROPIC_BASE_URL=http://gateway:4000 and
 # ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: <agent gateway token>".
 # TODO (Phase 1): verify that only env_passthrough reaches the subprocess, and that claude -p works via the gateway.
@@ -58,6 +59,7 @@ allowed_tools = ${CLAUDE_ALLOWED_TOOLS}   # Claude Code's own tools; they run ou
 env_passthrough = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"]
 timeout_secs = 600
+# @CLAUDE_CODE_END@
 
 # ---- Autonomy / approvals ----
 [risk_profiles.sealed]

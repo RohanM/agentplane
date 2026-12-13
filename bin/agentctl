@@ -62,6 +62,12 @@ INFRA_USER="$(id -u):$(id -g)"
 GW_IMAGE="agentplane/gateway:${AGENTGATEWAY_VERSION}"
 DNS_IMAGE="agentplane/resolver:${BLOCKY_VERSION}"
 GW_SECRETS=(opencode_go_api_key telegram_bot_token)
+ZC_IMAGE="agentplane/zeroclaw:${ZEROCLAW_VERSION}"
+AGENTS_DIR=$AP_HOME/agents
+ZC_UID=10001            # the image's zc user; agents never run as agentplane's uid
+
+# render COMMAND ARGS...: profile parsing and config rendering (bin/render.py validates every value).
+render() { python3 -I "$AP_OPT/bin/render.py" "$@"; }
 
 # ensure_image TAG DIR BUILD_ARG=VALUE...: build images/DIR once per tag (versions are in the tag).
 ensure_image() {
@@ -88,11 +94,23 @@ down_one() {
 }
 
 # ---------------------------------------------------------------- gateway
+# Keys for every agent with a token under $AGENTS_DIR; MCP rules stay [] until MCP backends exist.
 render_gateway_config() {
-  # TODO (Phase 4): build the key lists and MCP rules from the agents that exist; none do yet.
-  sed -e 's/@AGENT_LLM_KEYS@/[]/' -e 's/@AGENT_MCP_KEYS@/[]/' -e 's/@MCP_RULES@/[]/' \
-    "$AP_OPT/gateway/config.template.yaml"
+  render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles"
 }
+
+# apply_gateway_config: render, validate, then swap in. A running gateway watches config.yaml and
+# hot-reloads it (new and removed keys take effect without a restart; checked 2026-12-13 against v1.8.1),
+# so the file is only replaced once the new version has passed validation.
+apply_gateway_config() {
+  install -d -m 0700 "$GW_DIR"
+  render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
+  gw_docker run --rm --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
+    --validate-only >/dev/null || die "gateway config failed validation (see above)"
+  mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
+}
+
+gateway_running() { [[ "$(docker inspect -f '{{.State.Running}}' ap-gateway 2>/dev/null)" == true ]]; }
 
 # gw_docker run|create ARGS...: docker with the gateway's hardening, mounts and secret env. Secret values
 # pass through this process's environment (-e NAME), never on a command line or in a file.
@@ -116,10 +134,7 @@ up_gateway() {
   install -d -m 0700 "$GW_DIR"
   # The gateway's session key is its own state, not a provider secret: generated once, kept here.
   [[ -s "$GW_DIR/session_key" ]] || (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$GW_DIR/session_key")
-  render_gateway_config >"$GW_DIR/config.yaml.new"
-  mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
-  gw_docker run --rm --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml --validate-only \
-    >/dev/null || die "gateway config failed validation (see above)"
+  apply_gateway_config
   down_one gateway
   gw_docker create --name ap-gateway --label agentplane.role=gateway --memory 256m --pids-limit 256 \
     --network "name=ap-egress,gw-priority=100" \
@@ -155,6 +170,152 @@ up_resolver() {
   say "resolver up ($AP_WEB_RESOLVER_IP on ap-web; query log in $DNS_LOG)"
 }
 
+# ---------------------------------------------------------------- agents
+# $AGENTS_DIR/<name>/
+#   profile       the profile name                          agentplane
+#   token         the agent's gateway token, 0600           agentplane; present = registered at the gateway
+#   config.toml   rendered ZeroClaw config, 0644            mounted read-only over state/config.toml
+#   workspace/    /workspace                                uid 10001
+#   state/        /home/zc/.zeroclaw (ZEROCLAW_CONFIG_DIR)  uid 10001
+# The config is read-only to the agent: ZeroClaw rewrites its own config.toml (it does on /bind pairing),
+# and a writable config would let a prompt-injected agent loosen its own approval rules. ZeroClaw doesn't
+# write the config at startup (checked natively, v0.9.0, 2026-12-13); its own state goes to data/,
+# state/, shared/ and .secret_key in the same directory.
+
+ensure_zc_image() {
+  ensure_image "$ZC_IMAGE" zeroclaw "BASE_IMAGE=$BASE_IMAGE" "ZEROCLAW_VERSION=$ZEROCLAW_VERSION" \
+    "ZEROCLAW_ASSET=$ZEROCLAW_ASSET" "ZEROCLAW_SHA256=$ZEROCLAW_SHA256"
+}
+
+# agentplane can't own files for uid 10001, so a one-shot container (no network, gVisor, read-only
+# rootfs) does it on the agent's directory alone.
+agent_chown() {
+  docker run --rm "${BASE_FLAGS[@]}" --network none --user 0 --cap-add CHOWN -v "$1:/a" \
+    --entrypoint chown "$ZC_IMAGE" "$ZC_UID:$ZC_UID" /a/workspace /a/state
+}
+
+# agent_wipe DIR SUBDIR...: empty the subdirectories, as the agent's own uid (no capabilities needed).
+agent_wipe() {
+  local dir=$1 s paths=(); shift
+  for s in "$@"; do paths+=("/a/$s"); done
+  docker run --rm "${BASE_FLAGS[@]}" --network none --user "$ZC_UID:$ZC_UID" -v "$dir:/a" \
+    --entrypoint /bin/sh "$ZC_IMAGE" -c 'chmod -R u+rwX "$@" 2>/dev/null; find "$@" -mindepth 1 -delete' sh "${paths[@]}"
+}
+
+# agent_docker VERB DIR ARGS...: docker with an agent's hardening and mounts (P_MEMORY, P_PIDS from the
+# caller's profile).
+agent_docker() {
+  local verb=$1 dir=$2; shift 2
+  docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
+    --memory "$P_MEMORY" --memory-swap "$P_MEMORY" --pids-limit "$P_PIDS" \
+    --tmpfs /home/zc:rw,mode=1777,size=64m \
+    -e ZEROCLAW_CONFIG_DIR=/home/zc/.zeroclaw \
+    -v "$dir/workspace:/workspace" \
+    -v "$dir/state:/home/zc/.zeroclaw" \
+    -v "$dir/config.toml:/home/zc/.zeroclaw/config.toml:ro" \
+    "$@"
+}
+
+# load_profile NAME: set P_NETWORK, P_MEMORY, P_PIDS, P_MODEL (declared local by the caller).
+load_profile() {
+  local out k v
+  out=$(render profile "$AP_OPT/profiles/$1.yaml") || exit 1
+  while IFS='=' read -r k v; do
+    case "$k" in P_NETWORK|P_MEMORY|P_PIDS|P_MODEL) printf -v "$k" '%s' "$v" ;; esac
+  done <<<"$out"
+}
+
+reserved_name() { case "$1" in gateway|resolver) die "reserved name: $1" ;; esac; }
+
+SPAWNING=""
+spawn_failed() { [[ -z "$SPAWNING" ]] || echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING" >&2; }
+
+cmd_spawn() {
+  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl spawn <profile> [name]"
+  local profile=$1 name=${2:-$1}
+  valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
+  load_site
+  local P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL=""
+  load_profile "$profile"
+  local dir=$AGENTS_DIR/$name
+  [[ ! -e "$dir/token" ]] || die "agent $name already exists"
+  ! docker container inspect "zc-$name" >/dev/null 2>&1 || die "container zc-$name already exists (agentctl destroy $name)"
+  gateway_running || die "the gateway isn't running (agentctl up gateway)"
+  local net=()
+  case "$P_NETWORK" in
+    web)
+      [[ "$(docker inspect -f '{{.State.Running}}' ap-dns 2>/dev/null)" == true ]] \
+        || die "the resolver isn't running (agentctl up resolver)"
+      net=(--network ap-web --dns "$AP_WEB_RESOLVER_IP") ;;
+    sealed) net=(--network ap-sealed) ;;
+  esac
+  ensure_zc_image
+
+  SPAWNING=$name; trap spawn_failed EXIT
+  install -d -m 0750 "$dir"
+  [[ ! -d "$dir/workspace" ]] || say "reusing the kept workspace in $dir/workspace"
+  local s
+  for s in workspace state; do [[ -d "$dir/$s" ]] || install -d -m 0750 "$dir/$s"; done
+  printf '%s\n' "$profile" >"$dir/profile"
+  (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
+  agent_chown "$dir"
+  (umask 022; render agent-config "$AP_OPT/profiles/templates/$P_NETWORK.config.toml" \
+     "$AP_OPT/profiles/$profile.yaml" "$name" "$dir/token.new" "$TELEGRAM_USER_ID" >"$dir/config.toml")
+
+  # ZeroClaw resets a malformed config section to its defaults with only a warning, and exits 0
+  # (v0.9.0), so check its warnings, in the agent's real mount layout.
+  local warn
+  warn=$(agent_docker run "$dir" --rm --network none --entrypoint zeroclaw "$ZC_IMAGE" config list 2>&1 >/dev/null) \
+    || { printf '%s\n' "$warn" >&2; die "zeroclaw config check failed"; }
+  if grep -qiE 'malformed|reset to defaults|migrat' <<<"$warn"; then
+    printf '%s\n' "$warn" >&2; die "zeroclaw didn't accept the rendered config as written (see above)"
+  fi
+
+  mv "$dir/token.new" "$dir/token"
+  apply_gateway_config
+  sleep 2   # the gateway's file watcher picks up the new key
+  agent_docker create "$dir" --name "zc-$name" --label agentplane.role=agent \
+    --label "agentplane.profile=$profile" "${net[@]}" "$ZC_IMAGE" >/dev/null
+  svc_enable "agent@$name"
+  SPAWNING=""
+  say "agent $name up (profile $profile, model $P_MODEL). Logs: agentctl logs $name"
+}
+
+cmd_destroy() {
+  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl destroy <name> [--keep-workspace]"
+  local name=$1 keep=0
+  case "${2:-}" in "") ;; --keep-workspace) keep=1 ;; *) die "unknown option: $2" ;; esac
+  valid_name "$name"; reserved_name "$name"
+  local dir=$AGENTS_DIR/$name unit="agent@$name"
+  [[ -d "$dir" ]] || docker container inspect "zc-$name" >/dev/null 2>&1 || die "no such agent: $name"
+  if systemctl is-enabled --quiet "agentplane-$unit.service" 2>/dev/null \
+     || systemctl is-active --quiet "agentplane-$unit.service" 2>/dev/null; then
+    svc_disable "$unit"
+  fi
+  docker rm -f "zc-$name" >/dev/null 2>&1 || true
+  if [[ -e "$dir/token" ]]; then
+    rm -f "$dir/token"
+    apply_gateway_config
+    say "gateway key for $name revoked"
+  fi
+  [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
+  rm -f "$dir/token.new" "$dir/config.toml" "$dir/profile"
+  local wipe=() s
+  [[ ! -d "$dir/state" ]] || wipe+=(state)
+  (( keep )) || [[ ! -d "$dir/workspace" ]] || wipe+=(workspace)
+  if (( ${#wipe[@]} )); then
+    ensure_zc_image
+    agent_wipe "$dir" "${wipe[@]}"
+    for s in "${wipe[@]}"; do rmdir "$dir/$s"; done
+  fi
+  if (( keep )) && [[ -d "$dir/workspace" ]]; then
+    say "agent $name destroyed; workspace kept in $dir/workspace (spawn $name again to reuse it)"
+  else
+    rmdir "$dir"
+    say "agent $name destroyed"
+  fi
+}
+
 # ---------------------------------------------------------------- commands
 not_yet() { die "'$1' not implemented yet (roadmap: docs/architecture.md §5)"; }
 
@@ -182,6 +343,12 @@ cmd_status() {
   local u
   for u in gateway resolver; do
     printf '%-10s unit %s\n' "$u" "$(systemctl is-active "agentplane-$u.service" 2>/dev/null || true)"
+  done
+  local t
+  for t in "$AGENTS_DIR"/*/token; do
+    [[ -e "$t" ]] || continue
+    u=$(basename "$(dirname "$t")")
+    printf '%-10s unit %s (agent)\n' "$u" "$(systemctl is-active "agentplane-agent@$u.service" 2>/dev/null || true)"
   done
   echo
   docker ps -a --filter label=agentplane=1 \
@@ -212,7 +379,9 @@ case "$cmd" in
   up)       cmd_up "$@" ;;
   down)     cmd_down "$@" ;;
   logs)     cmd_logs "$@" ;;
-  spawn|destroy|stats|backup|restore|kill-all) not_yet "$cmd" ;;
+  spawn)    cmd_spawn "$@" ;;
+  destroy)  cmd_destroy "$@" ;;
+  stats|backup|restore|kill-all) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

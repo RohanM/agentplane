@@ -12,3 +12,4 @@ secrets/
 *.tar
 *.tar.gz
 *.log
+__pycache__/

@@ -11,7 +11,8 @@ models:
                               # DeepSeek's zero-retention terms run to 2026-12-31, renewed monthly: re-check.
                               # Model comparison: docs/models.md.
 claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
-  enabled: true            # gives the container CLAUDE_CODE_OAUTH_TOKEN; set false for agents that don't need Claude
+  enabled: false           # true gives the container CLAUDE_CODE_OAUTH_TOKEN. agentctl refuses true until the
+                           # image installs the pinned Claude Code binary (ADR 0009 TODO).
   allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools: these bypass ZeroClaw's allowlist
 budget:                    # OpenCode Go only; Claude is bounded by the subscription's plan limits
   tokens_per_day: 1000000
