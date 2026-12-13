@@ -2,6 +2,7 @@
 
 Date: 2026-12-09 · Status: accepted (design; nothing below is verified yet). Amends 0003 and 0008, and the
 "no secrets in agent containers" invariant.
+**Amended by 0017:** one operator token, shared by every Claude-enabled agent, replaces one token per agent.
 
 ## Context
 We want Claude inference billed to the operator's Claude subscription, not per-token API billing.
