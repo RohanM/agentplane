@@ -1,8 +1,10 @@
 [Unit]
 Description=agentplane agent %i
-After=agentplane-gateway.service agentplane-firewall.service
-Requires=agentplane-gateway.service
-Wants=agentplane-firewall.service
+# Wants=, not Requires=, on the gateway (ADR 0016): starting an agent pulls in the gateway, but stopping
+# or recreating the gateway leaves the agent running (its calls fail until the gateway is back).
+After=docker.service agentplane-firewall.service agentplane-gateway.service
+Requires=docker.service
+Wants=agentplane-firewall.service agentplane-gateway.service
 
 [Service]
 Type=simple

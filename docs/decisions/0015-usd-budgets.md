@@ -48,8 +48,9 @@ Budgets are meant to stop extreme behaviour, not to ration ordinary work.
 - **Claude:** passthrough Claude requests are logged too, and the built-in catalog probably prices them.
   Before Claude is enabled (ADR 0009), decide whether subscription usage should count against the USD
   budget.
-- Changing a budget needs only `install.sh` and a gateway config apply, not a respawn: the gateway's keys
-  are rendered from the profiles each time. The new budget names start their counts from zero.
+- Changing a budget needs only `install.sh` and `agentctl reload` (ADR 0016), not a respawn or a gateway
+  restart: the gateway's keys are rendered from the profiles each time. The new budget names started
+  their counts from zero.
 - **Verified on the host 2026-12-13:**
   - A Flash call (1,567 input tokens, 256 of them cache reads, 3 output) logged
     `agw.ai.usage.cost.total` = `0.000199218`. That's exactly 1,311 × $0.15 + 256 × $0.003 + 3 × $0.60

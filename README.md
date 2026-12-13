@@ -17,7 +17,7 @@ its own subscription token (ADR 0009).
 |---|---|
 | `versions.env` | Every pinned version and checksum. Updates are deliberate PRs. |
 | `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, `agentplane` user, networks, firewall, units, sudoers). |
-| `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `logs`, `diag`, `spawn`, `destroy`, `attach`, `run`, `push`, `pull` (`stats`, `backup`, `restore`, `kill-all` not yet). |
+| `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `destroy`, `attach`, `run`, `push`, `pull` (`stats`, `backup`, `restore`, `kill-all` not yet). |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |

@@ -1,6 +1,6 @@
 # 0010: How the gateway and resolver containers are built, run and supervised
 
-Date: 2026-12-09 · Status: accepted (dry-run tested; first real run pending)
+Date: 2026-12-09 · Status: accepted (dry-run tested; first real run pending). **Amended by 0016:** agent units `Want=` the gateway (no `Requires=`), so gateway restarts leave agents running.
 
 ## Context
 Phase 2 adds the first long-running containers: the gateway (agentgateway) and the resolver (blocky). They

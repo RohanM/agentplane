@@ -193,7 +193,8 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 |---|---|
 | `agentctl status` | gateway and agent containers, RAM, uptime |
 | `agentctl ps` | per agent, now: state, CPU, memory, context size, tokens and cost today, budget used (ADR 0014) |
-| `agentctl up [gateway\|<agent>]` / `down …` | start or stop |
+| `agentctl up [gateway\|<agent>]` / `down …` | start or stop; agents keep running across a gateway restart (ADR 0016) |
+| `agentctl reload` | re-render and hot-apply the gateway config (keys, budgets, model prices), no restart (ADR 0016) |
 | `agentctl logs <agent\|gateway> [-f]` | tail logs |
 | `agentctl spawn <profile> [name]` | new agent: generate a token, register it with the gateway (key + budget + tool allowlist), render the config, start the container |
 | `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
