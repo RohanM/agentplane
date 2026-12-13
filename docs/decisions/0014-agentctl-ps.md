@@ -1,6 +1,6 @@
 # 0014: `agentctl ps`, a live view of what agents are doing
 
-Date: 2026-12-13 · Status: proposed (sketch; nothing built)
+Date: 2026-12-13 · Status: accepted (built 2026-12-13; not yet run on the host)
 
 ## Context
 The first long `agentctl run` (a repo review by a pi agent, 2026-12-13) showed how little we can see
@@ -14,7 +14,7 @@ of a running agent:
 
 `stats` (planned, not built) covers history. Nothing covers "now".
 
-## Decision (proposed)
+## Decision
 Three commands, each answering one question:
 
 | Command | Question |
@@ -87,6 +87,25 @@ is fixed; only the response comes back.
   - To check: whether that header can be referenced there.
 - **Does `request_logs` need pruning?** No retention setting is documented.
   - To check: watch `gateway.db`'s size for a week.
+
+## As built (2026-12-13)
+- `status` is unchanged for now. It still shows the infrastructure containers' memory, which `ps`
+  doesn't. Trimming it can wait.
+- Columns: AGENT, KIND, STATE, CPU, MEM, CTX, IN TODAY (cached %), OUT, COST, BUDGET TODAY, LAST CALL.
+  - The window is **today since 00:00 UTC**, not the last 24h, to match the budget windows.
+  - BUDGET shows `usd-24h` (ADR 0015), plus `tokens-24h` once it passes 50%.
+  - LAST CALL ends in `!N` when N calls failed today, e.g. with a 429.
+- `render.py ps` does the parsing. agentctl passes it the agent list, `docker stats`, the budget JSON
+  and today's log, each validated (agent names against the name pattern; only `apiKeyName`, budget
+  name, limit, used and exceeded are read from the budget response, so nothing else from it is ever
+  printed).
+- Without the admin API (a gateway image without `curl`, or the gateway down), BUDGET falls back to
+  today's logged costs, marked `~`. A footer says when the gateway started after midnight, which means
+  the log-based columns undercount.
+- **Image tags now include a hash of the image directory** (`agentplane/<name>:<version>-<hash12>`), so
+  adding `curl` to `images/gateway/Dockerfile` builds a new gateway image on the next `up gateway`.
+  This closes ADR 0012's note that changes to `images/` files didn't trigger a rebuild. Old images stay
+  until pruned by hand.
 
 ## Consequences
 - `ps` makes budget exhaustion visible before it kills a run. That's most of the value.

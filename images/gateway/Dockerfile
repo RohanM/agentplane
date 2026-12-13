@@ -15,7 +15,9 @@ RUN curl -fsSLo /tmp/agentgateway \
  && install -m 0755 /tmp/agentgateway /usr/local/bin/agentgateway
 
 FROM ${BASE_IMAGE}
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini \
+# curl: only for `agentctl ps`, which reads the admin API (localhost inside this container) through
+# `docker exec` (ADR 0014). The admin port is never published to any network.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini curl \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /usr/local/bin/agentgateway /usr/local/bin/agentgateway
 # Run as the agentplane user's uid (agentctl passes --user), so it can read the group-agentplane secret

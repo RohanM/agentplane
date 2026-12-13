@@ -51,5 +51,5 @@ name. We want a pi agent to experiment with, driven both interactively and with 
   `xterm-256color`.
 - Still to check: whether Ctrl-C on `agentctl run` stops the pi process inside the container
   (`docker exec` without a TTY doesn't forward signals); Shift+Enter through tmux (may need
-  `terminal-features 'xterm*:extkeys'`). Image tags carry only the pi version, so changes to
-  `images/pi/` files don't trigger a rebuild yet.
+  `terminal-features 'xterm*:extkeys'`). ~~Image tags carry only the pi version, so changes to
+  `images/pi/` files don't trigger a rebuild yet.~~ Tags include a hash of the image directory (ADR 0014).

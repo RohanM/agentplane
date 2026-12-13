@@ -34,6 +34,7 @@ usage() {
   cat <<'EOF'
 usage: agentctl <command> [args]
   status                       gateway, resolver and agents: state, RAM
+  ps                           per agent, now: CPU, memory, context, tokens and cost today, budget
   up   [gateway|resolver]      build/render/(re)create and start (default: both)
   down [gateway|resolver]      stop and remove the container (default: both); state is kept
   logs <gateway|resolver|agent> [-f]    show logs
@@ -64,11 +65,19 @@ BASE_FLAGS=(--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-pri
 # secret files they're given and write their own state and logs, and are never root.
 INFRA_USER="$(id -u):$(id -g)"
 
-GW_IMAGE="agentplane/gateway:${AGENTGATEWAY_VERSION}"
-DNS_IMAGE="agentplane/resolver:${BLOCKY_VERSION}"
+# Image tags: the upstream version plus a hash of the image directory, so a change to a Dockerfile or a
+# copied file builds a new image (`up`/`spawn`), not only a version bump. Old images stay until pruned.
+image_tag() {
+  local name=$1 version=$2 hash
+  hash=$(cd "$AP_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
+         | sha256sum | cut -c1-12)
+  echo "agentplane/$name:$version-$hash"
+}
+GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION")
+DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION")
 GW_SECRETS=(opencode_go_api_key telegram_bot_token)
-ZC_IMAGE="agentplane/zeroclaw:${ZEROCLAW_VERSION}"
-PI_IMAGE="agentplane/pi:${PI_VERSION}"
+ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION")
+PI_IMAGE=$(image_tag pi "$PI_VERSION")
 AGENTS_DIR=$AP_HOME/agents
 ZC_UID=10001            # the images' agent user (zc, pi); agents never run as agentplane's uid
 HELPER_IMAGE=$ZC_IMAGE  # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
@@ -577,6 +586,44 @@ cmd_status() {
   docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${ids[@]}" 2>/dev/null || true
 }
 
+# ps: one row per agent (ADR 0014). Read-only. bash gathers docker's view, the gateway's budget status
+# and today's access log; render.py ps joins and prints them. Today = since 00:00 UTC, when the gateway's
+# budget windows reset. The admin API listens on localhost inside the gateway container only, so it is
+# asked from in there, with a fixed command; a gateway image without curl falls back to the log.
+cmd_ps() {
+  [[ $# -eq 0 ]] || die "usage: agentctl ps"
+  local tmp t name kind c prof running
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064  # expand $tmp now
+  trap "rm -rf '$tmp'" EXIT
+  : >"$tmp/agents"
+  for t in "$AGENTS_DIR"/*/token; do
+    [[ -e "$t" ]] || continue
+    name=$(basename "$(dirname "$t")")
+    kind=$(agent_kind "$name"); c=$(agent_container "$name" "$kind")
+    prof=$(cat "$AGENTS_DIR/$name/profile" 2>/dev/null || echo -)
+    running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || echo false)
+    printf '%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$running" >>"$tmp/agents"
+  done
+  # Never call `docker stats` with an empty list: that shows every container on the host.
+  local ids
+  mapfile -t ids < <(docker ps -q --filter label=agentplane.role=agent)
+  : >"$tmp/stats"
+  if (( ${#ids[@]} )); then
+    docker stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' "${ids[@]}" >"$tmp/stats" 2>/dev/null || true
+  fi
+  : >"$tmp/budgets"
+  if gateway_running; then
+    docker exec ap-gateway curl -fsS -m 5 'http://[::1]:15000/api/budgets/status' >"$tmp/budgets" 2>/dev/null \
+      || : >"$tmp/budgets"
+  fi
+  local midnight started
+  midnight=$(date -u +%Y-%m-%dT00:00:00Z)
+  started=$(docker inspect -f '{{.State.StartedAt}}' ap-gateway 2>/dev/null || echo -)
+  { docker logs --since "$midnight" ap-gateway 2>&1 || true; } \
+    | render ps "$tmp/agents" "$tmp/stats" "$tmp/budgets" "$AP_OPT/profiles" "$midnight" "$started"
+}
+
 cmd_logs() {
   [[ $# -ge 1 ]] || die "logs needs a target"
   valid_name "$1"
@@ -588,6 +635,7 @@ cmd_logs() {
 cmd="${1:-}"; shift || true
 case "$cmd" in
   status)   cmd_status ;;
+  ps)       cmd_ps "$@" ;;
   up)       cmd_up "$@" ;;
   down)     cmd_down "$@" ;;
   logs)     cmd_logs "$@" ;;

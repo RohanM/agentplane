@@ -9,10 +9,12 @@ templates need no quoting or escaping.
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir>
+  ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
 """
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -214,8 +216,209 @@ def cmd_gateway(template, agents_dir, profiles_dir):
     sys.stdout.write("".join(lines))
 
 
+# ---------------------------------------------------------------- ps (ADR 0014)
+def parse_time(value):
+    """RFC 3339 from Docker or the gateway (nanoseconds, Z) -> aware datetime, or None."""
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$", value or "")
+    if not m:
+        return None
+    frac = (m.group(2) or ".0")[:7]
+    tz = "+00:00" if m.group(3) == "Z" else m.group(3)
+    try:
+        return datetime.fromisoformat(m.group(1) + frac + tz)
+    except ValueError:
+        return None
+
+
+def num(value):
+    """A token count or price from JSON (number or decimal string) -> float, else 0."""
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and re.match(r"^[0-9]+(\.[0-9]+)?([eE]-?[0-9]+)?$", value):
+        return float(value)
+    return 0.0
+
+
+def fmt_tokens(n):
+    n = int(n)
+    if n < 1000:
+        return str(n)
+    if n < 10**6:
+        return f"{n / 1000:.0f}k" if n >= 10**4 else f"{n / 1000:.1f}k"
+    return f"{n / 10**6:.1f}M" if n < 10**8 else f"{n / 10**6:.0f}M"
+
+
+def fmt_usd(x):
+    return "<$0.01" if 0 < x < 0.005 else f"${x:.2f}"
+
+
+def fmt_ago(seconds):
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s ago"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    return f"{s // 3600}h{(s % 3600) // 60:02d}m ago"
+
+
+def fmt_mem(usage):
+    """Docker's '175.5MiB / 1GiB' -> '176M/1G'."""
+    def one(part):
+        m = re.match(r"^([0-9.]+)\s*([KMGT]?)i?B$", part.strip())
+        return f"{float(m.group(1)):.0f}{m.group(2)}" if m else "?"
+    parts = usage.split("/")
+    return "/".join(one(x) for x in parts) if len(parts) == 2 else "?"
+
+
+def read_log_usage(lines):
+    """Per-agent totals from the gateway's JSON access log: LLM chat calls only."""
+    usage = {}
+    for line in lines:
+        if not line.startswith("{"):
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        user = r.get("agentgateway.user")
+        if r.get("gen_ai.operation.name") != "chat" or not isinstance(user, str) or not NAME_RE.match(user):
+            continue
+        t = parse_time(r.get("time"))
+        u = usage.setdefault(user, {"calls": 0, "errors": 0, "in": 0, "cached": 0, "out": 0, "cost": 0.0,
+                                    "priced": True, "last": None, "ctx": None, "finish": None})
+        u["calls"] += 1
+        if r.get("http.status") != 200:
+            u["errors"] += 1
+        else:
+            u["in"] += num(r.get("gen_ai.usage.input_tokens"))
+            u["cached"] += num(r.get("gen_ai.usage.cache_read.input_tokens"))
+            u["out"] += num(r.get("gen_ai.usage.output_tokens"))
+            if "agw.ai.usage.cost.total" in r:
+                u["cost"] += num(r.get("agw.ai.usage.cost.total"))
+            else:
+                u["priced"] = False
+        if t and (u["last"] is None or t >= u["last"]):
+            u["last"] = t
+            reasons = r.get("gen_ai.response.finish_reasons")
+            u["finish"] = reasons[0] if isinstance(reasons, list) and reasons and isinstance(reasons[0], str) else None
+            if r.get("http.status") == 200:
+                u["ctx"] = num(r.get("gen_ai.usage.input_tokens"))
+    return usage
+
+
+def read_budgets(path):
+    """{agent: {budget name: (used, limit, exceeded)}} from /api/budgets/status, or None if unavailable."""
+    try:
+        data = json.loads(Path(path).read_text() or "null")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("budgets"), list):
+        return None
+    out = {}
+    for b in data["budgets"]:
+        if not isinstance(b, dict):
+            continue
+        key, name = b.get("apiKeyName"), b.get("name")
+        if not (isinstance(key, str) and NAME_RE.match(key) and name in ("usd-24h", "tokens-24h")):
+            continue
+        used = num((b.get("usage") or {}).get("used"))
+        limit = num((b.get("limit") or {}).get("amount"))
+        out.setdefault(key, {})[name] = (used, limit, bool((b.get("usage") or {}).get("exceeded")))
+    return out
+
+
+def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
+    now = datetime.now(timezone.utc)
+    since_t, started_t = parse_time(since), parse_time(started)
+    usage = read_log_usage(sys.stdin)
+    budgets = read_budgets(budgets_file)
+    stats = {}
+    for line in Path(stats_file).read_text().splitlines():
+        f = line.split("\t")
+        if len(f) == 3:
+            stats[f[0]] = (f[1].strip(), fmt_mem(f[2]))
+
+    head = ("AGENT", "KIND", "STATE", "CPU", "MEM", "CTX", "IN TODAY", "OUT", "COST", "BUDGET TODAY", "LAST CALL")
+    rows, notes = [], set()
+    for line in Path(agents_file).read_text().splitlines():
+        f = line.split("\t")
+        if len(f) != 4 or not NAME_RE.match(f[0]) or f[1] not in ("zeroclaw", "pi"):
+            continue
+        name, kind, prof, running = f
+        container = ("pi-" if kind == "pi" else "zc-") + name
+        u = usage.get(name)
+        cpu, mem = stats.get(container, ("-", "-"))
+
+        if running != "true":
+            state = "down"
+        elif u and u["last"] and ((now - u["last"]).total_seconds() < 60
+                                  or (u["finish"] == "tool_calls" and (now - u["last"]).total_seconds() < 600)):
+            state = "working"
+        else:
+            state = "idle"
+
+        # Limits from the profile; usage from the gateway's own counter, or summed from today's log.
+        usd_limit = tok_limit = None
+        if NAME_RE.match(prof):
+            try:
+                pr = load_profile(Path(profiles_dir) / f"{prof}.yaml")
+                usd_limit, tok_limit = pr["usd_per_day"], pr["tokens_per_day"]
+            except SystemExit:
+                pass
+        b = (budgets or {}).get(name, {})
+        if "usd-24h" in b:
+            usd_used, lim, exceeded = b["usd-24h"]
+            usd_limit, approx = lim or usd_limit, ""
+        elif budgets is not None:   # the gateway answered, with no usage for this key yet
+            usd_used, exceeded, approx = 0.0, False, ""
+        else:
+            usd_used, exceeded, approx = (u["cost"] if u else 0.0), False, "~"
+            notes.add("~ budget summed from today's log (gateway admin API unavailable)")
+        if usd_limit:
+            pct = 100 * usd_used / usd_limit
+            budget = f"{approx}{fmt_usd(usd_used)}/${usd_limit:g} {pct:.0f}%"
+            if exceeded or pct >= 100:
+                budget = "EXCEEDED " + budget
+        else:
+            budget = "?"
+        tok_used = b["tokens-24h"][0] if "tokens-24h" in b else ((u["in"] + u["out"]) if u else 0)
+        if tok_limit and tok_used >= tok_limit / 2:
+            budget += f", tokens {100 * tok_used / tok_limit:.0f}%"
+
+        if u:
+            cached = f" ({100 * u['cached'] / u['in']:.0f}%)" if u["in"] else ""
+            cost = fmt_usd(u["cost"]) + ("" if u["priced"] else "+?")
+            if not u["priced"]:
+                notes.add("+? some calls had no price (model missing from gateway/model-catalog.json?)")
+            if u["errors"]:
+                notes.add("! calls that failed today (e.g. 429 budget exceeded): agentctl logs gateway")
+            row = (name, kind, state, cpu, mem, fmt_tokens(u["ctx"]) if u["ctx"] is not None else "-",
+                   fmt_tokens(u["in"]) + cached, fmt_tokens(u["out"]), cost, budget,
+                   (fmt_ago((now - u["last"]).total_seconds()) if u["last"] else "-")
+                   + (f" !{u['errors']}" if u["errors"] else ""))
+        else:
+            row = (name, kind, state, cpu, mem, "-", "0", "0", "$0.00", budget, "-")
+        rows.append(row)
+
+    widths = [max(len(r[i]) for r in [head] + rows) for i in range(len(head))]
+    for r in [head] + rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    if not rows:
+        print("(no agents)")
+    print()
+    print("Today: since 00:00 UTC, when budgets reset. CTX: input tokens of the agent's latest call. "
+          "IN (x%): share read from cache.")
+    if since_t and started_t and started_t > since_t:
+        print(f"The gateway started at {started_t:%H:%M} UTC: the log-based columns cover only the time since.")
+    for n in sorted(notes):
+        print(n)
+
+
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 3)}
+            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 3),
+            "ps": (cmd_ps, 6)}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:

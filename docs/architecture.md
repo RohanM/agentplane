@@ -192,6 +192,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 | Command | Action |
 |---|---|
 | `agentctl status` | gateway and agent containers, RAM, uptime |
+| `agentctl ps` | per agent, now: state, CPU, memory, context size, tokens and cost today, budget used (ADR 0014) |
 | `agentctl up [gateway\|<agent>]` / `down …` | start or stop |
 | `agentctl logs <agent\|gateway> [-f]` | tail logs |
 | `agentctl spawn <profile> [name]` | new agent: generate a token, register it with the gateway (key + budget + tool allowlist), render the config, start the container |
@@ -276,6 +277,6 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - [ ] Which CLI tools to put in the agent image, and the matching `allowed_commands`
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)
 - [ ] Gateway agent keys as `keyHash` instead of plaintext
-- [ ] pi agents (ADR 0012): first agent live 2026-12-13 (attach, run and prompt caching verified). Next: image tags that change with `images/pi/` contents; our own pi package (extensions, skills, subagents; after nateberkopec/agent-stuff); MCP via the gateway; Go models on non-OpenAI APIs
+- [ ] pi agents (ADR 0012): first agent live 2026-12-13 (attach, run and prompt caching verified). Image tags now change with `images/` contents (ADR 0014). Next: our own pi package (extensions, skills, subagents; after nateberkopec/agent-stuff); MCP via the gateway; Go models on non-OpenAI APIs
 - [ ] Respawn `assistant` to pick up full autonomy (ADR 0011), or add a re-render command that keeps its state
 - [ ] Messaging between agents: deferred until the basics work (pi-messenger/pi-intercom need state shared between containers)
