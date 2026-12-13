@@ -100,18 +100,45 @@ render_gateway_config() {
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles"
 }
 
-# apply_gateway_config: render, validate, then swap in. A running gateway watches config.yaml and
-# hot-reloads it (new and removed keys take effect without a restart; checked 2026-12-13 against v1.8.1),
-# so the file is only replaced once the new version has passed validation.
+gateway_running() { [[ "$(docker inspect -f '{{.State.Running}}' ap-gateway 2>/dev/null)" == true ]]; }
+
+# The gateway's DNS. Docker's embedded DNS (127.0.0.11) doesn't work under runsc (see the agents section),
+# so the gateway gets its own resolv.conf: the resolver on ap-web first (its lookups are logged and
+# filtered like the agents'; the firewall already allows ap-web -> resolver:53), then 1.1.1.1 via
+# ap-egress, so a resolver outage doesn't take down every agent's model and Telegram access.
+GW_RESOLV=$AP_HOME/gateway.resolv.conf
+write_gw_resolv() {
+  load_site
+  (umask 022; printf 'nameserver %s\nnameserver 1.1.1.1\noptions ndots:0 timeout:2 attempts:2\n' \
+     "$AP_WEB_RESOLVER_IP" >"$GW_RESOLV")
+}
+
+# apply_gateway_config [--no-reload]: render and validate the gateway config, then install it.
+# A running gateway reloads config.yaml when it changes, but under runsc it only notices changes made
+# inside its sandbox: a file replaced from the host goes unseen (found 2026-12-13; the same swap reloads
+# natively). So for a running gateway the validated file is written from inside the container, and the
+# reload is confirmed from its log. --no-reload: just install the file (the caller recreates the gateway).
 apply_gateway_config() {
   install -d -m 0700 "$GW_DIR"
+  write_gw_resolv
   render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
   gw_docker run --rm --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
     --validate-only >/dev/null || die "gateway config failed validation (see above)"
-  mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
+  if [[ "${1:-}" == --no-reload ]] || ! gateway_running; then
+    mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
+    return
+  fi
+  local since
+  since=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+  docker exec -i ap-gateway sh -c 'cat >/data/config.yaml.tmp && mv -f /data/config.yaml.tmp /data/config.yaml' \
+    <"$GW_DIR/config.yaml.new"
+  rm -f "$GW_DIR/config.yaml.new"
+  for _ in {1..20}; do
+    docker logs --since "$since" ap-gateway 2>&1 | grep -q 'loaded config from' && return 0
+    sleep 0.5
+  done
+  die "the gateway didn't reload its config within 10s; restart it: agentctl up gateway"
 }
-
-gateway_running() { [[ "$(docker inspect -f '{{.State.Running}}' ap-gateway 2>/dev/null)" == true ]]; }
 
 # gw_docker run|create ARGS...: docker with the gateway's hardening, mounts and secret env. Secret values
 # pass through this process's environment (-e NAME), never on a command line or in a file.
@@ -121,6 +148,7 @@ gw_docker() {
   docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \
     -e SESSION_KEY -e TELEGRAM_BOT_TOKEN \
     -v "$GW_DIR:/data" \
+    -v "$GW_RESOLV:/etc/resolv.conf:ro" \
     -v "$SECRETS/opencode_go_api_key:/run/secrets/opencode_go_api_key:ro" \
     "$@"
 }
@@ -135,7 +163,7 @@ up_gateway() {
   install -d -m 0700 "$GW_DIR"
   # The gateway's session key is its own state, not a provider secret: generated once, kept here.
   [[ -s "$GW_DIR/session_key" ]] || (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$GW_DIR/session_key")
-  apply_gateway_config
+  apply_gateway_config --no-reload
   down_one gateway
   gw_docker create --name ap-gateway --label agentplane.role=gateway --memory 256m --pids-limit 256 \
     --network "name=ap-egress,gw-priority=100" \
@@ -145,6 +173,17 @@ up_gateway() {
     "$GW_IMAGE" >/dev/null
   svc_enable gateway
   say "gateway up ($AP_WEB_GATEWAY_IP on ap-web, $AP_SEALED_GATEWAY_IP on ap-sealed)"
+  # Agent units Require= the gateway's, so stopping it stopped them; start the enabled ones again.
+  local t name
+  for t in "$AGENTS_DIR"/*/token; do
+    [[ -e "$t" ]] || continue
+    name=$(basename "$(dirname "$t")")
+    if systemctl is-enabled --quiet "agentplane-agent@$name.service" 2>/dev/null \
+       && ! systemctl is-active --quiet "agentplane-agent@$name.service" 2>/dev/null; then
+      svc_enable "agent@$name"
+      say "agent $name restarted"
+    fi
+  done
 }
 
 # ---------------------------------------------------------------- resolver
