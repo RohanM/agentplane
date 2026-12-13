@@ -140,13 +140,15 @@ install_sudoers() {
 
 create_networks() {
   log "Docker networks"
-  # Network options can't be changed after creation, so an existing network must match exactly; a
-  # mismatch is an error (remove the network and re-run), never "ok".
+  # Network options can't be changed after creation, so an existing network must match exactly, never
+  # "ok" on a mismatch. A mismatched network with nothing attached is removed and recreated. One with
+  # containers attached is an error: Docker won't remove it, and the containers would need recreating
+  # anyway, since they refer to the old network.
   # Fields: name | subnet | dynamic ip-range ("" = whole subnet) | enable_icc ("" = Docker default) | internal
   # Fixed bridge names so firewall rules can match on interface. The ip-ranges keep Docker's automatic
   # address assignment away from the fixed gateway/resolver IPs. icc=false on the agent networks: the
   # firewall accepts only agent -> gateway/resolver traffic between containers.
-  local spec name subnet range icc internal want have
+  local spec name subnet range icc internal want have attached
   for spec in \
     "ap-web|$NET_WEB_SUBNET|$NET_WEB_DYNAMIC_RANGE|false|false" \
     "ap-sealed|$NET_SEALED_SUBNET|$NET_SEALED_DYNAMIC_RANGE|false|true" \
@@ -157,18 +159,27 @@ create_networks() {
     if have="$(docker network inspect "$name" --format \
         'bridge={{index .Options "com.docker.network.bridge.name"}} subnet={{range .IPAM.Config}}{{.Subnet}}{{end}} range={{range .IPAM.Config}}{{.IPRange}}{{end}} icc={{index .Options "com.docker.network.bridge.enable_icc"}} internal={{.Internal}}' \
         2>/dev/null)"; then
-      [[ "$have" == "$want" ]] || die "network $name exists with the wrong options:
+      # Docker 29 prints an unset IPRange (a zero netip.Prefix) as "invalid Prefix" rather than "".
+      have=${have/range=invalid Prefix /range= }
+      if [[ "$have" == "$want" ]]; then
+        ok "$name ($want)"
+        continue
+      fi
+      attached="$(docker network inspect "$name" --format '{{range .Containers}}{{.Name}} {{end}}')"
+      [[ -z "${attached// }" ]] || die "network $name exists with the wrong options, and has containers attached:
       have: $have
       want: $want
-    Remove it (docker network rm $name, after stopping anything attached) and re-run."
-      ok "$name ($want)"
-    else
-      local args=(--driver bridge --subnet "$subnet" -o "com.docker.network.bridge.name=br-$name")
-      [[ -n "$range" ]] && args+=(--ip-range "$range")
-      [[ -n "$icc" ]] && args+=(-o "com.docker.network.bridge.enable_icc=$icc")
-      [[ "$internal" == true ]] && args+=(--internal)
-      run docker network create "${args[@]}" "$name"
+      attached: $attached
+    Stop them first (sudo -u agentplane agentctl down for the gateway and resolver; agentctl destroy
+    <name> --keep-workspace for agents), re-run this, then agentctl up and spawn them again."
+      printf '    %s has the wrong options (have: %s), and nothing attached: recreating it\n' "$name" "$have"
+      run docker network rm "$name"
     fi
+    local args=(--driver bridge --subnet "$subnet" -o "com.docker.network.bridge.name=br-$name")
+    [[ -n "$range" ]] && args+=(--ip-range "$range")
+    [[ -n "$icc" ]] && args+=(-o "com.docker.network.bridge.enable_icc=$icc")
+    [[ "$internal" == true ]] && args+=(--internal)
+    run docker network create "${args[@]}" "$name"
   done
 }
 
