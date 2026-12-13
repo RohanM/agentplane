@@ -6,7 +6,8 @@
 #   - Telegram token: env var          -> $TELEGRAM_BOT_TOKEN           (needs a restart to change)
 #   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
 # Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>
-# (never secrets/claude/). The env vars come from an env-file agentctl writes with mode 0600.
+# (never secrets/claude/). The env vars pass through agentctl's own environment (`docker -e NAME`), never
+# a command line or a file.
 #
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @MCP_RULES@ are replaced by agentctl with YAML flow lists, built
 # from the agents that exist ([] when there are none; see the examples below).
@@ -16,13 +17,18 @@ config:
     url: sqlite:///data/gateway.db          # required for budgets; usage persists across restarts
   logging:
     format: json
-    fields:
-      add:
-        tool_args: 'mcp.tool.arguments'     # startup-only setting
   metrics:
     fields:
       add:
         agent: 'apiKey.user'                # per-agent label on token metrics
+
+# Access log fields on every listener. v1.8.1 deprecates config.logging.fields/filter in favour of this
+# (it warned once per listener on the first real run, 2026-12-13).
+frontendPolicies:
+  accessLog:
+    add:
+      tool_args: 'mcp.tool.arguments'       # null on non-MCP requests. TODO: check it's filled on a real
+                                            # tools/call once the first MCP backend exists.
 
 # ---------------------------------------------------------------- LLM :4000
 llm:

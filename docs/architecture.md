@@ -117,7 +117,7 @@ Still to verify in Phase 1 (needs Docker/gVisor):
     - So `runsc` traffic does pass through host netfilter, including between containers on the same bridge.
     - Docker restart (`--restart-docker`, second run: 23 passed, 0 failed, 1 skipped): all four jumps came back, ours still first in `DOCKER-USER`; internet still open and the host still blocked from `ap-web`.
     - **Still to test:** a reboot (same unit, so expected to hold: after boot, `sudo iptables -S DOCKER-USER` should start with the two `AP-` jumps); DNS attribution in the resolver log (review H5, needs the real resolver); Docker's embedded DNS under `runsc`; IPv6.
-12. RAM per component (`docker stats`).
+12. RAM per component (`docker stats`). **Infrastructure measured 2026-12-13, idle:** gateway 32 MiB (limit 256), resolver 30 MiB (limit 128). Agents still to measure.
 13. Real Telegram through the gateway: the TLS route, and multipart uploads.
 14. `sandbox_backend="none"` behaves as intended.
 
@@ -143,7 +143,9 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
 
 ### Phase 2: gateway
 
-Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/down [gateway|resolver]`, units ordered after the firewall. Gateway routing verified against mocks; first real run pending.
+Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/down [gateway|resolver]`, units ordered after the firewall. Gateway routing verified against mocks.
+
+**First real run 2026-12-13:** `agentctl up gateway` built the image, validated the config and started `ap-gateway` (172.30.10.2 on ap-web, 172.30.20.2 on ap-sealed) under its unit, which is enabled. It listens on 3000, 4000 and 4100, admin on the container's loopback only. v1.8.1 warned that `config.logging.fields` is deprecated; the template now uses `frontendPolicies.accessLog` (checked with the pinned binary: no warnings, same 401 on a missing key). No traffic through it yet: real OpenCode Go, Claude Code and Telegram calls come with the first agent.
 
 - Release binaries in minimal images, checksums from `versions.env` (agentgateway v1.8.1, blocky v0.38.0).
 - Config rendered by `agentctl` to `/var/lib/agentplane/gateway/config.yaml` and validated before each start:
