@@ -1,6 +1,6 @@
 # 0016: Gateway restarts leave agents running; `agentctl reload`
 
-Date: 2026-12-13 · Status: accepted (not yet run on the host)
+Date: 2026-12-13 · Status: accepted (live 2026-12-13)
 
 ## Context
 The agent units (`agentplane-agent@`, `agentplane-pi@`) had `Requires=agentplane-gateway.service`.
@@ -34,6 +34,8 @@ was no command for it on its own, so profile or budget changes went through `up 
   session key), or the startup-only `config:` settings (database, logging, metrics).
 - **What a restart costs now:** only calls in flight are cut off, and new calls get "connection refused"
   for a few seconds. ZeroClaw's Telegram polling retries.
+- **Verified 2026-12-13:** after `install.sh` and `agentctl up gateway`, the gateway was up 44 seconds
+  and all three agent containers were still up from 10 hours before.
 - **`TODO`:** whether pi retries a refused or dropped connection, or ends an `agentctl run` with an
   error. To check: `agentctl up gateway` during a `run`, then read the run's output.
 - **`agentctl down gateway` leaves agents running without a gateway.** They can't reach models, Telegram

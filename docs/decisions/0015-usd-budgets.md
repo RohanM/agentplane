@@ -58,5 +58,5 @@ Budgets are meant to stop extreme behaviour, not to ration ordinary work.
     cache-read tokens are subtracted from input, not charged on top.
   - The gateway logged `model catalog loaded` at startup: 23 providers, 1,142 models, counting the
     built-in catalog.
-- **`TODO`:** check that `GET /api/budgets/status` shows `usd-24h` usage rising. This needs `curl` in the
-  gateway image (ADR 0014).
+- ~~Check that `GET /api/budgets/status` shows `usd-24h` usage.~~ **Yes** (2026-12-13, through
+  `agentctl ps` after the gateway image gained `curl`): the reviewer's day stood at $0.08 of $5.
