@@ -120,7 +120,7 @@ Still to verify in Phase 1 (needs Docker/gVisor):
     - **Docker's embedded DNS doesn't work under `runsc` (found 2026-12-13, first spawn):** inside the sandbox `127.0.0.11` is gVisor's own loopback, so every lookup failed, including `gateway`; by IP the gateway was reachable. Agents now get `gateway` in `/etc/hosts` and their own `resolv.conf` (web: the resolver directly, which also gives the DNS log the agent's own IP, review H5; sealed: none). Docker had also copied the host's tailnet search domain into the container; the agent's `resolv.conf` has none. The gateway (also `runsc`) hit the same problem on its first real outbound call (`getUpdates` -> "DNS resolution failed for api.telegram.org"); it now uses the resolver, then 1.1.1.1.
     - **Config hot-reload doesn't work under `runsc` from the host:** gVisor only reports file changes made inside the sandbox, so the gateway never saw a config replaced on the host (the same swap reloads natively). agentctl now writes the validated config from inside the gateway container and checks the gateway log for the reload.
 12. RAM per component (`docker stats`). **Infrastructure measured 2026-12-13, idle:** gateway 32 MiB (limit 256), resolver 30 MiB (limit 128). Agents still to measure.
-13. Real Telegram through the gateway: the TLS route, and multipart uploads.
+13. Real Telegram through the gateway: the TLS route, and multipart uploads. **TLS route verified 2026-12-13** with the first agent (getUpdates, setMyCommands, sendChatAction, setMessageReaction, sendMessage: all 200). Multipart uploads still untested.
 14. `sandbox_backend="none"` behaves as intended.
 
 ### Phase 1: host preparation (privileged; you run these)
@@ -199,6 +199,8 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode (`web`/`sealed`), the model(s), budget, ZeroClaw tool selection, MCP tool allowlist, memory limit and channel.
 
 ### Phase 5: first agent live
+
+**First agent live 2026-12-13:** `agentctl spawn web assistant`; a Telegram message got a reply. Gateway log for one short exchange: two `deepseek-v4.1-flash` calls (3,069 and 11,372 input tokens, 2,432 from cache; 19 output), both attributed to `assistant`, ~1.2 s each. Smoke tests below still to run.
 
 1. Create the bot with BotFather and put the token in `/etc/agentplane/secrets/`.
 2. Run `agentctl spawn assistant` and pair from Telegram (`/bind` code, or a pre-set numeric ID).
