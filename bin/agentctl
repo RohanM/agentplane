@@ -37,6 +37,7 @@ usage: agentctl <command> [args]
   up   [gateway|resolver]      build/render/(re)create and start (default: both)
   down [gateway|resolver]      stop and remove the container (default: both); state is kept
   logs <gateway|resolver|agent> [-f]    show logs
+  diag <agent>                 connectivity checks from inside the agent (DNS, gateway ports)
   spawn <profile> [name]       create and start a new agent
   destroy <name> [--keep-workspace]
   stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
@@ -251,13 +252,21 @@ cmd_spawn() {
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
   ! docker container inspect "zc-$name" >/dev/null 2>&1 || die "container zc-$name already exists (agentctl destroy $name)"
   gateway_running || die "the gateway isn't running (agentctl up gateway)"
-  local net=()
+  # Docker's embedded DNS (127.0.0.11) doesn't work under runsc: inside the sandbox that address is
+  # gVisor's own loopback, so every lookup fails (seen on the first spawn, 2026-12-13). Agents therefore
+  # get the gateway in /etc/hosts and their own resolv.conf: web -> the resolver directly (so its log
+  # sees the agent's IP; review H5), sealed -> nothing (fails at once). No search domain, so the host's
+  # (e.g. a tailnet name) doesn't leak in.
+  local net=() resolv
   case "$P_NETWORK" in
     web)
       [[ "$(docker inspect -f '{{.State.Running}}' ap-dns 2>/dev/null)" == true ]] \
         || die "the resolver isn't running (agentctl up resolver)"
-      net=(--network ap-web --dns "$AP_WEB_RESOLVER_IP") ;;
-    sealed) net=(--network ap-sealed) ;;
+      net=(--network ap-web --add-host "gateway:$AP_WEB_GATEWAY_IP")
+      resolv="nameserver $AP_WEB_RESOLVER_IP"$'\n'"options ndots:0 timeout:2 attempts:2" ;;
+    sealed)
+      net=(--network ap-sealed --add-host "gateway:$AP_SEALED_GATEWAY_IP")
+      resolv="nameserver 127.0.0.1"$'\n'"options timeout:1 attempts:1" ;;
   esac
   ensure_zc_image
 
@@ -267,6 +276,7 @@ cmd_spawn() {
   local s
   for s in workspace state; do [[ -d "$dir/$s" ]] || install -d -m 0750 "$dir/$s"; done
   printf '%s\n' "$profile" >"$dir/profile"
+  (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
   agent_chown "$dir"
   (umask 022; render agent-config "$AP_OPT/profiles/templates/$P_NETWORK.config.toml" \
@@ -285,10 +295,28 @@ cmd_spawn() {
   apply_gateway_config
   sleep 2   # the gateway's file watcher picks up the new key
   agent_docker create "$dir" --name "zc-$name" --label agentplane.role=agent \
-    --label "agentplane.profile=$profile" "${net[@]}" "$ZC_IMAGE" >/dev/null
+    --label "agentplane.profile=$profile" "${net[@]}" -v "$dir/resolv.conf:/etc/resolv.conf:ro" \
+    "$ZC_IMAGE" >/dev/null
   svc_enable "agent@$name"
   SPAWNING=""
   say "agent $name up (profile $profile, model $P_MODEL). Logs: agentctl logs $name"
+}
+
+# diag <agent>: fixed, read-only connectivity checks from inside the agent's container (no arguments
+# reach docker beyond the validated name). Shows what the agent sees: DNS config, lookups, gateway ports.
+cmd_diag() {
+  [[ $# -eq 1 ]] || die "usage: agentctl diag <agent>"
+  valid_name "$1"; reserved_name "$1"
+  docker exec "zc-$1" sh -c '
+    echo "== /etc/resolv.conf"; grep -v "^#" /etc/resolv.conf | grep .
+    echo "== /etc/hosts (gateway)"; grep -w gateway /etc/hosts || echo "(none)"
+    for h in gateway api.telegram.org; do
+      if getent hosts "$h" >/dev/null; then echo "lookup $h: ok ($(getent hosts "$h" | cut -d" " -f1))"
+      else echo "lookup $h: FAILED"; fi
+    done
+    for p in 4000 4100 3000; do
+      echo "gateway:$p -> HTTP $(curl -s -m5 -o /dev/null -w "%{http_code}" "http://gateway:$p/")"
+    done'
 }
 
 cmd_destroy() {
@@ -309,7 +337,7 @@ cmd_destroy() {
     say "gateway key for $name revoked"
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
-  rm -f "$dir/token.new" "$dir/config.toml" "$dir/profile"
+  rm -f "$dir/token.new" "$dir/config.toml" "$dir/profile" "$dir/resolv.conf"
   local subs=(state) wipe=() s
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do
@@ -394,6 +422,7 @@ case "$cmd" in
   down)     cmd_down "$@" ;;
   logs)     cmd_logs "$@" ;;
   spawn)    cmd_spawn "$@" ;;
+  diag)     cmd_diag "$@" ;;
   destroy)  cmd_destroy "$@" ;;
   stats|backup|restore|kill-all) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
