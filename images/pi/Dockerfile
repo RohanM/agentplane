@@ -1,5 +1,6 @@
 # pi agent image (ADR 0012). Built by agentctl with build args from versions.env:
-#   docker build --build-arg NODE_IMAGE --build-arg PI_VERSION -t agentplane/pi:<ver> .
+#   docker build --build-arg NODE_IMAGE --build-arg PI_VERSION --build-arg CLAUDE_CODE_VERSION \
+#     --build-arg CLAUDE_CODE_SHA256 -t agentplane/pi:<ver> .
 # Holds no secrets. agentctl mounts the agent's models.json (the gateway URL and the agent's gateway
 # token) read-only into the state directory at run time.
 #
@@ -8,6 +9,10 @@
 ARG NODE_IMAGE
 FROM ${NODE_IMAGE}
 ARG PI_VERSION
+# Claude Code as bundled with Anthropic's Agent SDK (a dependency of pi-claude-bridge, ADR 0017): the
+# lockfile pins the platform package's sha512; this also checks the binary itself and its version.
+ARG CLAUDE_CODE_VERSION
+ARG CLAUDE_CODE_SHA256
 # Tools for the agent's shell. tmux holds the interactive session (agentctl attach); tini reaps.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git python3 ripgrep fd-find jq curl less procps tini tmux \
@@ -19,7 +24,10 @@ WORKDIR /opt/pi
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
  && npm cache clean --force \
- && test "$(node_modules/.bin/pi --version)" = "${PI_VERSION}"
+ && test "$(node_modules/.bin/pi --version)" = "${PI_VERSION}" \
+ && cc=node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude \
+ && echo "${CLAUDE_CODE_SHA256}  $cc" | sha256sum -c - \
+ && test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 $cc --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)"
 COPY tmux.conf /etc/agentplane/tmux.conf
 COPY --chmod=0755 agentplane-pi pi-session pi-loop /usr/local/bin/
 RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \

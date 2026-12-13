@@ -23,7 +23,7 @@ its own subscription token (ADR 0009).
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
 | `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
-| `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. |
+| `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
 | `tests/` | Smoke tests (egress blocked, gateway auth). Not written yet. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |

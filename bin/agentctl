@@ -260,7 +260,7 @@ up_resolver() {
 # agent_kind NAME: zeroclaw or pi, from the agent's profile. Falls back to the containers that exist
 # (an agent directory whose profile file is gone, e.g. a spawn that failed early).
 agent_kind() {
-  local prof="" P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL=""
+  local prof="" P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
   [[ -r "$AGENTS_DIR/$1/profile" ]] && prof=$(<"$AGENTS_DIR/$1/profile")
   if [[ "$prof" =~ $NAME_RE && -f "$AP_OPT/profiles/$prof.yaml" ]]; then
     load_profile "$prof"; echo "$P_KIND"
@@ -272,7 +272,8 @@ agent_container() { case "$2" in pi) echo "pi-$1" ;; *) echo "zc-$1" ;; esac; }
 agent_unit()      { case "$2" in pi) echo "pi@$1" ;; *) echo "agent@$1" ;; esac; }
 
 ensure_pi_image() {
-  ensure_image "$PI_IMAGE" pi "NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION"
+  ensure_image "$PI_IMAGE" pi "NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION" \
+    "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256"
 }
 
 ensure_zc_image() {
@@ -319,26 +320,53 @@ agent_docker() {
     "$@"
 }
 
-# pi_docker VERB DIR ARGS...: docker with a pi agent's hardening and mounts (P_MEMORY, P_PIDS, P_MODEL
-# from the caller's profile). HOME is a tmpfs; pi's own directory is the state volume.
+# pi_docker VERB DIR ARGS...: docker with a pi agent's hardening and mounts (P_MEMORY, P_PIDS, P_MODEL,
+# P_CLAUDE_MODEL from the caller's profile). HOME is a tmpfs; pi's own directory is the state volume.
 pi_docker() {
   local verb=$1 dir=$2; shift 2
+  local claude=()
+  if [[ -n "$P_CLAUDE_MODEL" ]]; then
+    # ADR 0017: Claude Code (run by pi-claude-bridge) on the operator's setup-token, through the gateway's
+    # pass-through route; the agent's gateway token rides in x-agentplane-token. Both values reach docker
+    # by name from this process's environment, never as arguments (visible in ps).
+    local tf=$dir/token; [[ -f "$tf" ]] || tf=$dir/token.new
+    local -x CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS
+    CLAUDE_CODE_OAUTH_TOKEN=$(claude_token)
+    ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: $(<"$tf")"
+    claude=(-e CLAUDE_CODE_OAUTH_TOKEN -e ANTHROPIC_CUSTOM_HEADERS
+            -e "AGENTPLANE_CLAUDE_MODEL=$P_CLAUDE_MODEL"
+            -e ANTHROPIC_BASE_URL=http://gateway:4000
+            -e CLAUDE_CONFIG_DIR=/home/pi/.pi/agent/claude
+            -e DISABLE_AUTOUPDATER=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1)
+  fi
   docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
     --memory "$P_MEMORY" --memory-swap "$P_MEMORY" --pids-limit "$P_PIDS" \
     --tmpfs /home/pi:rw,mode=1777,size=256m \
-    -e "AGENTPLANE_MODEL=$P_MODEL" \
+    -e "AGENTPLANE_MODEL=$P_MODEL" "${claude[@]}" \
     -v "$dir/workspace:/workspace" \
     -v "$dir/state:/home/pi/.pi/agent" \
     -v "$dir/models.json:/home/pi/.pi/agent/models.json:ro" \
     "$@"
 }
 
-# load_profile NAME: set P_KIND, P_NETWORK, P_MEMORY, P_PIDS, P_MODEL (declared local by the caller).
+# claude_token: print the operator's Claude Code token (ADR 0017), checked for shape. Minted once with
+# `claude setup-token` (Anthropic's sign-in flow) and shared by every Claude-enabled agent.
+CLAUDE_TOKEN_FILE=$SECRETS/claude/operator.oauth_token
+claude_token() {
+  local t
+  [[ -r "$CLAUDE_TOKEN_FILE" ]] || die "no Claude token: $CLAUDE_TOKEN_FILE (see site.example/secrets.README)"
+  t=$(<"$CLAUDE_TOKEN_FILE")
+  [[ "$t" =~ ^sk-ant-oat01-[A-Za-z0-9_-]{20,300}$ ]] || die "$CLAUDE_TOKEN_FILE doesn't look like a setup-token token"
+  printf '%s' "$t"
+}
+
+# load_profile NAME: set P_KIND, P_NETWORK, P_MEMORY, P_PIDS, P_MODEL, P_CLAUDE_MODEL (declared local by
+# the caller). P_CLAUDE_MODEL is empty unless the profile enables Claude Code (ADR 0017).
 load_profile() {
   local out k v
   out=$(render profile "$AP_OPT/profiles/$1.yaml") || exit 1
   while IFS='=' read -r k v; do
-    case "$k" in P_KIND|P_NETWORK|P_MEMORY|P_PIDS|P_MODEL) printf -v "$k" '%s' "$v" ;; esac
+    case "$k" in P_KIND|P_NETWORK|P_MEMORY|P_PIDS|P_MODEL|P_CLAUDE_MODEL) printf -v "$k" '%s' "$v" ;; esac
   done <<<"$out"
 }
 
@@ -352,7 +380,7 @@ cmd_spawn() {
   local profile=$1 name=${2:-$1}
   valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
   load_site
-  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL=""
+  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
   load_profile "$profile"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
@@ -382,6 +410,7 @@ cmd_spawn() {
     pi) ensure_pi_image; HELPER_IMAGE=$PI_IMAGE ;;
     *)  ensure_zc_image ;;
   esac
+  [[ -z "$P_CLAUDE_MODEL" ]] || claude_token >/dev/null
 
   SPAWNING=$name; trap spawn_failed EXIT
   install -d -m 0750 "$dir"
@@ -402,6 +431,14 @@ cmd_spawn() {
       || { printf '%s\n' "$warn" >&2; die "pi config check failed"; }
     if grep -qi 'warning' <<<"$warn" || ! grep -qE "^opencode-go +$P_MODEL( |\$)" <<<"$warn"; then
       printf '%s\n' "$warn" >&2; die "pi didn't accept the rendered models.json, or doesn't know $P_MODEL (see above)"
+    fi
+    if [[ -n "$P_CLAUDE_MODEL" ]]; then
+      warn=$(pi_docker run "$dir" --rm --network none --entrypoint agentplane-pi "$PI_IMAGE" \
+               --list-models "$P_CLAUDE_MODEL" </dev/null 2>&1) \
+        || { printf '%s\n' "$warn" >&2; die "pi config check (Claude) failed"; }
+      if grep -qi 'warning' <<<"$warn" || ! grep -qE "^claude-bridge +$P_CLAUDE_MODEL( |\$)" <<<"$warn"; then
+        printf '%s\n' "$warn" >&2; die "pi-claude-bridge doesn't offer $P_CLAUDE_MODEL (see above)"
+      fi
     fi
   else
     (umask 022; render agent-config "$AP_OPT/profiles/templates/$P_NETWORK.config.toml" \
@@ -428,7 +465,7 @@ cmd_spawn() {
   svc_enable "$(agent_unit "$name" "$P_KIND")"
   SPAWNING=""
   if [[ "$P_KIND" == pi ]]; then
-    say "agent $name up (pi, profile $profile, model $P_MODEL). Attach: agentctl attach $name; one-shot: agentctl run $name < task.md"
+    say "agent $name up (pi, profile $profile, model ${P_CLAUDE_MODEL:-$P_MODEL}). Attach: agentctl attach $name; one-shot: agentctl run $name < task.md"
   else
     say "agent $name up (profile $profile, model $P_MODEL). Logs: agentctl logs $name"
   fi

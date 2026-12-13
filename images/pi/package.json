@@ -3,6 +3,7 @@
   "private": true,
   "description": "Pins pi and every dependency for images/pi (npm ci checks each against package-lock.json).",
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.10.0"
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "pi-claude-bridge": "0.13.3"
   }
 }

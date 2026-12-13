@@ -1,0 +1,22 @@
+# Profile: pi coding agent (ADR 0012) on Claude, through pi-claude-bridge and the operator's Claude
+# subscription (ADR 0017), fully autonomous (ADR 0011), with guarded internet egress.
+# Drive it like pi-web: `agentctl attach <agent>` or `agentctl run <agent> < task.md`.
+# Needs /etc/agentplane/secrets/claude/operator.oauth_token (`claude setup-token`; site.example/secrets.README).
+# The token is shared by every agent on this profile, and a web agent can read it: keep such agents few.
+kind: pi
+network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+runtime: runsc
+memory: 2g                 # pi + the Claude Code process the bridge runs alongside it
+pids: 1024
+models:
+  provider: opencode-go    # still configured: the gateway key allows it, and /model can switch to it
+  model: deepseek-v4.1-flash
+claude_code:
+  enabled: true
+  model: claude-opus-5-5   # pi starts on claude-bridge/<model>; must be one the bridge lists
+budget:                    # ADR 0015: a guard against runaway agents (429 when hit), not a bill
+  usd_per_day: 300         # Claude is charged at API list prices from the gateway's built-in catalog
+                           # (TODO: confirm from the first live call's agw.ai.usage.cost.total), though the
+                           # subscription is what's paid: this caps a runaway loop, not normal work
+  tokens_per_day: 500000000  # backstop; counts cache reads in full, and Claude Code caches heavily
+mcp_tools: []

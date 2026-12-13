@@ -2,5 +2,14 @@
 # pi with the agent's model: OpenCode Go through the gateway (models.json, rendered by agentctl).
 # AGENTPLANE_MODEL comes from the profile (validated by bin/render.py). Other models fail at the gateway
 # (allowedModels), except where pi can't reach them at all: see ADR 0012 on the per-model APIs.
+#
+# Claude-enabled profiles (ADR 0017) also set AGENTPLANE_CLAUDE_MODEL: pi loads pi-claude-bridge, which
+# runs the Claude Code binary bundled with Anthropic's Agent SDK, and starts on that model. The Go model
+# stays selectable (/model). Claude Code's settings (token, gateway URL, CLAUDE_CONFIG_DIR on the state
+# volume) come from the container's environment, set by agentctl.
 set -euo pipefail
-exec pi --provider opencode-go --model "${AGENTPLANE_MODEL:?AGENTPLANE_MODEL is not set}" "$@"
+: "${AGENTPLANE_MODEL:?AGENTPLANE_MODEL is not set}"
+if [[ -n "${AGENTPLANE_CLAUDE_MODEL:-}" ]]; then
+  exec pi -e /opt/pi/node_modules/pi-claude-bridge --provider claude-bridge --model "$AGENTPLANE_CLAUDE_MODEL" "$@"
+fi
+exec pi --provider opencode-go --model "$AGENTPLANE_MODEL" "$@"

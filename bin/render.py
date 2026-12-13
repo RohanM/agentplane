@@ -103,10 +103,16 @@ def load_profile(path):
         die(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); add it (ADR 0015)")
 
     claude = p.get("claude_code") or {}
+    claude_model = ""
     if claude.get("enabled"):
-        # ADR 0009: the image doesn't install Claude Code yet (versions.env CLAUDE_CODE_VERSION is empty).
-        die(f"{where}: claude_code.enabled needs Claude Code in the agent image, which isn't built yet "
-            "(ADR 0009 TODO); set it to false")
+        if kind != "pi":
+            # ADR 0009: the ZeroClaw image doesn't install Claude Code yet. pi agents get it through
+            # pi-claude-bridge (ADR 0017).
+            die(f"{where}: claude_code.enabled needs Claude Code in the agent image, which only the pi "
+                "image has (ADR 0017); set it to false")
+        claude_model = check(MODEL_RE, claude.get("model"), f"{where}: claude_code.model")
+        if not claude_model.startswith("claude-"):
+            die(f"{where}: claude_code.model must be a claude-* model, e.g. claude-opus-5-5")
     claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry")
                     for t in claude.get("allowed_tools") or []]
 
@@ -119,14 +125,15 @@ def load_profile(path):
     return {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
-        "claude": bool(claude.get("enabled")), "claude_tools": claude_tools,
+        "claude": bool(claude.get("enabled")), "claude_tools": claude_tools, "claude_model": claude_model,
     }
 
 
 def cmd_profile(path):
     p = load_profile(path)
     # Values are already pattern-checked; agentctl evals these lines.
-    print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}")
+    print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}\n"
+          f"P_CLAUDE_MODEL={p['claude_model']}")
 
 
 def substitute(text, values):

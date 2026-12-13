@@ -93,13 +93,48 @@ The [auth docs](https://code.claude.com/docs/en/authentication):
 - **A community extension in the image** runs with the agent's full permissions. It's pinned by lockfile
   and needs reviewing before it's added, and again on each bump.
 
+## As built (2026-12-13, not yet run on the host)
+- **Packages:**
+  - `images/pi/package.json` adds `pi-claude-bridge` 0.13.3. It depends on `@anthropic-ai/claude-agent-sdk`
+    0.3.321, whose `-linux-x64` package holds Claude Code 2.1.321.
+  - The lockfile pins all of it by sha512. The image build also checks the binary's sha256 and
+    `--version` against `versions.env`. The image grows by about 330 MiB.
+  - The bridge's source was skimmed (its child-environment code). It passes its environment through to
+    Claude Code and sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` itself.
+- **Profile:**
+  - `profiles/pi-claude.yaml`: `web`, 2 GiB, `claude_code: {enabled: true, model: claude-opus-5-5}`.
+  - Budget: $300 and 500M tokens a day. The gateway's built-in catalog has Claude prices, so the USD
+    budget presumably charges Claude at list price.
+  - `render.py` allows `claude_code` only for `kind: pi`, and only with a `claude-*` model. The gateway key
+    gets `claude-*` in `allowedModels`.
+- **`agentctl`:**
+  - `spawn` refuses a Claude profile without a well-formed `secrets/claude/operator.oauth_token`. It
+    checks offline that the bridge lists the model.
+  - The container gets `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS` (`x-agentplane-token: <its
+    gateway token>`) by name from agentctl's environment, plus `ANTHROPIC_BASE_URL=http://gateway:4000`,
+    `CLAUDE_CONFIG_DIR=/home/pi/.pi/agent/claude` (state volume), `DISABLE_AUTOUPDATER=1` and
+    `AGENTPLANE_CLAUDE_MODEL`.
+  - `agentplane-pi` then loads the bridge with `-e` and starts on `claude-bridge/<model>`.
+- **Not done:** no `claude-bridge.json` is rendered; the bridge's defaults are what we want
+  (`strictMcpConfig`, no auto-memory, the bundled binary). No `sealed` Claude profile yet.
+
 ## To verify (each before the next step)
-- The SDK's bundled binary is Anthropic's published build, and how to read its version (`--version`).
-- The bridge passes `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_BASE_URL` through to the binary, and the
-  binary honours both under `--read-only` with HOME on a tmpfs. To check: a mock gateway, as in ADR 0009.
-- The gateway's Anthropic pass-through route works with a real `setup-token` token, from a `sealed`
-  container.
-- Where the bridge writes Claude Code's session files (they must land on the state volume, not the
-  read-only rootfs), and the effect of `CLAUDE_CONFIG_DIR` (the bridge refuses it in its `env` object).
+- ~~The SDK's bundled binary is Anthropic's published build, and its version.~~ **Yes:** it's in
+  Anthropic's npm scope (`@anthropic-ai/claude-agent-sdk-linux-x64`). `claude --version` prints
+  `2.1.321 (Claude Code)`, and the user agent says `claude-cli/2.1.321 (external, sdk-ts, agent-sdk/0.3.321)`.
+- ~~The bridge passes the token and `ANTHROPIC_BASE_URL` through, and where session files land.~~
+  **Yes**, tested natively 2026-12-13 with pi 1.10.0 and the bridge against a mock Anthropic endpoint,
+  with `HTTPS_PROXY` pointing at the mock to catch any other egress:
+  - It made one request, `POST /v1/messages?beta=true` to the base URL, and pi printed the mock's reply.
+  - The fake token arrived as `Authorization: Bearer`, with the OAuth `anthropic-beta`, and
+    `x-agentplane-token` came from `ANTHROPIC_CUSTOM_HEADERS`.
+  - It tried no other host (no `CONNECT`).
+  - pi's tools reached Claude as `mcp__custom-tools__*`.
+  - Every file was written under `PI_CODING_AGENT_DIR`: Claude Code's under `claude/` (`CLAUDE_CONFIG_DIR`),
+    the bridge's under `claude-bridge/`. Nothing went to HOME.
+- **Still open:** the same under gVisor with the read-only rootfs (`agentctl spawn pi-claude …`).
+- **Still open:** the gateway's pass-through route with a real token, then a `run`.
+- **Still open:** the cost the gateway logs for a Claude call (`agw.ai.usage.cost.total`), to confirm the
+  budget charges Claude.
 - How a `setup-token` token is revoked (ADR 0009's open question). Until it's known, a leaked token
   can't be shut off quickly.
