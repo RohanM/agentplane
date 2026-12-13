@@ -13,12 +13,12 @@ models:
 claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
   enabled: false           # true gives the container CLAUDE_CODE_OAUTH_TOKEN. agentctl refuses true until the
                            # image installs the pinned Claude Code binary (ADR 0009 TODO).
-  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools: these bypass ZeroClaw's allowlist
+  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools
 budget:                    # agentgateway per-key budget (hard 429, rolling 24h UTC) for OpenCode Go; Claude is bounded by plan limits
   tokens_per_day: 2000000  # a runaway guard: ~$0.35/day at Flash list prices, ~10% of Go's monthly allowance
                            # for Flash. Go's allowance is per model ($100/month at list price for Flash,
                            # $15-$60 for premium models; opencode.ai/docs/go, read 2026-12-13): retune per model.
-autonomy: supervised       # approvals over Telegram, timeout 300s
+autonomy: full             # no approval prompts (ADR 0011); the sandbox and gateway are the guardrails
 channel: telegram
 telegram_token: gateway    # ADR 0007
 tools:
@@ -26,6 +26,6 @@ tools:
             memory_recall, memory_store, memory_forget, git_operations,
             web_fetch, web_search_tool, http_request, ask_user, escalate_to_human,
             cron_list, cron_add, cron_remove]
-  approval_required: [claude_code, shell, file_write, file_edit, http_request, cron_add]
+  approval_required: []    # ADR 0011
   disabled: [browser, file_download]
 mcp_tools: []              # gateway-fronted tools allowed for this profile

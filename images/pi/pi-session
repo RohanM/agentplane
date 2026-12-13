@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The container's main process: a tmux session named "main" with pi in its first window, kept in the
+# foreground for `docker start -a` (the systemd unit). `agentctl attach` joins the session; detaching
+# (Ctrl-b d) leaves pi running. The container stops when the session ends, and the unit restarts it.
+set -euo pipefail
+tmux -f /etc/agentplane/tmux.conf new-session -d -s main -n pi -c /workspace pi-loop
+trap 'tmux kill-server 2>/dev/null; exit 0' TERM INT
+echo "pi-session: tmux session main started (agentctl attach <agent>)"
+while tmux has-session -t main 2>/dev/null; do sleep 5 & wait $!; done
+echo "pi-session: tmux session ended"

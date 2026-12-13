@@ -1,0 +1,38 @@
+# pi agent image (ADR 0012). Built by agentctl with build args from versions.env:
+#   docker build --build-arg NODE_IMAGE --build-arg PI_VERSION -t agentplane/pi:<ver> .
+# Holds no secrets. agentctl mounts the agent's models.json (the gateway URL and the agent's gateway
+# token) read-only into the state directory at run time.
+#
+# pi and every dependency come from package-lock.json: `npm ci` fails if any tarball's sha512 differs.
+# --ignore-scripts: no install scripts run (only protobufjs has one, a no-op for us).
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE}
+ARG PI_VERSION
+# Tools for the agent's shell. tmux holds the interactive session (agentctl attach); tini reaps.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates git python3 ripgrep fd-find jq curl less procps tini tmux \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd
+# pi's find tool looks for `fd` and `rg` on PATH (Debian names fd's binary fdfind); offline it can't
+# download its own.
+WORKDIR /opt/pi
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
+ && npm cache clean --force \
+ && test "$(node_modules/.bin/pi --version)" = "${PI_VERSION}"
+COPY tmux.conf /etc/agentplane/tmux.conf
+COPY --chmod=0755 agentplane-pi pi-session pi-loop /usr/local/bin/
+RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
+ && mkdir -p /workspace && chown pi:pi /workspace
+# PI_OFFLINE: no startup calls to pi.dev (version check, model catalog refresh). The rootfs is
+# read-only; HOME is a tmpfs and the agent directory (sessions, auth.json, models-store.json) is the
+# agent's state volume.
+ENV PATH=/opt/pi/node_modules/.bin:$PATH \
+    PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 \
+    PI_CODING_AGENT_DIR=/home/pi/.pi/agent \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    TERM=xterm-256color
+USER 10001
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["pi-session"]

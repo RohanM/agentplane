@@ -8,6 +8,7 @@ agentplane ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now agentplane-gatew
                                 /usr/bin/systemctl disable --now agentplane-gateway.service, \
                                 /usr/bin/systemctl enable --now agentplane-resolver.service, \
                                 /usr/bin/systemctl disable --now agentplane-resolver.service
-# One unit per agent (agentctl spawn/destroy). An anchored regex (sudo >= 1.9.10), not a `*` glob: a glob
-# also matches spaces, which would let extra unit names through. The name class has no space or dot.
-agentplane ALL=(root) NOPASSWD: /usr/bin/systemctl ^(enable|disable) --now agentplane-agent@[a-z][a-z0-9-]*[.]service$
+# One unit per agent (agentctl spawn/destroy): agent@ for ZeroClaw, pi@ for pi (ADR 0012). An anchored
+# regex (sudo >= 1.9.10), not a `*` glob: a glob also matches spaces, which would let extra unit names
+# through. The name class has no space or dot.
+agentplane ALL=(root) NOPASSWD: /usr/bin/systemctl ^(enable|disable) --now agentplane-(agent|pi)@[a-z][a-z0-9-]*[.]service$

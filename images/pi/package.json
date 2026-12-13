@@ -1,0 +1,8 @@
+{
+  "name": "agentplane-pi",
+  "private": true,
+  "description": "Pins pi and every dependency for images/pi (npm ci checks each against package-lock.json).",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0"
+  }
+}

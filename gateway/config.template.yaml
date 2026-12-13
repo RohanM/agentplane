@@ -69,10 +69,11 @@ llm:
   # Chat completions: https://opencode.ai/inference/go/openai/v1/chat/completions (Bearer key).
   # Go requires, on every chat request:
   #   - User-Agent naming our product (not a generic SDK/HTTP-library name), e.g. "agentplane/0.1"
-  #   - x-opencode-session: ses_<id>, stable per conversation (routing/cache). ZeroClaw sends neither.
-  # Both are set below (VERIFIED against a mock). ZeroClaw has no conversation id to pass on, so the
-  # session id is per agent. TODO: make it per conversation; one id per agent probably hurts Go's prompt
-  # caching. Verify by comparing cached-token counts in the gateway log (docs/architecture.md §8).
+  #   - x-opencode-session: ses_<id>, stable per conversation (routing/cache).
+  # The User-Agent is always set to ours. A client's own x-opencode-session is kept: pi sends one per
+  # conversation (ADR 0011). ZeroClaw sends none and has no conversation id, so it gets one per agent.
+  # TODO: make ZeroClaw's per conversation; one id per agent probably hurts Go's prompt caching. Verify
+  # by comparing cached-token counts in the gateway log (docs/architecture.md §8).
   # Go model ids are bare (e.g. kimi-k3), so this route is the catch-all after claude-*; each key's
   # allowedModels limits what an agent may ask for. Live list: GET https://opencode.ai/inference/go/v1/models.
   - name: "*"
@@ -83,7 +84,7 @@ llm:
     requestHeaders:
       set: {user-agent: "agentplane/0.1"}
     requestTransformation:
-      set: {x-opencode-session: '"ses_agentplane_" + apiKey.user'}
+      set: {x-opencode-session: '"x-opencode-session" in request.headers ? request.headers["x-opencode-session"] : "ses_agentplane_" + apiKey.user'}
 
 # ---------------------------------------------------------------- MCP :3000
 mcp:

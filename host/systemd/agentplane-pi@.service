@@ -1,0 +1,17 @@
+[Unit]
+Description=agentplane pi agent %i
+After=agentplane-gateway.service agentplane-firewall.service
+Requires=agentplane-gateway.service
+Wants=agentplane-firewall.service
+
+[Service]
+Type=simple
+User=agentplane
+# Created by `agentctl spawn` for kind: pi profiles (ADR 0012); supervised here.
+ExecStart=/usr/bin/docker start -a pi-%i
+ExecStop=/usr/bin/docker stop -t 20 pi-%i
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

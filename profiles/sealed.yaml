@@ -13,17 +13,17 @@ models:
 claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
   enabled: false           # true gives the container CLAUDE_CODE_OAUTH_TOKEN. agentctl refuses true until the
                            # image installs the pinned Claude Code binary (ADR 0009 TODO).
-  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools: these bypass ZeroClaw's allowlist
+  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools
 budget:                    # OpenCode Go only; Claude is bounded by the subscription's plan limits
   tokens_per_day: 1000000
-autonomy: supervised
+autonomy: full             # no approval prompts (ADR 0011)
 channel: telegram
 telegram_token: gateway    # ADR 0007
 tools:
   builtin: [shell, file_read, file_write, file_edit, glob_search, content_search,
             memory_recall, memory_store, memory_forget, git_operations,
             ask_user, escalate_to_human]
-  approval_required: [claude_code, shell, file_write, file_edit]
+  approval_required: []    # ADR 0011
   disabled: [web_fetch, web_search_tool, http_request, file_download, browser]
 mcp_tools: [fetch, search] # served by gateway backends on ap-mcp (to be built)
 fetch_domains: []          # TODO: allowlist policy for sealed fetch

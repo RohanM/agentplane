@@ -1,14 +1,15 @@
 # agentplane
 
-A small, self-hosted "agent plane" for one Linux host. Disposable, sandboxed AI agents (starting with
-[ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw)) run in gVisor containers. They hold **no service
+A small, self-hosted "agent plane" for one Linux host. Disposable, sandboxed AI agents
+([ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and [pi](https://pi.dev/)) run in gVisor containers,
+fully autonomous inside the sandbox (ADR 0011). They hold **no service
 secrets**: a single gateway ([agentgateway](https://github.com/agentgateway/agentgateway)) injects
 credentials, enforces per-agent allowlists and budgets, and logs every call. The one exception is Claude:
 it runs as the unmodified Claude Code CLI on the operator's subscription, so a Claude-enabled agent holds
 its own subscription token (ADR 0009).
 
-> Status: **scaffold**. Host setup and the gateway are being built; see `docs/architecture.md` (roadmap §5).
-> Phase 0 (verification against mocks) is done; Phase 1 needs Docker. Unverified items are marked `TODO`.
+> Status: **running**. The gateway, resolver and first ZeroClaw agent are live (2026-12-13); pi agents are
+> built but not yet run on the host. Roadmap: `docs/architecture.md` §5. Unverified items are marked `TODO`.
 
 ## Layout
 
@@ -16,14 +17,15 @@ its own subscription token (ADR 0009).
 |---|---|
 | `versions.env` | Every pinned version and checksum. Updates are deliberate PRs. |
 | `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, `agentplane` user, networks, firewall, units, sudoers). |
-| `bin/agentctl` | The only interface to the stack: `status`, `up`, `down`, `logs`, `spawn`, `destroy`, `stats`, `kill-all`. |
+| `bin/agentctl` | The only interface to the stack: `status`, `up`, `down`, `logs`, `diag`, `spawn`, `destroy`, `attach`, `run` (`stats`, `backup`, `restore`, `kill-all` not yet). |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
-| `images/zeroclaw/` | Agent image (checksum-verified release binary). |
-| `profiles/` | Agent profiles: network mode (`web`/`sealed`), models, budget, tools. |
+| `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
+| `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
+| `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
-| `tests/` | Smoke tests (egress blocked, gateway auth, approvals). |
+| `tests/` | Smoke tests (egress blocked, gateway auth). Not written yet. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |
 
 ## What lives where

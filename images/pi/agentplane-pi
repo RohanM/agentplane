@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# pi with the agent's model: OpenCode Go through the gateway (models.json, rendered by agentctl).
+# AGENTPLANE_MODEL comes from the profile (validated by bin/render.py). Other models fail at the gateway
+# (allowedModels), except where pi can't reach them at all: see ADR 0012 on the per-model APIs.
+set -euo pipefail
+exec pi --provider opencode-go --model "${AGENTPLANE_MODEL:?AGENTPLANE_MODEL is not set}" "$@"

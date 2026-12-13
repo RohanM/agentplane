@@ -61,19 +61,19 @@ env_passthrough = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_C
 timeout_secs = 600
 # @CLAUDE_CODE_END@
 
-# ---- Autonomy / approvals ----
+# ---- Autonomy: full (ADR 0011) ----
+# The container, network mode and gateway are the guardrails; inside them the agent acts without asking.
+# "full" skips approval gates and turns workspace_only off; always_ask would still prompt, so it's empty.
 [risk_profiles.sealed]
-level = "supervised"                   # readonly | supervised | full
-workspace_only = true
+level = "full"                         # readonly | supervised | full
+workspace_only = false
 sandbox_enabled = false
 sandbox_backend = "none"               # TO VERIFY at runtime: schema accepts any string; "none" parsed OK
-allowed_commands = ["git", "ls", "cat", "grep", "find", "echo", "pwd", "wc", "head", "tail", "date",
-                    "python3", "jq", "rg"]   # no curl/pip: no egress   # allowlist only; no denylist key exists
-block_high_risk_commands = true
-require_approval_for_medium_risk = true
-always_ask = ["claude_code", "shell"]   # claude_code: its Bash etc. bypass this profile
-auto_approve = ["file_read", "memory_recall", "calculator", "glob_search", "content_search"]
-forbidden_paths = ["/etc", "/root", "/proc", "/sys", "/dev", "~/.ssh", "~/.zeroclaw"]
+allowed_commands = ["*"]               # any executable in the image (the read-only rootfs limits what's there)
+block_high_risk_commands = false
+require_approval_for_medium_risk = false
+always_ask = []
+forbidden_paths = []                   # the container holds nothing the agent may not read
 
 # ---- Agent ----
 [agents.${AGENT_NAME}]
@@ -90,7 +90,7 @@ path = "/workspace"
 enabled = true
 bot_token = "000000:DUMMY"             # not validated client-side (TESTED); gateway route matches exactly this
 api_base_url = "http://gateway:4100"
-approval_timeout_secs = 300            # Telegram inline-button approval timeout (default 120)
+approval_timeout_secs = 300            # Telegram approval timeout (default 120); unused under full autonomy
 mention_only = false
 
 [peer_groups.telegram_home]

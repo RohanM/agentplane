@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs in tmux window "pi": interactive pi, continuing the latest session for /workspace (a new one if
+# there is none). If pi exits (/quit, a crash), it starts again; other windows (Ctrl-b c) get a shell.
+set -uo pipefail
+while true; do
+  agentplane-pi --continue
+  echo "pi exited ($?); restarting in 3s. Detach: Ctrl-b d. Shell: Ctrl-b c."
+  sleep 3
+done

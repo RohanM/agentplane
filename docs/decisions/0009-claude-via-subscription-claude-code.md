@@ -34,7 +34,7 @@ So:
 - **Two agent kinds:**
   - **ZeroClaw agents** use OpenCode Go as their main model, through the gateway with a per-agent gateway
     token as before. They reach Claude only through ZeroClaw's `[claude_code]` tool (`claude -p`), which
-    requires approval on every call (below).
+    requires approval on every call (below; dropped by ADR 0011).
   - **Claude Code agents** run Claude Code alone in a container. Image, profile and channel to be
     designed.
 - **Claude Code talks to Anthropic through the gateway**, as a pass-through:
@@ -48,11 +48,13 @@ So:
   prompt-injected agent can exfiltrate it. In `sealed` mode the only route out is the gateway, which
   forwards only to api.anthropic.com. Mitigations:
   - one token per agent, so a leak exposes one token
-  - every `claude_code` call needs approval in ZeroClaw (`always_ask`)
+  - ~~every `claude_code` call needs approval in ZeroClaw (`always_ask`)~~ dropped: agents run fully
+    autonomous (ADR 0011)
   - the token goes only to agents whose profile enables Claude Code
 - **Claude Code's tools bypass ZeroClaw's policy.** `claude -p` runs its own Bash, Edit and Write,
-  outside ZeroClaw's command allowlist and approvals. The approval on the `claude_code` call is the
-  control point; `allowed_tools` narrows what Claude Code may do.
+  outside ZeroClaw's command allowlist and approvals. ~~The approval on the `claude_code` call is the
+  control point~~ (ADR 0011: no approvals; the sandbox is the boundary); `allowed_tools` narrows what
+  Claude Code may do.
 - **Gateway budgets no longer cover Claude.** Claude usage is bounded by the subscription's plan limits,
   not by agentgateway budgets. Per-agent token logging should still work from the pass-through responses.
   OpenCode Go traffic keeps its gateway budgets.

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""agentplane renderer: profile YAML -> ZeroClaw agent config and gateway key lists.
+"""agentplane renderer: profile YAML -> agent config (ZeroClaw or pi) and gateway key lists.
 
 Called by agentctl as `python3 -I /opt/agentplane/bin/render.py <command> ...`. It writes to stdout and
 never touches Docker. Every value it substitutes is checked against a strict pattern first, so the
 templates need no quoting or escaping.
 
   profile        <profile.yaml>                        shell assignments for agentctl (NETWORK=... etc.)
-  agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>
+  agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
+  pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir>
 """
 import json
@@ -46,6 +47,9 @@ def load_profile(path):
         die(f"{path}: not a mapping")
     where = path.name
 
+    kind = p.get("kind", "zeroclaw")
+    if kind not in ("zeroclaw", "pi"):
+        die(f"{where}: kind must be zeroclaw or pi, not {kind!r}")
     network = p.get("network")
     if network not in ("web", "sealed"):
         die(f"{where}: network must be web or sealed, not {network!r}")
@@ -73,7 +77,7 @@ def load_profile(path):
             "profiles that need them can't be spawned")
 
     return {
-        "network": network, "memory": memory, "pids": pids, "model": model, "budget": budget,
+        "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model, "budget": budget,
         "claude": bool(claude.get("enabled")), "claude_tools": claude_tools,
     }
 
@@ -81,7 +85,7 @@ def load_profile(path):
 def cmd_profile(path):
     p = load_profile(path)
     # Values are already pattern-checked; agentctl evals these lines.
-    print(f"P_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}")
+    print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}")
 
 
 def substitute(text, values):
@@ -103,6 +107,8 @@ def read_token(path):
 
 def cmd_agent_config(template, profile_path, name, token_file, telegram_id):
     p = load_profile(profile_path)
+    if p["kind"] != "zeroclaw":
+        die(f"{profile_path}: agent-config needs a kind: zeroclaw profile")
     check(NAME_RE, name, "agent name")
     check(TELEGRAM_ID_RE, telegram_id, "TELEGRAM_USER_ID (site.env)")
     text = Path(template).read_text()
@@ -119,6 +125,18 @@ def cmd_agent_config(template, profile_path, name, token_file, telegram_id):
         "MODEL": p["model"],
         "CLAUDE_ALLOWED_TOOLS": json.dumps(p["claude_tools"]),
     }))
+
+
+def cmd_pi_models(profile_path, token_file):
+    p = load_profile(profile_path)
+    if p["kind"] != "pi":
+        die(f"{profile_path}: pi-models needs a kind: pi profile")
+    # pi's built-in opencode-go provider with only the base URL changed: pi keeps sending its own
+    # per-conversation x-opencode-session for this provider id (ADR 0012). The key is the agent's gateway
+    # token (a 64-hex literal, so pi's "$NAME" and "!command" key forms can't trigger).
+    models = {"providers": {"opencode-go": {"baseUrl": "http://gateway:4000/v1",
+                                            "apiKey": read_token(token_file)}}}
+    sys.stdout.write(json.dumps(models, indent=2) + "\n")
 
 
 def cmd_gateway(template, agents_dir, profiles_dir):
@@ -154,7 +172,8 @@ def cmd_gateway(template, agents_dir, profiles_dir):
     sys.stdout.write("".join(lines))
 
 
-COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5), "gateway": (cmd_gateway, 3)}
+COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
+            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 3)}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:

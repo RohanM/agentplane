@@ -4,7 +4,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 
 ## 1. Goals
 
-- Run ZeroClaw as a Telegram-driven agent that **holds no service secrets** beyond its own gateway token. The exception is Claude (ADR 0009): a Claude-enabled agent also holds its own Claude subscription token, because only the unmodified Claude Code binary may use it.
+- Run ZeroClaw as a Telegram-driven agent, and pi as a coding agent (ADR 0012), each **holding no service secrets** beyond its own gateway token. The exception is Claude (ADR 0009): a Claude-enabled agent also holds its own Claude subscription token, because only the unmodified Claude Code binary may use it.
 - All **credentialed** traffic (LLM providers, MCP backends with keys) goes through one gateway (agentgateway). The gateway injects credentials, enforces allowlists, logs calls and counts tokens.
 - Each agent profile chooses its network mode. `web` allows guarded internet egress. `sealed` has no egress, and everything goes through the gateway (§3).
 - Keep the shape of the "infinite agent plane": agents are disposable OCI containers, each with its own identity (token), budget and tool allowlist. The isolation runtime can be swapped (runc → gVisor → Kata/Firecracker) without changing anything else.
@@ -21,7 +21,8 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 | Channel | Telegram (long polling, outbound only, so no ingress needed). |
 | Network mode | Per profile. The first assistant uses **`web`**: egress allowed, but private/LAN/host ranges are firewalled and DNS is logged. `sealed` is kept for sensitive agents. |
 | Telegram token | Held by the gateway, for every profile; agents use a dummy token (ADR 0007). |
-| Approvals | Over Telegram: ZeroClaw posts `APPROVAL REQUIRED [token]`, and you reply `token yes/no`. |
+| Autonomy | Full, inside the sandbox: no approval prompts or in-agent allowlists. The sandbox, network mode and gateway are the guardrails (ADR 0011). |
+| Agent kinds | ZeroClaw (Telegram) and pi (tmux + one-shot tasks via `agentctl attach`/`run`), set by the profile's `kind` (ADR 0012). |
 | MCP transport | ZeroClaw `transport="http"` → agentgateway Streamable HTTP. (`sse` failed in the spike.) |
 | Budgets | agentgateway per-key token budgets (hard 429, SQLite-persisted) for OpenCode Go. Claude is bounded by the subscription's plan limits (ADR 0009). No LiteLLM (ADR 0003). |
 | DNS resolver | blocky, with a CSV query log and optional denylist (`web` only). |
@@ -81,7 +82,7 @@ ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect d
 | `spawn_subagent`, `delegate` | **Keep for now** | These are in-process children with the *same* container and identity. Truly isolated spawning comes later via the gateway → `agentctl` (Phase 7). |
 | `web_fetch` | **web: keep** · sealed: replace | Sealed: MCP fetch server behind the gateway (e.g. the reference `mcp-server-fetch`). |
 | `web_search_tool` | **web: keep** · sealed: replace | Default provider is DuckDuckGo, which needs no key. If you want a keyed provider (Brave/Tavily), consider an MCP search server behind the gateway even in `web` mode so the key stays out of the agent. |
-| `http_request`, `file_download` | **web: keep, approval-gated** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
+| `http_request`, `file_download` | **web: keep** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
 | `browser` | **Disable** | Opt-in anyway. Headless Chromium costs a lot of RAM. Revisit as an MCP Playwright container if needed. |
 | ZeroClaw `sandbox` backend | **`none`** | The container *is* the sandbox. ZeroClaw's docker backend would need the Docker socket, which is never allowed, and firejail/landlock inside gVisor add little. |
 
@@ -167,10 +168,10 @@ Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/d
 - `Dockerfile`: a slim Debian base. Add the ZeroClaw v0.9.0 release tarball (sha256 pinned), git, python3, ripgrep, jq and ca-certificates. Run as user 10001 with entrypoint `zeroclaw daemon`.
 - The config is generated per agent by `agentctl` from a profile template:
   - A custom `opencode-go` provider with `uri=http://gateway:4000/v1`, `api_key=${AGENT_TOKEN}` and `native_tools=true`. No `anthropic` provider (ADR 0009).
-  - For Claude-enabled profiles: `[claude_code]` (always approval-gated), with the container env holding `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL=http://gateway:4000` and the gateway token in `ANTHROPIC_CUSTOM_HEADERS`. The image installs the pinned Claude Code binary.
+  - For Claude-enabled profiles: `[claude_code]`, with the container env holding `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL=http://gateway:4000` and the gateway token in `ANTHROPIC_CUSTOM_HEADERS`. The image installs the pinned Claude Code binary.
   - `[[mcp.servers]] name="gw" transport="http" url="http://gateway:3000/mcp"` with header `Authorization=Bearer ${AGENT_TOKEN}`, plus an `mcp_bundles` entry.
   - `[channels.telegram.home]` with `enabled=true`, and either `api_base_url=http://gateway:4100` or the bot token direct (per Phase 0). `[peer_groups.telegram_home] external_peers=["<your numeric Telegram ID>"]`.
-  - Autonomy: Supervised. The Telegram `approval_timeout_secs=300` (default 120). Shell is allowlist-only (`allowed_commands`); ZeroClaw has no deny list.
+  - Autonomy: full (ADR 0011): `level = "full"`, `allowed_commands = ["*"]`, no approval gates. (Until 2026-12-13: supervised, with Telegram approvals and a shell allowlist.)
   - The tool selection from §4 for the profile's network mode, and sandbox `none`.
 - Container flags (`--network` and `--dns` come from the profile):
   ```
@@ -206,7 +207,7 @@ Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode
 2. Run `agentctl spawn assistant` and pair from Telegram (`/bind` code, or a pre-set numeric ID).
 3. Smoke tests (`web` profile):
    - chat
-   - a shell command in the workspace (should prompt for approval in Telegram)
+   - a shell command in the workspace (runs without an approval prompt, ADR 0011)
    - built-in `web_fetch` and `web_search_tool`
    - LAN, host and metadata access from the shell (should fail)
    - the lookups appear in the DNS log
@@ -243,14 +244,14 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 
 ## 7. Residual risks
 
-- **Prompt injection via fetched or searched content** is the main risk. Mitigations: Supervised approvals for shell, no secrets in the agent, and tight tool allowlists.
+- **Prompt injection via fetched or searched content** is the main risk. Agents act without approvals (ADR 0011), so the mitigations are the sandbox, the network mode, no secrets in the agent, the gateway's allowlists and budgets, and the kill switch.
 - **Exfiltration of workspace or conversation data** in `web` mode, through any tool or shell. In `sealed` mode it's still possible through MCP fetch unless fetch is domain-allowlisted. Accepted for the general assistant. Keep sensitive data in `sealed` agents only.
 - **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
 - **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
 - **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them.
 - **The gateway holds every secret but the Claude tokens.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
-- **A Claude-enabled agent holds its own subscription token** (ADR 0009). Claude Code's own tools can read it, and in `web` mode a prompt-injected agent can exfiltrate it. Mitigations: one token per agent, approval on every `claude_code` call, and `sealed` mode for sensitive work. How to revoke a token quickly is still unknown.
-- **Claude Code's own tools (Bash, Edit, Write) bypass ZeroClaw's allowlist and approvals.** The approval on each `claude_code` call is the control point.
+- **A Claude-enabled agent holds its own subscription token** (ADR 0009). Claude Code's own tools can read it, and in `web` mode a prompt-injected agent can exfiltrate it. Mitigations: one token per agent and `sealed` mode for sensitive work (the per-call approval was dropped, ADR 0011). How to revoke a token quickly is still unknown.
+- **pi has no approvals or tool allowlist of its own**, and its extensions run with its full permissions (ADR 0012). Add only reviewed extensions, baked into the image.
 - **Subscription usage limits.** Plan limits assume ordinary, individual use. Several always-on Claude-enabled agents may hit them or draw enforcement.
 - **`agentplane` is effectively root** (docker group). Only systemd units and `agentctl` run as it.
 - **The Telegram bot token, if it ends up held by the agent (Phase 0 fallback),** could be used to impersonate the bot. It is revocable via BotFather.
@@ -265,10 +266,13 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
   - [x] Terms: approved 2026-12-13; the Go docs name assistants such as OpenClaw and Hermes (Phase 0 item 4)
   - [x] Default model: `deepseek-v4.1-flash`, tool calling working (first agent, 2026-12-13)
   - [x] Gateway adds the User-Agent and `x-opencode-session` headers
-  - [ ] Session id is per agent, not per conversation (ZeroClaw sends no conversation id). Probably hurts Go's prompt caching and routing: find a way to get a per-conversation id (a ZeroClaw header or field the gateway can map, or a ZeroClaw change), and compare cache hits in the gateway log before and after
+  - [ ] ZeroClaw: session id is per agent, not per conversation (ZeroClaw sends no conversation id; pi sends its own, ADR 0012). Probably hurts Go's prompt caching and routing: find a way to get a per-conversation id (a ZeroClaw header or field the gateway can map, or a ZeroClaw change), and compare cache hits in the gateway log before and after
 - [ ] ADR 0009 verifications: gateway pass-through of subscription OAuth, `claude_code` env passthrough, token revocation, Claude Code pinning
 - [ ] Claude-Code-only agent kind: image, profile, channel
 - [ ] Search: DuckDuckGo default (no key) for now; Brave/Tavily via gateway MCP later?
 - [ ] Which CLI tools to put in the agent image, and the matching `allowed_commands`
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)
 - [ ] Gateway agent keys as `keyHash` instead of plaintext
+- [ ] pi agents (ADR 0012): first agent live 2026-12-13 (attach, run and prompt caching verified). Next: image tags that change with `images/pi/` contents; our own pi package (extensions, skills, subagents; after nateberkopec/agent-stuff); MCP via the gateway; Go models on non-OpenAI APIs
+- [ ] Respawn `assistant` to pick up full autonomy (ADR 0011), or add a re-render command that keeps its state
+- [ ] Messaging between agents: deferred until the basics work (pi-messenger/pi-intercom need state shared between containers)
