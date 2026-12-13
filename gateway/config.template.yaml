@@ -71,7 +71,8 @@ llm:
   #   - User-Agent naming our product (not a generic SDK/HTTP-library name), e.g. "agentplane/0.1"
   #   - x-opencode-session: ses_<id>, stable per conversation (routing/cache). ZeroClaw sends neither.
   # Both are set below (VERIFIED against a mock). ZeroClaw has no conversation id to pass on, so the
-  # session id is per agent. TODO: confirm with OpenCode that this is acceptable.
+  # session id is per agent. TODO: make it per conversation; one id per agent probably hurts Go's prompt
+  # caching. Verify by comparing cached-token counts in the gateway log (docs/architecture.md §8).
   # Go model ids are bare (e.g. kimi-k3), so this route is the catch-all after claude-*; each key's
   # allowedModels limits what an agent may ask for. Live list: GET https://opencode.ai/inference/go/v1/models.
   - name: "*"

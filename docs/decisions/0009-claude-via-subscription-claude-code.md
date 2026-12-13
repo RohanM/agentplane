@@ -62,8 +62,8 @@ So:
 - **New secrets layout:** `/etc/agentplane/secrets/claude/` is read by `agentctl` (as `agentplane`) when
   starting an agent. The token is passed into the container's environment and is never written to the
   agent's workspace or state. It's excluded from backups, like the other secrets.
-- **The main model now depends on OpenCode Go**, whose terms for this use are still unconfirmed
-  (architecture Phase 0 item 4).
+- **The main model now depends on OpenCode Go.** Its terms allow this use (approved 2026-12-13: [Go
+  docs](https://opencode.ai/docs/console/go/) name always-on assistants such as OpenClaw and Hermes; architecture Phase 0 item 4).
 
 ## To verify (Phase 1/2)
 - ~~agentgateway forwards `Authorization` and `anthropic-beta` unchanged on a route with no provider key,
