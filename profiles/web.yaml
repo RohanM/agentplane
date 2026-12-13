@@ -5,12 +5,18 @@ runtime: runsc
 memory: 1g
 pids: 256
 models:
-  default: opencode-go     # OpenCode Go via the gateway (ADR 0009). TODO: pick the model id from live /v1/models
+  provider: opencode-go    # OpenCode Go via the gateway (ADR 0009)
+  model: deepseek-v4.1-flash  # Go model id: tool support, zero data retention (DeepSeek family), $0.15/$0.60
+                              # per M tokens (GET https://opencode.ai/inference/go/v1/models, 2026-12-13).
+                              # DeepSeek's zero-retention terms run to 2026-12-31, renewed monthly: re-check.
+                              # Model comparison: docs/models.md.
 claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
   enabled: true            # gives the container CLAUDE_CODE_OAUTH_TOKEN; set false for agents that don't need Claude
   allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools: these bypass ZeroClaw's allowlist
 budget:                    # agentgateway per-key budget (hard 429, rolling 24h UTC) for OpenCode Go; Claude is bounded by plan limits
-  tokens_per_day: 2000000
+  tokens_per_day: 2000000  # a runaway guard: ~$0.35/day at Flash list prices, ~10% of Go's monthly allowance
+                           # for Flash. Go's allowance is per model ($100/month at list price for Flash,
+                           # $15-$60 for premium models; opencode.ai/docs/go, read 2026-12-13): retune per model.
 autonomy: supervised       # approvals over Telegram, timeout 300s
 channel: telegram
 telegram_token: gateway    # ADR 0007
