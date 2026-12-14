@@ -109,8 +109,12 @@ def load_profile(path):
         die(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); add it (ADR 0015)")
 
     claude = p.get("claude_code") or {}
+    # A real YAML boolean only: the string "false" is truthy in Python and would enable Claude.
+    enabled = claude.get("enabled", False)
+    if not isinstance(enabled, bool):
+        die(f"{where}: claude_code.enabled must be true or false (unquoted), not {enabled!r}")
     claude_model = ""
-    if claude.get("enabled"):
+    if enabled:
         if kind != "pi":
             # ADR 0009: the ZeroClaw image doesn't install Claude Code yet. pi agents get it through
             # pi-claude-bridge (ADR 0017).
@@ -139,7 +143,7 @@ def load_profile(path):
     return {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
-        "claude": bool(claude.get("enabled")), "claude_tools": claude_tools, "claude_model": claude_model,
+        "claude": enabled, "claude_tools": claude_tools, "claude_model": claude_model,
         "telegram": channel == "telegram",
     }
 
