@@ -2,7 +2,14 @@
 # agentctl library, sourced by bin/agentctl (never run directly). Agent lifecycle: spawn, recreate (ADR 0019), destroy.
 
 SPAWNING=""
-spawn_failed() { [[ -z "$SPAWNING" ]] || echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING" >&2; }
+# A spawn that fails after its token is in place may have registered the agent's key at the gateway (a
+# reload that timed out may still have happened). destroy revokes it in every case (review F15).
+spawn_failed() {
+  [[ -n "$SPAWNING" ]] || return 0
+  local registered=""
+  [[ -e "$AGENTS_DIR/$SPAWNING/token" ]] && registered=" Its gateway key may be registered; destroy revokes it."
+  echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING.$registered" >&2
+}
 
 cmd_spawn() {
   [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl spawn <profile> [name]"
