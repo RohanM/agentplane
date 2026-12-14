@@ -32,6 +32,8 @@ source "$AP_OPT/lib/agentctl/agents.sh"
 source "$AP_OPT/lib/agentctl/lifecycle.sh"
 # shellcheck source=SCRIPTDIR/../lib/agentctl/workspace.sh
 source "$AP_OPT/lib/agentctl/workspace.sh"
+# shellcheck source=SCRIPTDIR/../lib/agentctl/bundle.sh
+source "$AP_OPT/lib/agentctl/bundle.sh"
 # shellcheck source=SCRIPTDIR/../lib/agentctl/commands.sh
 source "$AP_OPT/lib/agentctl/commands.sh"
 
@@ -53,6 +55,10 @@ usage: agentctl <command> [args]
   run <agent> [--json] < task  pi agents: one-shot task from stdin, output to stdout
   push <agent> < files.tgz     unpack a gzipped tar from stdin into the agent's /workspace
   pull <agent> > files.tgz     the agent's /workspace as a gzipped tar on stdout (untrusted: ADR 0013)
+  bundle-in <agent> <repo> < repo.bundle    clone a git bundle from stdin into /workspace/<repo>; if that's
+                               already a repo, update only its refs/remotes/operator/* (ADR 0020)
+  bundle-out <agent> <repo> > repo.bundle   the repo's branches as a git bundle on stdout (untrusted: fetch
+                               it with bin/agent-fetch, ADR 0020)
   stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
   backup <file>                tar of agent state + site config (no secrets)
   restore <file>
@@ -76,6 +82,8 @@ case "$cmd" in
   run)      cmd_run "$@" ;;
   push)     cmd_push "$@" ;;
   pull)     cmd_pull "$@" ;;
+  bundle-in)  cmd_bundle_in "$@" ;;
+  bundle-out) cmd_bundle_out "$@" ;;
   stats|backup|restore|kill-all) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
