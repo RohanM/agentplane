@@ -195,9 +195,16 @@ cmd_resume() {
     return 0
   fi
   gw_lock   # from the render check to the new gateway (review F8)
-  # The normal config must render (profiles, tokens, prices) before the switch is lifted.
-  render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" >/dev/null \
-    || die "the gateway config doesn't render (above); still killed. Fix it, then rerun: agentctl resume"
+  # The normal config must render (profiles, tokens, prices) before the switch is lifted, with every
+  # agent in it: render.py skips an agent directory it can't use with a warning (review F12), which other
+  # commands accept, but resume is a deliberate step and refuses.
+  local warnings
+  warnings=$(render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" 2>&1 >/dev/null) \
+    || { printf '%s\n' "$warnings" >&2; die "the gateway config doesn't render (above); still killed. Fix it, then rerun: agentctl resume"; }
+  if [[ -n "$warnings" ]]; then
+    printf '%s\n' "$warnings" >&2
+    die "the gateway config would leave out an agent (above); still killed. Fix it or destroy it, then rerun: agentctl resume"
+  fi
   local since stopped=() n
   since=$(killed_since)
   mapfile -t stopped < <(sed -n 's/^stopped=\([a-z][a-z0-9-]\{0,30\}\)$/\1/p' "$KILL_MARKER" | sort -u)
