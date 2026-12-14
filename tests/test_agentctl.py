@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from support import REPO, STUB_PATH, AgentctlEnv, run_pty
+from support import REPO, STUB_PATH, STUBS, AgentctlEnv, run_pty
 
 HARDENING = [["--runtime=runsc"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"]]
 LIMITS = ("--user", "--memory", "--pids-limit")
@@ -747,6 +747,22 @@ class Reload(AgentctlCase):
         p = self.ap.run("reload", check=False)
         self.assertIn("didn't reload its config", p.stderr)
         self.assertEqual(self.ap.run("reload", "now", check=False).returncode, 1)
+
+
+class StubLog(unittest.TestCase):
+    """The stubs' call log, which the checks after every agentctl test read. agentctl runs stubs in parallel
+    (kill-all's `sudo systemctl disable`), so concurrent calls must each get a record of their own."""
+
+    def test_concurrent_calls_are_all_recorded(self):
+        ap = AgentctlEnv()
+        self.addCleanup(ap.cleanup)
+        # different lengths: an overwritten record would keep the tail of the longer one
+        want = [["sudo", "-n", "true", "x" * (i + 1)] for i in range(40)]
+        procs = [subprocess.Popen([str(STUBS / "sudo"), *argv[1:]], env=ap.env()) for argv in want]
+        self.assertEqual([p.wait(timeout=60) for p in procs], [0] * len(want))
+        calls = ap.calls()
+        self.assertEqual([c.seq for c in calls], list(range(1, len(want) + 1)))
+        self.assertCountEqual([c.argv for c in calls], want)
 
 
 class KillAll(AgentctlCase):
