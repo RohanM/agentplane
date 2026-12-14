@@ -51,3 +51,26 @@ short window with no rules.
 - **TODO (on the host):** re-run the firewall check (`git show 114da14:tests/firewall-check.sh`), run the
   script twice and confirm `iptables -S AP-WEB-EGRESS` lists each rule once, and test a reboot
   (`journalctl -b -u agentplane-firewall` shows "firewall applied"; the agents came up after it).
+
+## F2: the MCP tool allowlist rendered as allow-all
+
+### Context
+`render.py` rendered the gateway's `mcpAuthorization.rules` as `[]`. In agentgateway v1.8.1 no rules means
+every request is allowed: `McpAuthorizationSet::validate` returns true when there are no rules
+(`crates/agentgateway/src/mcp/rbac.rs`, test `test_mcp_authorization_empty_rules_short_circuits`), and
+`RuleSets::validate` (`src/http/authorization.rs`) allows when no rules exist, and denies only when allow
+rules exist and none matches. `mcp.targets` is still empty, so nothing is exposed today, but the first MCP
+backend would have been open to every agent's key, with no change that looks security-relevant.
+
+### Decision
+- `render.py` renders `rules: ["false"]`: one allow rule that never matches, so the default is deny-all.
+  Per-agent allow rules from a profile's `mcp_tools` will be added next to it, never replacing it.
+- `render.py` still refuses profiles with `mcp_tools` until MCP backends exist.
+
+### Consequences
+- **Checked 2026-12-14** with the pinned binary and a one-tool stdio test target: with `[]` an agent's key
+  lists and calls the tool; with `["false"]` `tools/list` is empty and `tools/call` fails ("unknown
+  resource"); with `["false", 'apiKey.user == "assistant" && mcp.tool.name == "echo"']` only `assistant`
+  sees and calls it. That settles the template's old TODO on the CEL variable: `apiKey.user`.
+- Adding a backend now needs allow rules too, or no agent can use it. That's the intended failure.
+- **TODO:** with several targets, tool names get the target's prefix; check what `mcp.tool.name` holds then.

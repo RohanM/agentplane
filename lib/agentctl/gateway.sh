@@ -2,7 +2,7 @@
 # agentctl library, sourced by bin/agentctl (never run directly). The gateway: config rendering and hot apply, container, reload (ADR 0003, 0016).
 
 # ---------------------------------------------------------------- gateway
-# Keys for every agent with a token under $AGENTS_DIR; MCP rules stay [] until MCP backends exist.
+# Keys for every agent with a token under $AGENTS_DIR; MCP rules deny every tool (ADR 0024).
 render_gateway_config() {
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles"
 }

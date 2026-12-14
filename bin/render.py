@@ -32,6 +32,11 @@ CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.js
 # The gateway's OpenCode Go route is provider: openAI, which the cost catalog knows as `openai`.
 GO_PROVIDER = "openai"
 RATE_FIELDS = ("input", "cacheRead", "output")
+# MCP tool rules on the gateway (ADR 0024). agentgateway allows everything when there are no rules, and
+# denies when there are allow rules and none matches (v1.8.1: RuleSets::validate in
+# crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
+# list always holds this never-matching allow rule: no rules from profiles means deny-all, never allow-all.
+MCP_DENY_ALL = ["false"]
 
 
 def die(msg):
@@ -214,7 +219,7 @@ def cmd_gateway(template, agents_dir, profiles_dir):
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
-                               ("@MCP_RULES@", []), ("@MODEL_CATALOG@", [{"inline": load_catalog()}])):
+                               ("@MCP_RULES@", MCP_DENY_ALL), ("@MODEL_CATALOG@", [{"inline": load_catalog()}])):
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:
