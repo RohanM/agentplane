@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Test stub for claude: present on PATH, never run by bin/claude-token directly (the script stub stands in).
+# shellcheck source=SCRIPTDIR/_log.sh
+source "$(dirname "$0")/_log.sh"
+stub_log claude "$@"
+exit 1

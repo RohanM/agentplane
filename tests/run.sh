@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
+#   tests/run.sh [--offline] [-v] [PATTERN...]
+#     --offline   don't download the pinned agentgateway binary (its tests are skipped unless it's cached)
+#     -v          more output from the unit tests
+#     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
+# Steps: shellcheck on every shell script; the unittest suites in tests/test_*.py (render.py, agentctl under
+# stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only).
+# Exits non-zero if anything failed.
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$REPO"
+# shellcheck source=SCRIPTDIR/../versions.env
+source "$REPO/versions.env"
+
+OFFLINE=0
+args=()
+for a in "$@"; do
+  case "$a" in
+    --offline) OFFLINE=1 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    *) args+=("$a") ;;
+  esac
+done
+CACHE=$REPO/tmp/test-cache   # gitignored (/tmp/), never installed (install.sh excludes /tmp)
+failed=()
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+note() { printf '  %s\n' "$*"; }
+
+need() { command -v "$1" >/dev/null || { echo "tests/run.sh: $1 is missing (Debian: apt install $2)" >&2; exit 1; }; }
+need shellcheck shellcheck
+need python3 python3
+python3 -c 'import yaml' 2>/dev/null || { echo "tests/run.sh: PyYAML is missing (Debian: apt install python3-yaml)" >&2; exit 1; }
+
+# ---------------------------------------------------------------- shellcheck
+# Every shell script in the tree, found afresh each run: *.sh, and files whose first line is a sh/bash
+# shebang. Tracked and untracked files alike (not ignored ones), so a new script is checked before commit.
+list_files() {
+  if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$REPO" ls-files -z --cached --others --exclude-standard
+  else
+    find . -path ./.git -prune -o -path ./tmp -prune -o -type f -printf '%P\0'
+  fi
+}
+# Archived Phase 0 records (docs/phase0/): kept as written, with paths from a spike directory that no
+# longer exists; not installed code.
+EXCLUDE_RE='^docs/phase0/'
+scripts=() libs=()
+while IFS= read -r -d '' f; do
+  [[ -f "$f" && ! "$f" =~ $EXCLUDE_RE ]] || continue
+  if [[ "$f" == *.sh ]] || head -n1 "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba|da)?sh( |$)'; then
+    if [[ "$f" == lib/agentctl/* ]]; then libs+=("$f"); else scripts+=("$f"); fi
+  fi
+done < <(list_files | sort -z)
+
+bold "shellcheck (${#scripts[@]} scripts, ${#libs[@]} agentctl library files)"
+if shellcheck -x "${scripts[@]}"; then note "ok"; else failed+=(shellcheck); fi
+# agentctl's library files set variables that other files use (SC2034 can't see across them); shellcheck -x
+# on bin/agentctl doesn't report problems inside sourced files, so each is checked on its own too.
+if shellcheck -x -e SC2034 "${libs[@]}"; then note "ok (library files, SC2034 off)"; else failed+=(shellcheck-lib); fi
+for f in "${libs[@]}"; do
+  grep -qF "source \"\$AP_OPT/$f\"" bin/agentctl || { echo "  $f isn't sourced by bin/agentctl"; failed+=(lib-sourced); }
+done
+
+# ---------------------------------------------------------------- the pinned agentgateway binary
+# For test_gateway_validate.py: $AGENTGATEWAY_BIN, else agentgateway on PATH, else the cache, else a
+# download from the release (versions.env). Each candidate must match AGENTGATEWAY_SHA256.
+sha_ok() { [[ -f "$1" ]] && echo "$AGENTGATEWAY_SHA256  $1" | sha256sum -c --status - 2>/dev/null; }
+find_agw() {
+  local c cached=$CACHE/agentgateway-$AGENTGATEWAY_VERSION
+  if [[ -n "${AGENTGATEWAY_BIN:-}" ]]; then
+    sha_ok "$AGENTGATEWAY_BIN" || { note "AGENTGATEWAY_BIN=$AGENTGATEWAY_BIN doesn't match versions.env's sha256" >&2; return 1; }
+    echo "$AGENTGATEWAY_BIN"; return
+  fi
+  c=$(command -v agentgateway || true)
+  if [[ -n "$c" ]] && sha_ok "$c"; then echo "$c"; return; fi
+  if sha_ok "$cached"; then echo "$cached"; return; fi
+  (( OFFLINE )) && return 1
+  command -v curl >/dev/null || { note "curl is missing; can't download agentgateway" >&2; return 1; }
+  note "downloading agentgateway $AGENTGATEWAY_VERSION (~100 MB, once; cached in tmp/test-cache/)" >&2
+  mkdir -p "$CACHE"
+  rm -f "$cached.part"
+  curl -fsSL --connect-timeout 10 --max-time 600 -o "$cached.part" \
+    "https://github.com/agentgateway/agentgateway/releases/download/$AGENTGATEWAY_VERSION/$AGENTGATEWAY_ASSET" \
+    || { rm -f "$cached.part"; note "download failed (offline?)" >&2; return 1; }
+  sha_ok "$cached.part" || { rm -f "$cached.part"; note "downloaded file doesn't match versions.env's sha256" >&2; return 1; }
+  chmod 0755 "$cached.part" && mv "$cached.part" "$cached"
+  echo "$cached"
+}
+bold "agentgateway $AGENTGATEWAY_VERSION"
+if agw=$(find_agw); then
+  export AGENTGATEWAY_BIN=$agw
+  note "using $agw (sha256 ok)"
+else
+  [[ -z "${AGENTGATEWAY_BIN:-}" ]] || failed+=(agentgateway-bin)
+  unset AGENTGATEWAY_BIN
+  note "SKIPPING the gateway config validation: no verified binary$( (( OFFLINE )) && echo ' (--offline)')"
+fi
+
+# ---------------------------------------------------------------- unit tests
+bold "unit tests (tests/test_*.py)"
+if python3 tests/runner.py "${args[@]}"; then :; else failed+=(unit-tests); fi
+
+echo
+if (( ${#failed[@]} )); then
+  bold "FAILED: ${failed[*]}"
+  exit 1
+fi
+bold "all passed"

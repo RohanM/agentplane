@@ -1,0 +1,501 @@
+"""bin/render.py: profile validation, config rendering, the model catalog and `ps` (ADR 0022)."""
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+
+import yaml
+
+from support import PROFILES, REPO, RenderCase, token
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    tomllib = None
+
+# Profiles that must fail to load, and why. Every other profile in profiles/ must load.
+EXPECTED_FAILING = {"sealed": r"mcp_tools needs MCP backends"}
+
+GOOD = {
+    "kind": "pi", "network": "sealed", "memory": "1g", "pids": 512,
+    "models": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+    "budget": {"usd_per_day": 5, "tokens_per_day": 200000000},
+    "mcp_tools": [],
+}
+
+
+def variant(**changes):
+    """GOOD with top-level keys changed; a value of ... deletes the key."""
+    p = json.loads(json.dumps(GOOD))
+    for k, v in changes.items():
+        if v is ...:
+            p.pop(k, None)
+        else:
+            p[k] = v
+    return p
+
+
+class Profiles(RenderCase):
+    def profile(self, data, name="p.yaml"):
+        text = data if isinstance(data, str) else yaml.safe_dump(data)
+        return self.write(name, text)
+
+    def test_every_repo_profile_loads_or_fails_as_expected(self):
+        names = sorted(p.stem for p in PROFILES.glob("*.yaml"))
+        self.assertTrue(names)
+        for n in names:
+            with self.subTest(profile=n):
+                if n in EXPECTED_FAILING:
+                    self.dies(self.render.load_profile, PROFILES / f"{n}.yaml", match=EXPECTED_FAILING[n])
+                else:
+                    p = self.render.load_profile(PROFILES / f"{n}.yaml")
+                    self.assertIn(p["kind"], ("zeroclaw", "pi"))
+        self.assertTrue(set(EXPECTED_FAILING) <= set(names), "EXPECTED_FAILING names a missing profile")
+
+    def test_profile_command_output(self):
+        out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
+        self.assertEqual(out.splitlines(), [
+            "P_KIND=pi", "P_NETWORK=web", "P_MEMORY=2g", "P_PIDS=1024", "P_MODEL=deepseek-v4.1-flash",
+            "P_CLAUDE_MODEL=claude-opus-5-5"])
+        out = self.call(self.render.cmd_profile, PROFILES / "web.yaml")
+        self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
+        self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
+
+    def test_good_variant_loads(self):
+        p = self.render.load_profile(self.profile(GOOD))
+        self.assertEqual((p["kind"], p["usd_per_day"], p["claude"]), ("pi", 5, False))
+
+    def test_bad_values(self):
+        cases = {
+            "kind": [("docker", "kind must be"), ("", "kind must be"), (None, "kind must be")],
+            "network": [("host", "network must be"), (None, "network must be"), (...,  "network must be")],
+            "memory": [("1G", "memory"), ("0m", "memory"), ("100000m", "memory"), (1024, "memory"),
+                       ("1g; rm -rf /", "memory"), (..., "memory")],
+            "pids": [(15, "pids"), (4097, "pids"), ("256", "pids"), (True, "pids"), (256.0, "pids"),
+                     (..., "pids")],
+        }
+        for key, values in cases.items():
+            for value, match in values:
+                with self.subTest(key=key, value=value):
+                    self.dies(self.render.load_profile, self.profile(variant(**{key: value})), match=match)
+
+    def test_bad_model(self):
+        for m in ["Kimi-K3", "../etc", "", "a" * 65, "model with space", "-x", 5, None]:
+            with self.subTest(model=m):
+                self.dies(self.render.load_profile,
+                          self.profile(variant(models={"model": m})), match="models.model")
+        self.dies(self.render.load_profile, self.profile(variant(models=...)), match="models.model")
+
+    def test_unpriced_model(self):
+        self.dies(self.render.load_profile, self.profile(variant(models={"model": "kimi-k3"})),
+                  match="has no price")
+
+    def test_budget_types(self):
+        bad_usd = [0, -1, 1000.01, 1001, True, False, "5", None, [5]]
+        for v in bad_usd:
+            with self.subTest(usd=v):
+                self.dies(self.render.load_profile,
+                          self.profile(variant(budget={"usd_per_day": v, "tokens_per_day": 1000})),
+                          match="usd_per_day")
+        bad_tokens = [0, -5, 1.5, True, "100", 10**10 + 1, None]
+        for v in bad_tokens:
+            with self.subTest(tokens=v):
+                self.dies(self.render.load_profile,
+                          self.profile(variant(budget={"usd_per_day": 5, "tokens_per_day": v})),
+                          match="tokens_per_day")
+        self.dies(self.render.load_profile, self.profile(variant(budget=...)), match="usd_per_day")
+        for usd in (0.01, 1000, 2.5):
+            p = self.render.load_profile(self.profile(variant(budget={"usd_per_day": usd, "tokens_per_day": 1})))
+            self.assertEqual(p["usd_per_day"], usd)
+        p = self.render.load_profile(self.profile(variant(budget={"usd_per_day": 1, "tokens_per_day": 10**10})))
+        self.assertEqual(p["tokens_per_day"], 10**10)
+
+    def test_claude_code_only_for_pi(self):
+        cc = {"enabled": True, "model": "claude-opus-5-5"}
+        self.dies(self.render.load_profile, self.profile(variant(kind="zeroclaw", claude_code=cc)),
+                  match="only the pi image")
+        self.dies(self.render.load_profile, self.profile(variant(kind=..., claude_code=cc)),
+                  match="only the pi image")
+        p = self.render.load_profile(self.profile(variant(claude_code=cc)))
+        self.assertEqual((p["claude"], p["claude_model"]), (True, "claude-opus-5-5"))
+        # disabled: the model isn't needed or checked
+        p = self.render.load_profile(self.profile(variant(kind="zeroclaw", claude_code={"enabled": False})))
+        self.assertEqual((p["claude"], p["claude_model"]), (False, ""))
+
+    def test_claude_model(self):
+        for m in ["gpt-5", "Claude-opus", "claude opus", None, ""]:
+            with self.subTest(model=m):
+                self.dies(self.render.load_profile,
+                          self.profile(variant(claude_code={"enabled": True, "model": m})), match="claude_code.model")
+
+    def test_claude_allowed_tools(self):
+        ok = self.render.load_profile(self.profile(variant(kind="zeroclaw", claude_code={
+            "enabled": False, "allowed_tools": ["Read", "Edit", "mcp_tool_1"]})))
+        self.assertEqual(ok["claude_tools"], ["Read", "Edit", "mcp_tool_1"])
+        for t in ["Bash(rm -rf /)", "1Read", "", "Read Edit", 5, '"]']:
+            with self.subTest(tool=t):
+                self.dies(self.render.load_profile, self.profile(variant(kind="zeroclaw", claude_code={
+                    "enabled": False, "allowed_tools": [t]})), match="allowed_tools")
+
+    def test_mcp_tools_refused(self):
+        self.dies(self.render.load_profile, self.profile(variant(mcp_tools=["fetch"])), match="mcp_tools")
+        self.render.load_profile(self.profile(variant(mcp_tools=...)))
+
+    def test_not_a_mapping_or_bad_yaml(self):
+        self.dies(self.render.load_profile, self.profile("- a\n- b\n"), match="not a mapping")
+        self.dies(self.render.load_profile, self.profile("a: [\n"))
+        self.dies(self.render.load_profile, self.tmp / "missing.yaml")
+        # safe_load: no Python object tags
+        self.dies(self.render.load_profile, self.profile("!!python/object/apply:os.system ['true']\n"))
+
+
+class AgentConfig(RenderCase):
+    TEMPLATE = REPO / "profiles" / "templates" / "web.config.toml"
+
+    def setUp(self):
+        super().setUp()
+        self.tok = token()
+        self.tf = self.write("token", self.tok + "\n")
+
+    def render_web(self, profile=PROFILES / "web.yaml", name="assistant", template=None, tg="123456789"):
+        return self.call(self.render.cmd_agent_config, template or self.TEMPLATE, profile, name, self.tf, tg)
+
+    def test_web_and_sealed_templates(self):
+        for net in ("web", "sealed"):
+            with self.subTest(template=net):
+                out = self.render_web(template=REPO / "profiles" / "templates" / f"{net}.config.toml")
+                code = "\n".join(l for l in out.splitlines() if not l.lstrip().startswith("#"))
+                self.assertNotRegex(code, r"\$\{[A-Z_]+\}")
+                self.assertIn(f'api_key = "{self.tok}"', out)
+                self.assertIn("[agents.assistant]", out)
+                self.assertIn('external_peers = ["123456789"]', out)
+                self.assertIn('model = "deepseek-v4.1-flash"', out)
+                # claude_code disabled: the marked block is gone
+                self.assertNotIn("@CLAUDE_CODE_BEGIN@", out)
+                self.assertNotIn("[claude_code]", out)
+                if tomllib:
+                    cfg = tomllib.loads(out)
+                    self.assertEqual(cfg["providers"]["models"]["custom"]["opencode-go"]["api_key"], self.tok)
+
+    def test_bad_inputs(self):
+        self.dies(self.render.cmd_agent_config, self.TEMPLATE, PROFILES / "web.yaml", "Bad", self.tf,
+                  "123456789", match="agent name")
+        self.dies(self.render.cmd_agent_config, self.TEMPLATE, PROFILES / "web.yaml", "a" * 32, self.tf,
+                  "123456789", match="agent name")
+        for tg in ("000000000", "12", "12345a", "123456789 ", ""):
+            with self.subTest(telegram=tg):
+                self.dies(self.render.cmd_agent_config, self.TEMPLATE, PROFILES / "web.yaml", "a", self.tf, tg,
+                          match="TELEGRAM_USER_ID")
+        self.dies(self.render.cmd_agent_config, self.TEMPLATE, PROFILES / "pi-web.yaml", "a", self.tf,
+                  "123456789", match="kind: zeroclaw")
+
+    def test_tokens(self):
+        for bad in ("A" * 64, "a" * 63, "a" * 65, "g" * 64, "", token()[:32] + "\n" + token()[:32]):
+            with self.subTest(token=bad):
+                tf = self.write("bad-token", bad)
+                self.dies(self.render.cmd_agent_config, self.TEMPLATE, PROFILES / "web.yaml", "a", tf,
+                          "123456789", match="token")
+        self.dies(self.render.read_token, self.tmp / "nope")
+
+    def test_placeholders(self):
+        t = self.write("t.toml", "# mentions ${UNKNOWN} in a comment\n# @CLAUDE_CODE_BEGIN@\nx = ${CLAUDE_ALLOWED_TOOLS}\n"
+                                 "# @CLAUDE_CODE_END@\nname = \"${AGENT_NAME}\"\n")
+        out = self.render_web(template=t)
+        self.assertIn('name = "assistant"', out)
+        self.assertIn("${UNKNOWN}", out)                 # comments may keep placeholders
+        t2 = self.write("t2.toml", "# @CLAUDE_CODE_BEGIN@\n# @CLAUDE_CODE_END@\nkey = \"${UNKNOWN}\"\n")
+        self.dies(self.render.cmd_agent_config, t2, PROFILES / "web.yaml", "a", self.tf, "123456789",
+                  match="unrendered placeholders")
+        for blocks in ("", "# @CLAUDE_CODE_BEGIN@\n# @CLAUDE_CODE_END@\n" * 2):
+            with self.subTest(blocks=blocks.count("BEGIN")):
+                t3 = self.write("t3.toml", blocks + "a = 1\n")
+                self.dies(self.render.cmd_agent_config, t3, PROFILES / "web.yaml", "a", self.tf, "123456789",
+                          match="CLAUDE_CODE_BEGIN")
+
+
+class PiModels(RenderCase):
+    def test_pi_models(self):
+        tok = token()
+        tf = self.write("token", tok + "\n")
+        for prof in ("pi-web", "pi-sealed", "pi-claude"):
+            with self.subTest(profile=prof):
+                out = json.loads(self.call(self.render.cmd_pi_models, PROFILES / f"{prof}.yaml", tf))
+                self.assertEqual(out, {"providers": {"opencode-go": {
+                    "baseUrl": "http://gateway:4000/v1", "apiKey": tok}}})
+        self.dies(self.render.cmd_pi_models, PROFILES / "web.yaml", tf, match="kind: pi")
+        self.dies(self.render.cmd_pi_models, PROFILES / "pi-web.yaml", self.write("t2", "$OPENCODE_KEY"),
+                  match="token")
+
+
+class Gateway(RenderCase):
+    TEMPLATE = REPO / "gateway" / "config.template.yaml"
+
+    def agent(self, name, profile, tok=None, token_file=True):
+        d = self.tmp / "agents" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "profile").write_text(profile + "\n")
+        if token_file:
+            (d / "token").write_text((tok or token()) + "\n")
+        return d
+
+    def gateway(self, template=None):
+        (self.tmp / "agents").mkdir(exist_ok=True)
+        out = self.call(self.render.cmd_gateway, template or self.TEMPLATE, self.tmp / "agents", PROFILES)
+        return out, yaml.safe_load(out)
+
+    def test_no_agents(self):
+        _, cfg = self.gateway()
+        self.assertEqual(cfg["llm"]["policies"]["apiKey"]["keys"], [])
+        self.assertEqual(cfg["mcp"]["policies"]["apiKey"]["keys"], [])
+        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], [])
+        self.assertEqual(cfg["config"]["modelCatalog"], [{"inline": self.render.load_catalog()}])
+
+    def test_keys_models_and_budgets_per_profile(self):
+        toks = {n: token(i + 1) for i, n in enumerate(("aa", "bb", "cc", "dd"))}
+        self.agent("aa", "pi-claude", toks["aa"])
+        self.agent("bb", "web", toks["bb"])
+        self.agent("cc", "pi-sealed", toks["cc"])
+        self.agent("dd", "pi-web", toks["dd"])
+        self.agent("kept", "web", token_file=False)          # destroy --keep-workspace: skipped
+        (self.tmp / "agents" / "stray-file").write_text("x")  # not a directory: skipped
+        text, cfg = self.gateway()
+        keys = {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
+        self.assertEqual(sorted(keys), ["aa", "bb", "cc", "dd"])
+        for name, k in keys.items():
+            prof = yaml.safe_load((PROFILES / f"{(self.tmp / 'agents' / name / 'profile').read_text().strip()}.yaml").read_text())
+            with self.subTest(agent=name):
+                self.assertEqual(k["key"], toks[name])
+                self.assertEqual(k["metadata"], {"name": name, "user": name})
+                want = [prof["models"]["model"]] + (["claude-*"] if (prof.get("claude_code") or {}).get("enabled") else [])
+                self.assertEqual(k["allowedModels"], want)
+                self.assertEqual(k["budgets"], [
+                    {"name": "usd-24h", "limit": {"unit": "USD", "amount": prof["budget"]["usd_per_day"]},
+                     "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"},
+                    {"name": "tokens-24h", "limit": {"unit": "Tokens", "amount": prof["budget"]["tokens_per_day"]},
+                     "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"}])
+        self.assertEqual(keys["aa"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
+        mcp = cfg["mcp"]["policies"]["apiKey"]["keys"]
+        self.assertEqual(mcp, [{"key": toks[n], "metadata": {"user": n}} for n in ("aa", "bb", "cc", "dd")])
+        # comments keep the placeholder names; no code line does
+        for line in text.splitlines():
+            if not line.lstrip().startswith("#"):
+                self.assertNotRegex(line, r"@[A-Z_]+@")
+
+    def test_bad_agents_fail_closed(self):
+        cases = [("Bad", "web", None, "agent directory name"),
+                 ("ok", "../web", None, "profile in"),
+                 ("ok", "sealed", None, "mcp_tools"),
+                 ("ok", "nosuch", None, r"nosuch\.yaml"),
+                 ("ok", "web", "A" * 64, "token")]
+        for name, prof, tok, match in cases:
+            with self.subTest(name=name, profile=prof):
+                shutil.rmtree(self.tmp / "agents", ignore_errors=True)
+                self.agent(name, prof, tok)
+                (self.tmp / "agents").mkdir(exist_ok=True)
+                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, match=match)
+
+    def test_placeholder_rules(self):
+        base = self.TEMPLATE.read_text()
+        # each placeholder on exactly one non-comment line
+        for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@"):
+            with self.subTest(placeholder=ph, case="missing"):
+                t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
+                                                   if ph not in l or l.lstrip().startswith("#")) + "\n")
+                self.dies(self.render.cmd_gateway, t, self.tmp, PROFILES, match=ph)
+            with self.subTest(placeholder=ph, case="twice"):
+                t = self.write("t.yaml", base + f"extra: {ph}\n")
+                self.dies(self.render.cmd_gateway, t, self.tmp, PROFILES, match=ph)
+            with self.subTest(placeholder=ph, case="extra comment"):
+                t = self.write("t.yaml", base + f"  # see {ph}\n")
+                out = self.call(self.render.cmd_gateway, t, self.tmp, PROFILES)
+                self.assertTrue(out.endswith(f"  # see {ph}\n"))
+
+
+class Catalog(RenderCase):
+    def catalog(self, data):
+        p = self.write("catalog.json", data if isinstance(data, str) else json.dumps(data))
+        old = self.render.CATALOG
+        self.render.CATALOG = p
+        self.addCleanup(setattr, self.render, "CATALOG", old)
+
+    @staticmethod
+    def cat(rates=None, model="deepseek-v4.1-flash", provider="openai", extra_model=None, extra_prov=None):
+        mv = {"rates": rates if rates is not None else {"input": "0.15", "cacheRead": "0.003", "output": "0.6"}}
+        if extra_model:
+            mv.update(extra_model)
+        pv = {"models": {model: mv}}
+        if extra_prov:
+            pv.update(extra_prov)
+        return {"providers": {provider: pv}}
+
+    def test_repo_catalog(self):
+        c = self.render.load_catalog()
+        self.assertIn("deepseek-v4.1-flash", c["providers"]["openai"]["models"])
+        self.assertNotIn("_comment", c)          # only providers are inlined into the gateway config
+
+    def test_good(self):
+        self.catalog(self.cat(rates={"input": "0", "cacheRead": "1234.123456", "output": "9999"}))
+        self.render.load_catalog()
+
+    def test_bad(self):
+        r = {"input": "0.15", "cacheRead": "0.003", "output": "0.6"}
+        cases = [
+            ("not json", "{"),
+            ("not a mapping", "[]"),
+            ("no providers", {"x": 1}),
+            ("providers a list", {"providers": []}),
+            ("bad provider id", self.cat(provider="Open AI")),
+            ("extra provider key", self.cat(extra_prov={"baseUrl": "x"})),
+            ("bad model id", self.cat(model="../x")),
+            ("extra model key", self.cat(extra_model={"tiers": []})),
+            ("missing rate", self.cat(rates={"input": "1", "output": "1"})),
+            ("extra rate", self.cat(rates={**r, "cacheWrite": "1"})),
+            ("number not string", self.cat(rates={**r, "input": 0.15})),
+            ("exponent", self.cat(rates={**r, "input": "1e3"})),
+            ("negative", self.cat(rates={**r, "input": "-1"})),
+            ("too big", self.cat(rates={**r, "input": "10000"})),
+            ("too precise", self.cat(rates={**r, "input": "0.1234567"})),
+            ("leading zero", self.cat(rates={**r, "input": "01"})),
+        ]
+        for what, data in cases:
+            with self.subTest(case=what):
+                self.catalog(data)
+                self.dies(self.render.load_catalog)
+
+    def test_profile_needs_priced_model(self):
+        self.catalog(self.cat(model="kimi-k3"))
+        self.dies(self.render.load_profile, PROFILES / "pi-web.yaml", match="has no price")
+
+
+class Formatting(RenderCase):
+    def test_helpers(self):
+        r = self.render
+        self.assertEqual([r.fmt_tokens(n) for n in (0, 999, 1000, 12345, 999999, 1500000, 250000000)],
+                         ["0", "999", "1.0k", "12k", "1000k", "1.5M", "250M"])
+        self.assertEqual([r.fmt_usd(x) for x in (0, 0.004, 0.005, 1.234)], ["$0.00", "<$0.01", "$0.01", "$1.23"])
+        self.assertEqual([r.fmt_ago(s) for s in (5, 125, 3725)], ["5s ago", "2m ago", "1h02m ago"])
+        self.assertEqual(r.fmt_mem("175.5MiB / 1GiB"), "176M/1G")
+        self.assertEqual(r.fmt_mem("garbage"), "?")
+        self.assertEqual([r.num(v) for v in (3, "2.5", True, "1e3", "x", None, "-1")],
+                         [3.0, 2.5, 0.0, 1000.0, 0.0, 0.0, 0.0])
+        t = r.parse_time("2026-12-14T10:11:12.123456789Z")
+        self.assertEqual(t, datetime(2026, 12, 14, 10, 11, 12, 123456, tzinfo=timezone.utc))
+        self.assertEqual(r.parse_time("2026-12-14T10:11:12+02:00").utcoffset(), timedelta(hours=2))
+        for bad in ("", None, "yesterday", "2026-13-40T00:00:00Z"):
+            self.assertIsNone(r.parse_time(bad))
+
+
+class Ps(RenderCase):
+    def iso(self, dt):
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
+
+    def log(self, user, ago, status=200, inp=1000, cached=0, out=100, cost=0.01, finish="stop", op="chat"):
+        r = {"time": self.iso(datetime.now(timezone.utc) - timedelta(seconds=ago)),
+             "agentgateway.user": user, "gen_ai.operation.name": op, "http.status": status,
+             "gen_ai.usage.input_tokens": inp, "gen_ai.usage.cache_read.input_tokens": cached,
+             "gen_ai.usage.output_tokens": out, "gen_ai.response.finish_reasons": [finish]}
+        if cost is not None:
+            r["agw.ai.usage.cost.total"] = cost
+        return json.dumps(r)
+
+    def ps(self, agents, stats="", budgets="", log_lines=(), since=None, started=None):
+        now = datetime.now(timezone.utc)
+        a = self.write("agents", "".join("\t".join(x) + "\n" for x in agents))
+        s = self.write("stats", stats)
+        b = self.write("budgets", budgets if isinstance(budgets, str) else json.dumps(budgets))
+        since = since or now.strftime("%Y-%m-%dT00:00:00Z")
+        started = started or "2026-01-01T00:00:00Z"
+        out = self.call(self.render.cmd_ps, a, s, b, PROFILES, since, started,
+                        stdin="".join(l + "\n" for l in log_lines))
+        rows = {}
+        for line in out.splitlines()[1:]:
+            if not line.strip():
+                break
+            if line == "(no agents)":
+                continue
+            rows[line.split()[0]] = line
+        return out, rows
+
+    def test_rows_and_states(self):
+        out, rows = self.ps(
+            agents=[("alpha", "pi", "pi-web", "true"), ("beta", "zeroclaw", "web", "true"),
+                    ("gamma", "pi", "pi-claude", "false"), ("delta", "pi", "pi-sealed", "true")],
+            stats="pi-alpha\t12.5%\t175.5MiB / 1GiB\nzc-beta\t0.1%\t50MiB / 1GiB\n",
+            log_lines=[self.log("alpha", 10, inp=4000, cached=2000, out=500, cost=0.02),
+                       "not json", "{broken",
+                       self.log("beta", 3000, cost=None),
+                       self.log("beta", 4000, status=429, cost=None),
+                       self.log("delta", 300, finish="tool_calls"),
+                       self.log("alpha", 20, op="embeddings")])
+        self.assertTrue(out.startswith("AGENT"))
+        self.assertEqual(sorted(rows), ["alpha", "beta", "delta", "gamma"])
+        self.assertRegex(rows["alpha"], r"alpha\s+pi\s+working\s+12.5%\s+176M/1G\s+4.0k\s+4.0k \(50%\)\s+500\s+\$0.02")
+        self.assertRegex(rows["beta"], r"beta\s+zeroclaw\s+idle\s+0.1%\s+50M/1G")
+        self.assertIn("+?", rows["beta"])             # an unpriced call
+        self.assertIn("!1", rows["beta"])             # a failed call
+        self.assertRegex(rows["gamma"], r"gamma\s+pi\s+down\s+-\s+-")
+        self.assertRegex(rows["delta"], r"delta\s+pi\s+working")   # tool_calls within 10 min
+        self.assertIn("~ budget summed from today's log", out)
+        self.assertIn("+? some calls had no price", out)
+        self.assertIn("! calls that failed today", out)
+        self.assertIn("~$0.02/$5 0%", rows["alpha"])
+        self.assertIn("/$300", rows["gamma"])
+
+    def test_budgets_from_gateway(self):
+        budgets = {"budgets": [
+            {"apiKeyName": "alpha", "name": "usd-24h", "usage": {"used": "5.5", "exceeded": True},
+             "limit": {"amount": 5}},
+            {"apiKeyName": "alpha", "name": "tokens-24h", "usage": {"used": 150000000}, "limit": {"amount": 2e8}},
+            {"apiKeyName": "../evil", "name": "usd-24h", "usage": {"used": 1}, "limit": {"amount": 1}},
+            {"apiKeyName": "beta", "name": "other", "usage": {"used": 1}, "limit": {"amount": 1}},
+            "junk"]}
+        out, rows = self.ps(agents=[("alpha", "pi", "pi-web", "true"), ("beta", "zeroclaw", "web", "true")],
+                            budgets=budgets)
+        self.assertIn("EXCEEDED $5.50/$5 110%", rows["alpha"])
+        self.assertIn("tokens 75%", rows["alpha"])
+        self.assertIn("$0.00/$5 0%", rows["beta"])   # the gateway answered: no usage yet, not "~"
+        self.assertNotIn("~", out.split("\n\n")[0])
+        self.assertNotIn("evil", out)
+
+    def test_malicious_names_skipped(self):
+        evil = ["../evil", "Evil", "a b", "x\x1b[31mred", "", "a;rm -rf /", "a" * 32]
+        agents = [(n, "pi", "pi-web", "true") for n in evil] + [("ok", "pi", "pi-web", "true"),
+                                                              ("kindless", "docker", "pi-web", "true")]
+        agents.append(("short", "pi"))                 # wrong field count
+        log_lines = [self.log(n, 5) for n in evil] + [self.log("ok", 5)]
+        out, rows = self.ps(agents=agents, log_lines=log_lines)
+        self.assertEqual(list(rows), ["ok"])
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("evil", out.lower())
+        # a bad profile name in the agents file: the row is shown, its budget unknown
+        out, rows = self.ps(agents=[("ok", "pi", "../../etc/passwd", "true")])
+        self.assertRegex(rows["ok"], r"\?\s+-$")
+
+    def test_no_agents_and_gateway_restart_note(self):
+        now = datetime.now(timezone.utc)
+        out, rows = self.ps(agents=[], since=now.strftime("%Y-%m-%dT00:00:00Z"),
+                            started=self.iso(now))
+        self.assertEqual(rows, {})
+        self.assertIn("(no agents)", out)
+        self.assertIn("The gateway started at", out)
+
+
+class Cli(unittest.TestCase):
+    def test_usage(self):
+        for args in ([], ["nope"], ["profile"], ["profile", "a", "b"], ["gateway", "a"]):
+            with self.subTest(args=args):
+                p = subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), *args],
+                                   capture_output=True, text=True)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("usage: render.py", p.stderr)
+
+    def test_profile_via_cli(self):
+        p = subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), "profile",
+                            str(PROFILES / "pi-web.yaml")], capture_output=True, text=True, check=True)
+        self.assertIn("P_KIND=pi", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

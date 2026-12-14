@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Test stub for systemctl (read-only queries). A unit is enabled and active when $STUB_STATE/units/<unit>
+# exists; the sudo stub creates and removes it.
+# shellcheck source=SCRIPTDIR/_log.sh
+source "$(dirname "$0")/_log.sh"
+stub_log systemctl "$@"
+unit=${!#}
+case "${1:-}" in
+  is-enabled|is-active)
+    if [[ -e "$STUB_STATE/units/$unit" ]]; then up=1; else up=0; fi
+    if [[ "${2:-}" != --quiet ]]; then
+      if [[ $1 == is-active ]]; then (( up )) && echo active || echo inactive
+      else (( up )) && echo enabled || echo disabled; fi
+    fi
+    (( up )) ;;
+  *) echo "systemctl stub: unexpected: $*" >&2; exit 99 ;;
+esac
