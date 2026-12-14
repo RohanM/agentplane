@@ -1,6 +1,6 @@
 # 0019: `agentctl recreate <agent>`
 
-Date: 2026-12-14 · Status: accepted (built; not yet run on the host)
+Date: 2026-12-14 · Status: accepted (built; not yet run on the host). **Amended by 0027:** the compare and apply of the gateway config hold the gateway-config lock.
 
 ## Context
 An agent's container fixes, at `docker create` time: its image, its memory and pids limits, its network
