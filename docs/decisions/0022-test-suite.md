@@ -64,6 +64,14 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
 - **A known bug is an `expectedFailure` test**, with a comment. When the bug is fixed, the test passes
   unexpectedly, which fails the suite, so the marker gets removed.
 - **Speed:** about 25 s on the dev host (8 cores, 117 tests), without the one-time download.
+  Amended 2026-12-14 (184 tests, 82 s on the dev host, minutes in an agent's gVisor sandbox): process
+  starts are what's slow under gVisor, so the stubs' call log uses only bash builtins (a call claims its
+  number by creating its record with noclobber, O_EXCL, instead of under flock); the runner starts the
+  slowest tests first (times from the last run in `tmp/test-cache/durations.json`) and takes `-j N`;
+  shellcheck runs alongside the unit tests. Where TMPDIR is noexec (an agent's `/tmp`), only the copies
+  of scripts that are run go to `tmp/scratch/`; agentctl's state, the stub logs and the tracker's
+  database stay in the old TMPDIR (`AP_TEST_DATA_TMPDIR`, `data_mkdtemp()` in `tests/support.py`). Never
+  put anything that is run, or whose not running a test asserts, in a data directory.
 
 ## Consequences
 - Run `tests/run.sh` before committing (CLAUDE.md). A dev agent can run it in the sandbox (step 2 of the
