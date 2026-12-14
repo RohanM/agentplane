@@ -172,8 +172,12 @@ create_dirs() {
 
 install_files() {
   log "Repo files -> $AP_OPT (root-owned, read-only to $AP_USER)"
-  run rsync -a --delete --chown=root:root --chmod=D755,F644 \
-    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ "$REPO_DIR/" "$AP_OPT/"
+  # Only what agentctl needs at runtime. Not the tests (run from a clone: tests/run.sh, and tests/smoke.sh
+  # as root, ADR 0031), nor Claude Code's local state and worktrees (.claude/). --delete-excluded removes
+  # them from an install made before they were excluded.
+  run rsync -a --delete --delete-excluded --chown=root:root --chmod=D755,F644 \
+    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ --exclude /tests --exclude /.claude \
+    "$REPO_DIR/" "$AP_OPT/"
   run chmod 0755 "$AP_OPT/bin/agentctl"
   if [[ -L /usr/local/sbin/agentctl ]]; then ok "agentctl symlink"; else
     run ln -sf "$AP_OPT/bin/agentctl" /usr/local/sbin/agentctl
