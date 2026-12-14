@@ -35,10 +35,11 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [~] Fetch the agent's commits back as a bundle, into `refs/agents/<agent>/*` on the host, never
   touching the agent's `.git`
 
-### 2. A dev profile that can test agentplane (ADR 0021) — branch `dev-image`
-- [~] pi image or profile with `shellcheck`, `python3-yaml` and the pinned `agentgateway` binary (for
-  `--validate-only`)
-- [~] Agent-facing instructions: how to run the test suite in the sandbox
+### 2. A dev profile that can test agentplane (ADR 0021) — merged (cfb460c)
+- [x] The shared pi image gains `shellcheck`, `python3-yaml` and the pinned `agentgateway` (`agw-validate`);
+  profile `pi-dev`; the pi image tag now hashes its build args
+- [x] Agent-facing instructions: `docs/sandbox-dev.md` (not an AGENTS.md, which would hide CLAUDE.md from pi)
+- [h] Build and try it: `spawn pi-dev dev`, then the checks in `docs/sandbox-dev.md`
 
 ### 3. Tests (ADR 0022) — branch `tests`
 - [~] Review the codebase for test coverage
