@@ -1,4 +1,5 @@
 """bin/render.py: profile validation, config rendering, the model catalog and `ps` (ADR 0022)."""
+import base64
 import json
 import shutil
 import subprocess
@@ -121,7 +122,8 @@ class Profiles(RenderCase):
         p = self.render.load_profile(self.profile(variant(claude_code=cc)))
         self.assertEqual((p["claude"], p["claude_model"]), (True, "claude-opus-5-5"))
         # disabled: the model isn't needed or checked
-        p = self.render.load_profile(self.profile(variant(kind="zeroclaw", claude_code={"enabled": False})))
+        p = self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram",
+                                                          claude_code={"enabled": False})))
         self.assertEqual((p["claude"], p["claude_model"]), (False, ""))
 
     def test_claude_model(self):
@@ -131,13 +133,24 @@ class Profiles(RenderCase):
                           self.profile(variant(claude_code={"enabled": True, "model": m})), match="claude_code.model")
 
     def test_claude_allowed_tools(self):
-        ok = self.render.load_profile(self.profile(variant(kind="zeroclaw", claude_code={
+        ok = self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram", claude_code={
             "enabled": False, "allowed_tools": ["Read", "Edit", "mcp_tool_1"]})))
         self.assertEqual(ok["claude_tools"], ["Read", "Edit", "mcp_tool_1"])
         for t in ["Bash(rm -rf /)", "1Read", "", "Read Edit", 5, '"]']:
             with self.subTest(tool=t):
-                self.dies(self.render.load_profile, self.profile(variant(kind="zeroclaw", claude_code={
+                self.dies(self.render.load_profile, self.profile(variant(kind="zeroclaw", channel="telegram", claude_code={
                     "enabled": False, "allowed_tools": [t]})), match="allowed_tools")
+
+    def test_channel(self):
+        # ADR 0024: zeroclaw always has the Telegram channel; pi has none.
+        for kind, channel, match in (("zeroclaw", None, "needs channel: telegram"),
+                                     ("zeroclaw", "slack", "needs channel: telegram"),
+                                     ("pi", "telegram", "kind pi has no channel")):
+            with self.subTest(kind=kind, channel=channel):
+                self.dies(self.render.load_profile, self.profile(variant(kind=kind, channel=channel)), match=match)
+        self.dies(self.render.load_profile, self.profile(variant(kind=...)), match="needs channel: telegram")
+        self.assertTrue(self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram")))["telegram"])
+        self.assertFalse(self.render.load_profile(self.profile(GOOD))["telegram"])
 
     def test_mcp_tools_refused(self):
         self.dies(self.render.load_profile, self.profile(variant(mcp_tools=["fetch"])), match="mcp_tools")
@@ -172,6 +185,7 @@ class AgentConfig(RenderCase):
                 self.assertIn("[agents.assistant]", out)
                 self.assertIn('external_peers = ["123456789"]', out)
                 self.assertIn('model = "deepseek-v4.1-flash"', out)
+                self.assertIn(f'api_base_url = "http://assistant:{self.tok}@gateway:4100"', out)   # ADR 0024
                 # claude_code disabled: the marked block is gone
                 self.assertNotIn("@CLAUDE_CODE_BEGIN@", out)
                 self.assertNotIn("[claude_code]", out)
@@ -249,7 +263,9 @@ class Gateway(RenderCase):
         _, cfg = self.gateway()
         self.assertEqual(cfg["llm"]["policies"]["apiKey"]["keys"], [])
         self.assertEqual(cfg["mcp"]["policies"]["apiKey"]["keys"], [])
-        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], [])
+        # ADR 0024: never [] (allow-all in agentgateway), always the never-matching allow rule
+        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false"])
+        self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["keys"], [])
         self.assertEqual(cfg["config"]["modelCatalog"], [{"inline": self.render.load_catalog()}])
 
     def test_keys_models_and_budgets_per_profile(self):
@@ -276,6 +292,11 @@ class Gateway(RenderCase):
                     {"name": "tokens-24h", "limit": {"unit": "Tokens", "amount": prof["budget"]["tokens_per_day"]},
                      "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"}])
         self.assertEqual(keys["aa"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
+        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false"])
+        # only the telegram-channel (zeroclaw) agent gets a Telegram key: base64(name:token), ADR 0024
+        self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["keys"], [
+            {"key": base64.b64encode(f"bb:{toks['bb']}".encode()).decode(), "metadata": {"user": "bb"}}])
+        self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["mode"], "strict")
         mcp = cfg["mcp"]["policies"]["apiKey"]["keys"]
         self.assertEqual(mcp, [{"key": toks[n], "metadata": {"user": n}} for n in ("aa", "bb", "cc", "dd")])
         # comments keep the placeholder names; no code line does
@@ -296,10 +317,21 @@ class Gateway(RenderCase):
                 (self.tmp / "agents").mkdir(exist_ok=True)
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, match=match)
 
+    def test_second_telegram_agent_refused(self):
+        self.agent("one", "web")
+        self.agent("two", "web")
+        self.agent("pi", "pi-web")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                  match=r"agents one, two all have the Telegram channel")
+        # a kept workspace (no token) doesn't count
+        (self.tmp / "agents" / "two" / "token").unlink()
+        _, cfg = self.gateway()
+        self.assertEqual([k["metadata"]["user"] for k in cfg["gateways"]["telegram"]["apiKey"]["keys"]], ["one"])
+
     def test_placeholder_rules(self):
         base = self.TEMPLATE.read_text()
         # each placeholder on exactly one non-comment line
-        for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@"):
+        for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@"):
             with self.subTest(placeholder=ph, case="missing"):
                 t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
                                                    if ph not in l or l.lstrip().startswith("#")) + "\n")

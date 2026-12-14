@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test stub for docker: logs its argv, keeps a little container state under $STUB_STATE, runs nothing.
 # State: containers/<name> holds "true" or "false" (running). Flags (files in $STUB_STATE): no-images
-# (image inspect fails), bad-models (pi lists no models), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a
+# (image inspect fails), ps-fails, kill-ignored, kill-on-create, bad-models (pi lists no models), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a
 # reload), gateway-log (extra `docker logs ap-gateway` output). Unknown verbs exit 99, so a new docker
 # usage in agentctl shows up in the tests.
 # shellcheck source=SCRIPTDIR/_log.sh
@@ -27,6 +27,11 @@ case "${1:-}" in
     for a in "$@"; do [[ "$prev" == --name ]] && name=$a; prev=$a; done
     [[ -n "$name" ]] || { echo "docker stub: create without --name" >&2; exit 99; }
     echo true >"$S/containers/$name"
+    # flag kill-on-create: kill-all runs while an agent's container is being created (sets agentctl's kill
+    # switch, $AP_HOME/killed, next to the gateway directory)
+    if [[ -e "$S/kill-on-create" && "$name" =~ ^(zc|pi)- ]]; then
+      echo killed_at=2026-12-14T00:00:00Z >"$(dirname "${STUB_GW_DIR:?}")/killed"
+    fi
     echo "stub-id-$name" ;;
   rm)
     shift
@@ -48,6 +53,34 @@ case "${1:-}" in
       [[ ! -e "$S/gateway-log" ]] || cat "$S/gateway-log"
       [[ -e "$S/no-reload" ]] || echo '2026-12-14T10:00:00Z info loaded config from /data/config.yaml'
     fi ;;
-  ps|stats)  exit 0 ;;
+  ps)
+    # ps [-a] [-q] [--filter F] [--format T]: the names of the matching containers (running ones, or all
+    # with -a), one per line, also for -q. Flag ps-fails: the daemon can't be asked.
+    [[ ! -e "$S/ps-fails" ]] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    all=0 filter="" prev=""
+    for a in "$@"; do
+      [[ "$a" == -a ]] && all=1
+      [[ "$prev" == --filter ]] && filter=$a
+      prev=$a
+    done
+    for f in "$S"/containers/*; do
+      [[ -e "$f" ]] || continue
+      n=${f##*/}
+      (( all )) || [[ "$(cat "$f")" == true ]] || continue
+      case "$filter" in
+        label=agentplane.role=agent) [[ "$n" =~ ^(zc|pi)- ]] || continue ;;
+        'name=^ap-gateway$')         [[ "$n" == ap-gateway ]] || continue ;;
+        label=agentplane=1|"")       ;;
+        *) echo "docker stub: ps filter $filter" >&2; exit 99 ;;
+      esac
+      echo "$n"
+    done
+    ;;
+  kill)
+    # kill NAME...: stops them, unless the flag kill-ignored is set (a container that won't die).
+    shift
+    [[ -e "$S/kill-ignored" ]] && exit 0
+    for a in "$@"; do [[ -e "$S/containers/$a" ]] && echo false >"$S/containers/$a"; done ;;
+  stats)     exit 0 ;;
   *) echo "docker stub: unexpected verb: ${1:-}" >&2; exit 99 ;;
 esac

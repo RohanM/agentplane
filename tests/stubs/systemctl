@@ -13,5 +13,15 @@ case "${1:-}" in
       else (( up )) && echo enabled || echo disabled; fi
     fi
     (( up )) ;;
+  list-units)
+    # list-units --all --plain --no-legend PATTERN...: the known units matching any pattern.
+    for f in "$STUB_STATE"/units/*; do
+      [[ -e "$f" ]] || continue
+      u=${f##*/}
+      for pat in "$@"; do
+        # shellcheck disable=SC2053  # a glob pattern, as systemctl takes it
+        [[ "$pat" == -* || "$u" != $pat ]] || { echo "$u loaded active running stub unit"; break; }
+      done
+    done ;;
   *) echo "systemctl stub: unexpected: $*" >&2; exit 99 ;;
 esac

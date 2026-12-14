@@ -43,7 +43,7 @@ class GatewayValidate(unittest.TestCase):
         self.key = self.tmp / "opencode_go_api_key"
         self.key.write_text("fake-key\n")
 
-    def rendered(self, agents):
+    def rendered(self, agents, raw=False):
         d = self.tmp / "agents"
         d.mkdir()
         for name, profile in agents:
@@ -57,7 +57,7 @@ class GatewayValidate(unittest.TestCase):
         text = p.stdout.replace("/run/secrets/opencode_go_api_key", str(self.key))
         code = [l for l in p.stdout.splitlines() if not l.lstrip().startswith("#")]
         self.assertEqual(sum("/run/secrets/" in l for l in code), 1, "a new secret file: give the test a fake one")
-        return text
+        return p.stdout if raw else text
 
     def validate(self, text):
         cfg = self.tmp / "config.yaml"
@@ -77,6 +77,27 @@ class GatewayValidate(unittest.TestCase):
     def test_no_agents(self):
         p = self.validate(self.rendered([]))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_deny_all_config(self):
+        # kill-all installs it as-is (ADR 0023)
+        p = self.validate((REPO / "gateway" / "deny-all.yaml").read_text())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_agw_validate(self):
+        # images/pi/agw-validate, the dev image's wrapper (ADR 0021), with this binary as `agentgateway`
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "agentgateway").symlink_to(BIN)
+        good = self.tmp / "good.yaml"
+        good.write_text(self.rendered([("a", "web"), ("b", "pi-claude")], raw=True))   # /run/secrets as rendered
+        bad = self.tmp / "bad.yaml"
+        bad.write_text(good.read_text().replace("mode: strict", "mode: bogus", 1))
+        env = {"PATH": f"{bindir}:/usr/bin:/bin"}
+        agw = str(REPO / "images" / "pi" / "agw-validate")
+        p = subprocess.run([agw, str(good)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        p = subprocess.run([agw, str(bad)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(p.returncode, 0)
 
     def test_broken_config_is_rejected(self):
         # proves the binary checks what these tests rely on: the key entries' shape

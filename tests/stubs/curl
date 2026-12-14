@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Test stub for curl: logs its argv and fails like a host with no network (exit 7), so a test notices any
+# download attempt.
+# shellcheck source=SCRIPTDIR/_log.sh
+source "$(dirname "$0")/_log.sh"
+stub_log curl "$@"
+echo "curl: (7) stub: no network in tests" >&2
+exit 7

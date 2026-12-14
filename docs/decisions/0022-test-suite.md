@@ -25,6 +25,10 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
 | `images/*` (Dockerfiles, pi scripts) | Medium. Checksums of downloaded binaries. | Built on the host. | shellcheck for the scripts; builds need docker. |
 | `resolver/blocky.yml` | Low-medium. | `blocky validate` at `agentctl up`. | Not tested offline (could pin and fetch blocky like agentgateway). |
 | `profiles/*.yaml` | Medium. | Indirectly at spawn. | Each must load, except the listed known-failing `sealed` (`mcp_tools`). |
+| `lib/agentctl/bundle.sh`, `bin/agent-fetch` (ADR 0020) | High. Agent-written git data reaches the operator's clone. | By hand. | `bundle-in`/`bundle-out` under stubs (names, terminal refused, bundle only on stdin); their fixed scripts run with real git on a scratch `/workspace`; `agent-fetch` on scratch repos: verify, ref filter, fsck, size cap, quarantine refs, control characters. |
+| `lib/agentctl/killswitch.sh`, `gateway/deny-all.yaml` (ADR 0023) | High. The emergency stop. | By hand; deny-all with the pinned binary. | Under stubs: the kill file, every agent container and unit stopped, refusals while killed (also mid-spawn/recreate), banner, reload, resume, failure reports. deny-all validated. |
+| `bin/tasks-setup`, `bin/tasks` (ADR 0025) | Low-medium (operator-only, downloads bd). | By hand. | `--check` offline (curl stubbed: changes and downloads nothing), a mismatched bd refused. The real setup isn't run. |
+| `images/pi/agw-validate` (ADR 0021) | Low. | By hand. | Run with the pinned binary on a good and a bad config. |
 | `tests/smoke.sh` | — | Not written. | Still not written: it needs the live host. |
 
 ## Decision
@@ -59,7 +63,7 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   - Every `sudo` call is `-n` and is allowed by `host/sudoers.d/agentplane`.
 - **A known bug is an `expectedFailure` test**, with a comment. When the bug is fixed, the test passes
   unexpectedly, which fails the suite, so the marker gets removed.
-- **Speed:** about 15 s on the dev host (8 cores), without the one-time download.
+- **Speed:** about 25 s on the dev host (8 cores, 117 tests), without the one-time download.
 
 ## Consequences
 - Run `tests/run.sh` before committing (CLAUDE.md). A dev agent can run it in the sandbox (step 2 of the
@@ -70,7 +74,9 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   the units, `blocky validate`, the gateway's runtime behaviour, and agent_wipe (the test's agent
   directories belong to the test user, so destroy takes the direct `rm` path). These are for
   `tests/smoke.sh` on the host.
-- Findings from writing the tests (not fixed here):
+- Findings from writing the tests (not fixed here, except the first):
+  - `lib/agentctl/bundle.sh` failed shellcheck (SC2016 on its `sh -c` scripts), unseen because
+    `shellcheck -x bin/agentctl` skips sourced files. Marked with a disable directive.
   - `bin/claude-token` stores a truncated token without a word if `claude setup-token`'s output wraps
     the token across lines: the first fragment matches the pattern. Whether real output wraps is
     unverified (TODO: record `claude setup-token` in an 80-column terminal).

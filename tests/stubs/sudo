@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Test stub for sudo: logs its argv and runs nothing. `systemctl enable|disable --now UNIT` updates the
-# systemctl stub's state; `tee FILE` saves its stdin to $STUB_STATE/tee.stdin.
+# systemctl stub's state; `tee FILE` saves its stdin to $STUB_STATE/tee.stdin. With STUB_SUDO_STDOUT set
+# (a file), it prints that file and exits ${STUB_SUDO_RC:-0}: what `sudo -u agentplane agentctl ...` printed.
 # shellcheck source=SCRIPTDIR/_log.sh
 source "$(dirname "$0")/_log.sh"
 stub_log sudo "$@"
@@ -15,4 +16,5 @@ case "${args[0]:-}" in
     esac ;;
   tee) cat >"$STUB_STATE/tee.stdin" ;;
 esac
+if [[ -n "${STUB_SUDO_STDOUT:-}" ]]; then cat "$STUB_SUDO_STDOUT"; exit "${STUB_SUDO_RC:-0}"; fi
 exit 0
