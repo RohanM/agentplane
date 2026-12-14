@@ -16,6 +16,7 @@ Infrastructure-as-code for a single-host agent plane. Read `README.md`, then `do
 ## Working here
 
 - Claude runs as the unprivileged user, which is not in the `docker` group. Privileged steps are run by the human (`! sudo …`), or through `sudo -u agentplane agentctl`.
+- Inside an agentplane sandbox (an agent container, with no docker or sudo at all), also read `docs/sandbox-dev.md`: how to run the checks there and hand work back.
 - Shell: bash with `set -euo pipefail`. Run `shellcheck` on scripts before committing.
 - Unverified assumptions are marked `TODO`, with what would verify them.
 - Record decisions as short ADRs in `docs/decisions/NNNN-title.md`: context, decision, consequences.
