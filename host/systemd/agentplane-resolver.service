@@ -1,15 +1,19 @@
 [Unit]
 Description=agentplane DNS resolver for web-mode agents (blocky)
 # Start only once the agent-bridge firewall is in place (ADR 0010).
+# Requires=, not Wants=, on the firewall (ADR 0024): if it fails to apply, this unit doesn't start
+# (fail closed). Before every start, the check (as root: the + prefix) confirms the rules are still in
+# place. Re-apply the rules with `systemctl reload agentplane-firewall`: a restart or stop of the
+# firewall unit restarts or stops this unit too.
 After=docker.service network-online.target agentplane-firewall.service
-Wants=agentplane-firewall.service
-Requires=docker.service
+Requires=docker.service agentplane-firewall.service
 
 [Service]
 Type=simple
 User=agentplane
 # The container is created by `agentctl up resolver`, which also enables this unit; this unit only
 # supervises it. Query log: /var/log/agentplane/dns/.
+ExecStartPre=+/opt/agentplane/host/firewall/web-firewall.sh --check
 ExecStart=/usr/bin/docker start -a ap-dns
 ExecStop=/usr/bin/docker stop -t 10 ap-dns
 Restart=on-failure

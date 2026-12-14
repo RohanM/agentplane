@@ -36,6 +36,7 @@ for br in br-ap-web br-ap-sealed; do
   while ip6tables -w -D INPUT -i "$br" -j DROP 2>/dev/null; do :; done
   while ip6tables -w -D DOCKER-USER -i "$br" -j DROP 2>/dev/null; do :; done
 done
+rm -f /run/agentplane-firewall.rules   # web-firewall.sh --check's record of the applied rules
 echo "==> files"
 rm -f /etc/sudoers.d/agentplane /usr/local/sbin/agentctl
 rm -rf /opt/agentplane
