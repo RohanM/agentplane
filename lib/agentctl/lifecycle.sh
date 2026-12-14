@@ -36,6 +36,7 @@ cmd_spawn() {
   (umask 022; agent_render "$name" "$profile" "$dir/token.new" >"$dir/$(agent_config_file)")
   agent_check "$dir"
 
+  gw_lock   # from the token change to the applied config (review F8)
   mv "$dir/token.new" "$dir/token"
   apply_gateway_config
   sleep 2   # the gateway's file watcher picks up the new key
@@ -92,6 +93,7 @@ cmd_recreate() {
   (umask 022; agent_render "$name" "$profile" "$dir/token" >"$dir/$cfg.new")
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf.new")
   CFG_SUFFIX=.new agent_check "$dir"
+  gw_lock   # the comparison and the apply see the same config (review F8)
   if ! cmp -s <(render_gateway_config) "$GW_DIR/config.yaml"; then
     apply_gateway_config
     say "gateway config re-applied: it differed from the installed one (this agent's model, budget or Claude"         "setting, or any other pending profile change, as agentctl reload would apply)"
@@ -126,6 +128,7 @@ cmd_destroy() {
   svc_stop "$unit"
   docker rm -f "$c" >/dev/null 2>&1 || true
   if [[ -e "$dir/token" ]]; then
+    gw_lock   # review F8
     rm -f "$dir/token"
     apply_gateway_config
     say "gateway key for $name revoked"

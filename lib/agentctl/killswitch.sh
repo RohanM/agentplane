@@ -68,6 +68,8 @@ unit_live() {
 #      and they stay down after a reboot;
 #   5. check, kill again whatever still runs, and report.
 # It keeps going when a step fails, and exits 1 if anything may still be running. Safe to rerun.
+# It never takes the gateway-config lock (gw_lock): it must not wait on a hung command. A command holding
+# it re-checks the switch after installing a config (kill_switch_wins), and spawn/recreate before starting.
 cmd_kill_all() {
   [[ $# -eq 0 ]] || die "usage: agentctl kill-all"
   local failed=() tmp
@@ -192,6 +194,7 @@ cmd_resume() {
     say "the kill switch isn't set; nothing to resume"
     return 0
   fi
+  gw_lock   # from the render check to the new gateway (review F8)
   # The normal config must render (profiles, tokens, prices) before the switch is lifted.
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" >/dev/null \
     || die "the gateway config doesn't render (above); still killed. Fix it, then rerun: agentctl resume"

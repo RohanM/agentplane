@@ -22,12 +22,43 @@ write_gw_resolv() {
      "$AP_WEB_RESOLVER_IP" >"$GW_RESOLV")
 }
 
+# gw_lock: take the gateway-config lock, held until this agentctl exits (review F8). Every command that
+# renders, compares or installs the gateway config, or changes the token files it is rendered from, takes
+# it first (spawn, recreate, destroy, reload, up gateway, resume; apply_gateway_config as a safety net), so
+# two of them can't interleave: a render that misses another command's token change, or two writers on
+# config.yaml.new and the container's config.yaml.tmp. Re-entrant within one agentctl. The lock file is in
+# agentplane's home, which no container mounts (not $GW_DIR: the gateway could hold a lock there).
+# kill-all never takes it: an emergency stop must not wait (ADR 0023). Instead, a command that installed
+# a config re-checks the kill switch afterwards (kill_switch_wins).
+GW_LOCK=$AP_HOME/gateway.lock
+GW_LOCKED=0
+gw_lock() {
+  (( GW_LOCKED )) && return 0
+  local fd
+  exec {fd}>>"$GW_LOCK" || die "can't open the lock file $GW_LOCK"
+  if ! flock -n "$fd"; then
+    say "waiting for another agentctl command to finish with the gateway config ($GW_LOCK)"
+    flock -w 300 "$fd" || die "another agentctl has held $GW_LOCK for 5 minutes; see: ps -u agentplane -f"
+  fi
+  GW_LOCKED=1
+}
+
+# kill_switch_wins: after installing a config, if kill-all set the switch meanwhile (it doesn't wait for
+# the lock), put the deny-all config back over whatever this command installed, and stop.
+kill_switch_wins() {
+  killed || return 0
+  cmp -s "$DENY_ALL_CONFIG" "$GW_DIR/config.yaml" && return 0
+  cp "$DENY_ALL_CONFIG" "$GW_DIR/config.yaml.deny" && mv -f "$GW_DIR/config.yaml.deny" "$GW_DIR/config.yaml"
+  die "kill-all ran meanwhile: the deny-all gateway config is back in place; nothing else was changed after it"
+}
+
 # apply_gateway_config [--no-reload]: render and validate the gateway config, then install it.
 # A running gateway reloads config.yaml when it changes, but under runsc it only notices changes made
 # inside its sandbox: a file replaced from the host goes unseen (found 2026-12-13; the same swap reloads
 # natively). So for a running gateway the validated file is written from inside the container, and the
 # reload is confirmed from its log. --no-reload: just install the file (the caller recreates the gateway).
 apply_gateway_config() {
+  gw_lock
   install -d -m 0700 "$GW_DIR"
   write_gw_resolv
   render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
@@ -35,6 +66,7 @@ apply_gateway_config() {
     --validate-only >/dev/null || die "gateway config failed validation (see above)"
   if [[ "${1:-}" == --no-reload ]] || ! gateway_running; then
     mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
+    kill_switch_wins
     return
   fi
   local since
@@ -43,7 +75,10 @@ apply_gateway_config() {
     <"$GW_DIR/config.yaml.new"
   rm -f "$GW_DIR/config.yaml.new"
   for _ in {1..20}; do
-    docker logs --since "$since" ap-gateway 2>&1 | grep -q 'loaded config from' && return 0
+    if docker logs --since "$since" ap-gateway 2>&1 | grep -q 'loaded config from'; then
+      kill_switch_wins
+      return 0
+    fi
     sleep 0.5
   done
   die "the gateway didn't reload its config within 10s; restart it: agentctl up gateway"
@@ -69,6 +104,7 @@ up_gateway() {
   for s in "${GW_SECRETS[@]}"; do [[ -s "$SECRETS/$s" ]] || missing+=("$s"); done
   (( ${#missing[@]} == 0 )) || die "missing in $SECRETS: ${missing[*]} (see site.example/secrets.README)"
   ensure_image "$GW_IMAGE" gateway "${GW_BUILD_ARGS[@]}"
+  gw_lock
   install -d -m 0700 "$GW_DIR"
   # The gateway's session key is its own state, not a provider secret: generated once, kept here.
   [[ -s "$GW_DIR/session_key" ]] || (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$GW_DIR/session_key")
@@ -96,6 +132,7 @@ config_section() {
 
 cmd_reload() {
   [[ $# -eq 0 ]] || die "usage: agentctl reload"
+  gw_lock
   if killed; then
     apply_gateway_config
     say "the kill switch is set: installed the deny-all config (agentctl resume restores the normal one)"
