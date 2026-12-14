@@ -9,9 +9,9 @@
 # (never secrets/claude/). The env vars pass through agentctl's own environment (`docker -e NAME`), never
 # a command line or a file.
 #
-# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @MCP_RULES@ are replaced by agentctl with YAML flow lists, built
-# from the agents that exist ([] when there are none; see the examples below). @MODEL_CATALOG@ becomes
-# gateway/model-catalog.json's prices, inline (ADR 0015).
+# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
+# built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
+# every MCP tool (ADR 0024). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
   database:
@@ -104,17 +104,32 @@ mcp:
       # - key: "<agent token>"
       #   metadata: {user: assistant}
     mcpAuthorization:
+      # Default deny (ADR 0024): `rules: []` would allow every tool to every key (no rules = allow all, in
+      # agentgateway v1.8.1). Rendered as ["false"], an allow rule that never matches, so with no matching
+      # allow rule every tool is hidden from tools/list and refused on tools/call. Per-agent allow rules
+      # from a profile's mcp_tools go next to it, e.g. 'apiKey.user == "x" && mcp.tool.name == "fetch"'
+      # (render.py refuses mcp_tools until MCP backends exist). VERIFIED 2026-12-14 (v1.8.1, one stdio test
+      # target): [] lists and calls the tool; ["false"] lists none and refuses the call; that rule form
+      # allows only agent x. TODO: check mcp.tool.name with several targets (prefixed tool names).
       rules: @MCP_RULES@
-      # rendered per profile from mcp_tools. TODO: confirm the CEL variable for apiKey metadata in MCP rules.
   targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists. Backend auth:
   #   policies: {backendAuth: {key: {value: {file: /run/secrets/<name>}}}}
 
-# ---------------------------------------------------------------- Telegram :4100 (ADR 0007)
-# Agents use api_base_url=http://gateway:4100 and bot_token=000000:DUMMY. The gateway swaps in the real
-# token and allows only the methods listed. The token never appears in the gateway logs (only the dummy path does).
+# ---------------------------------------------------------------- Telegram :4100 (ADR 0007, 0024)
+# Agents use api_base_url=http://<name>:<agent token>@gateway:4100 and bot_token=000000:DUMMY. The gateway
+# swaps in the real token and allows only the methods listed. The token never appears in the gateway logs
+# (only the dummy path does).
+# Only agents whose profile has the Telegram channel (ZeroClaw) hold a key here (ADR 0024): ZeroClaw's
+# HTTP client sends the URL's userinfo as Authorization: Basic base64(<name>:<agent token>), which is the
+# key. pi agents and anything else on the agent networks get 401. A valid key's header is removed before
+# the request goes on to Telegram, and its user (the agent) appears in the access log.
 gateways:
   telegram:
     port: 4100
+    apiKey:
+      mode: strict
+      location: {header: {name: authorization, prefix: "Basic "}}
+      keys: @AGENT_TELEGRAM_KEYS@                # [] or [{key: base64(name:token), metadata: {user: name}}, ...]
 routes:
 - name: telegram-bot-api
   gateways: [telegram]

@@ -2,8 +2,10 @@
 # agentctl library, sourced by bin/agentctl (never run directly). The gateway: config rendering and hot apply, container, reload (ADR 0003, 0016).
 
 # ---------------------------------------------------------------- gateway
-# Keys for every agent with a token under $AGENTS_DIR; MCP rules stay [] until MCP backends exist.
+# Keys for every agent with a token under $AGENTS_DIR; MCP rules deny every tool (ADR 0024).
+# While the kill switch is set, the deny-all config instead (ADR 0023).
 render_gateway_config() {
+  if killed; then cat "$DENY_ALL_CONFIG"; return; fi
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles"
 }
 
@@ -61,6 +63,7 @@ gw_docker() {
 }
 
 up_gateway() {
+  refuse_if_killed "up gateway"
   load_site
   local s missing=()
   for s in "${GW_SECRETS[@]}"; do [[ -s "$SECRETS/$s" ]] || missing+=("$s"); done
@@ -94,6 +97,11 @@ config_section() {
 
 cmd_reload() {
   [[ $# -eq 0 ]] || die "usage: agentctl reload"
+  if killed; then
+    apply_gateway_config
+    say "the kill switch is set: installed the deny-all config (agentctl resume restores the normal one)"
+    return
+  fi
   local before
   before=$(config_section "$GW_DIR/config.yaml")
   if gateway_running; then

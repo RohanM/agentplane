@@ -32,6 +32,7 @@ carries anything, and a repo's history travels with it when `.git` is included.
   To bring commits back, have the agent write a bundle (`git bundle create /workspace/out.bundle
   <branch>`) or patches (`git format-patch`), and `git fetch` the bundle or review the patches from your
   own repo. A bundle carries objects and refs only, never config or hooks.
+  ADR 0020 adds this as `agentctl bundle-in`/`bundle-out` and `bin/agent-fetch`.
 - No size limit. Workspaces have no disk quota (true before this ADR, too): a large push, or an agent
   filling its workspace, uses host disk. Quotas are still open.
 - Typical use: `git clone -q <repo> /tmp/x && tar -czf - -C /tmp x | sudo -u agentplane agentctl push

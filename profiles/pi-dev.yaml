@@ -1,0 +1,18 @@
+# Profile: pi coding agent (ADR 0012) that develops agentplane itself (ADR 0021), fully autonomous
+# (ADR 0011), with guarded internet egress (for docs and release notes).
+# The pi image has what agentplane's checks need (shellcheck, python3-yaml, agentgateway + agw-validate),
+# so any pi profile can run them; this one is the profile the self-hosting work spawns, so its limits can
+# be tuned apart from pi-web's. Agent-facing notes: docs/sandbox-dev.md. On Claude: use pi-claude.
+# Drive it with `agentctl attach <agent>` or `agentctl run <agent> < task.md`.
+kind: pi
+network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+runtime: runsc
+memory: 2g                 # pi + shellcheck (~130 MiB on agentctl -x) + python tests + git, with headroom
+pids: 1024
+models:
+  provider: opencode-go    # pi's built-in OpenCode Go provider, base URL pointed at the gateway
+  model: deepseek-v4.1-flash  # must be one pi reaches over openai-completions (ADR 0012); docs/models.md
+budget:                    # ADR 0015: per-agent gateway budgets, a guard against runaway agents (429 when hit)
+  usd_per_day: 5           # as pi-web. TODO: raise once a real dev task shows what one needs (agentctl ps)
+  tokens_per_day: 200000000  # backstop if pricing fails; counts cache reads in full
+mcp_tools: []              # no gateway MCP backends yet; pi's MCP client is left unconfigured

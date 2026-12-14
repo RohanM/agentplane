@@ -1,0 +1,49 @@
+# Working on agentplane from inside an agentplane sandbox
+
+For agents (pi, or Claude through pi-claude-bridge) that develop this repo from a pi container (ADR 0021).
+`CLAUDE.md` still applies in full: its invariants and conventions are the rules. This file only adds what
+is different inside the sandbox. The repo's layout is in `README.md` ("Layout").
+
+## Where you are
+- A gVisor container, as uid 10001, with a read-only root filesystem. Writable: your workspace
+  (`/workspace`, kept), `/tmp` and `$HOME` (both tmpfs, lost when the container restarts).
+- **No docker, no sudo, no systemd, no gVisor.** You can't build images, run `install.sh` or
+  `agentctl`, start the gateway, or test the firewall. Don't try to install them.
+- No secrets, except a Claude-enabled agent's own `CLAUDE_CODE_OAUTH_TOKEN` (ADR 0017): never write it
+  to a file, a commit or a log.
+- Network: `web` (internet, but no LAN or host) or `sealed` (the gateway only: no `git clone`, `pip`
+  or `curl` to the internet). Your profile decides.
+
+## Running the checks
+From the repo root:
+
+```sh
+tests/run.sh                 # everything below, and the tests in tests/ (ADR 0022)
+```
+
+Single checks, while you work:
+
+```sh
+shellcheck -x bin/agentctl install.sh uninstall.sh bin/claude-token host/firewall/*.sh \
+  images/pi/{agentplane-pi,pi-loop,pi-session,agw-validate}
+python3 bin/render.py profile profiles/pi-web.yaml           # any render.py command (needs PyYAML: installed)
+mkdir -p /tmp/agents && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles >/tmp/gw.yaml
+agw-validate /tmp/gw.yaml    # the pinned agentgateway's --validate-only, with dummy secrets
+```
+
+- `shellcheck -x bin/agentctl` also checks `lib/agentctl/*.sh`, which it sources. The image's shellcheck
+  is Debian bookworm's (0.9.0), the same as the host's.
+- `agw-validate` (`images/pi/agw-validate`) checks a rendered config, never the template: render it first.
+  To render agent keys too, make `/tmp/agents/<name>/token` (64 hex characters) and `.../profile` (a
+  profile name).
+- `python3 -I bin/render.py` is how agentctl runs it.
+
+Anything you couldn't check here (an image build, `agentctl` against real Docker, `install.sh`, the
+firewall) goes in your hand-back, marked `TODO` with how the operator can verify it.
+
+## Handing work back
+Commit on a branch named for your task. Never push: you have no credentials, and the operator fetches
+your commits as a git bundle. If git asks who you are, set it in the repo only
+(`git config user.name "<agent name>"`, `git config user.email "<agent name>@agentplane.invalid"`).
+Follow `CLAUDE.md` for commit messages and ADRs. End with a short report: what changed, what you ran,
+and what is unverified.

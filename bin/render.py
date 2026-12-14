@@ -11,6 +11,7 @@ templates need no quoting or escaping.
   gateway        <template> <agents-dir> <profiles-dir>
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
 """
+import base64
 import json
 import re
 import sys
@@ -32,6 +33,11 @@ CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.js
 # The gateway's OpenCode Go route is provider: openAI, which the cost catalog knows as `openai`.
 GO_PROVIDER = "openai"
 RATE_FIELDS = ("input", "cacheRead", "output")
+# MCP tool rules on the gateway (ADR 0024). agentgateway allows everything when there are no rules, and
+# denies when there are allow rules and none matches (v1.8.1: RuleSets::validate in
+# crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
+# list always holds this never-matching allow rule: no rules from profiles means deny-all, never allow-all.
+MCP_DENY_ALL = ["false"]
 
 
 def die(msg):
@@ -116,6 +122,14 @@ def load_profile(path):
     claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry")
                     for t in claude.get("allowed_tools") or []]
 
+    # ADR 0024: the gateway's Telegram route accepts only agents whose profile has the Telegram channel.
+    # The ZeroClaw templates always configure it, and pi has no Telegram channel, so the two must agree.
+    channel = p.get("channel")
+    if kind == "zeroclaw" and channel != "telegram":
+        die(f"{where}: kind zeroclaw needs channel: telegram (its config templates always configure it)")
+    if kind == "pi" and channel is not None:
+        die(f"{where}: kind pi has no channel; remove channel: {channel!r}")
+
     if p.get("mcp_tools"):
         # No MCP backends exist on the gateway yet, and the CEL variable for per-agent MCP rules is
         # unconfirmed (gateway/config.template.yaml TODO).
@@ -126,6 +140,7 @@ def load_profile(path):
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
         "claude": bool(claude.get("enabled")), "claude_tools": claude_tools, "claude_model": claude_model,
+        "telegram": channel == "telegram",
     }
 
 
@@ -187,8 +202,15 @@ def cmd_pi_models(profile_path, token_file):
     sys.stdout.write(json.dumps(models, indent=2) + "\n")
 
 
+def telegram_key(name, token):
+    """The agent's key on the gateway's Telegram route (ADR 0024). ZeroClaw's api_base_url carries
+    name:token as URL userinfo, which its HTTP client (reqwest) sends as Authorization: Basic
+    base64(name:token); the gateway compares the part after "Basic "."""
+    return base64.b64encode(f"{name}:{token}".encode()).decode()
+
+
 def cmd_gateway(template, agents_dir, profiles_dir):
-    llm_keys, mcp_keys = [], []
+    llm_keys, mcp_keys, telegram_keys = [], [], []
     for d in sorted(Path(agents_dir).iterdir()):
         token_file, profile_file = d / "token", d / "profile"
         # A directory with no token is a kept workspace (destroy --keep-workspace) or a failed spawn.
@@ -210,11 +232,21 @@ def cmd_gateway(template, agents_dir, profiles_dir):
                          "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"}],
         })
         mcp_keys.append({"key": token, "metadata": {"user": name}})
+        if p["telegram"]:
+            telegram_keys.append({"key": telegram_key(name, token), "metadata": {"user": name}})
+    # ADR 0024, pending the operator's choice: all Telegram agents share the one bot, so each could read the
+    # others' updates (and Telegram's getUpdates serves one poller: two would steal each other's updates).
+    # Until there is one bot per agent, at most one agent may have the Telegram channel.
+    if len(telegram_keys) > 1:
+        die("agents " + ", ".join(k["metadata"]["user"] for k in telegram_keys) + " all have the Telegram "
+            "channel, but they share one bot, so each could read the others' messages (ADR 0024). Keep one "
+            "and destroy the others (agentctl destroy <name> [--keep-workspace]).")
     lines = Path(template).read_text().splitlines(keepends=True)
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
-                               ("@MCP_RULES@", []), ("@MODEL_CATALOG@", [{"inline": load_catalog()}])):
+                               ("@MCP_RULES@", MCP_DENY_ALL), ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
+                               ("@AGENT_TELEGRAM_KEYS@", telegram_keys)):
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:

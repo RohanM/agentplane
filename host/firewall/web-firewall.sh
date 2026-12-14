@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Firewall for the agent bridges (ap-web, ap-sealed). Idempotent; re-applied by agentplane-firewall.service
 # whenever docker.service (re)starts.
+#   web-firewall.sh            apply the rules (root)
+#   web-firewall.sh --check    exit 0 only if the rules from the last apply are all still in place (root;
+#                              the ExecStartPre of the gateway, resolver and agent units, ADR 0024)
+#   web-firewall.sh --dry-run  validate site.env and print the iptables-restore input; changes nothing
+#
+# Applying is atomic (ADR 0024): our chains are rebuilt in one `iptables-restore --noflush` commit, so a
+# failure anywhere leaves the previous rules in place, and there is never a moment with an empty chain.
 # STATUS: verified on the host 2026-12-09, incl. a Docker restart (docs/architecture.md, Phase 1 item 11).
 # After changing it, re-run that check from the clone (it reads versions.env relative to itself):
 #   git show 114da14:tests/firewall-check.sh > tests/firewall-check.sh && sudo bash tests/firewall-check.sh
@@ -21,12 +28,53 @@
 set -euo pipefail
 
 SITE_ENV=/etc/agentplane/site.env
+# Written after every successful apply: `iptables -S` of our chains, compared by --check. On /run, so it is
+# gone after a reboot until the firewall unit has run again.
+STATE=/run/agentplane-firewall.rules
 IPT="iptables -w"
 IP6T="ip6tables -w"
 GW_PORTS=3000,4000,4100          # MCP, LLM, Telegram routes on the gateway
-LOG_LIMIT=(-m limit --limit 6/min --limit-burst 20)
+LOG_LIMIT="-m limit --limit 6/min --limit-burst 20"
+# parent chain : bridge : our chain (uninstall.sh has the same list)
+JUMPS=(DOCKER-USER:br-ap-web:AP-WEB-EGRESS INPUT:br-ap-web:AP-WEB-INPUT
+       DOCKER-USER:br-ap-sealed:AP-SEALED-FWD INPUT:br-ap-sealed:AP-SEALED-INPUT)
 
 die() { echo "agentplane-firewall: error: $*" >&2; exit 1; }
+
+MODE=apply
+case "${1:-}" in
+  "") ;;
+  --check) MODE=check ;;
+  --dry-run) MODE=dry-run ;;
+  *) die "usage: web-firewall.sh [--check|--dry-run]" ;;
+esac
+(( $# <= 1 )) || die "usage: web-firewall.sh [--check|--dry-run]"
+
+# our_rules: `iptables -S` of our chains, in a fixed order.
+our_rules() {
+  local spec parent br ch
+  for spec in "${JUMPS[@]}"; do
+    IFS=: read -r parent br ch <<<"$spec"
+    $IPT -S "$ch"
+  done
+}
+
+# --check: the jumps into our chains exist, and the chains hold exactly what the last apply put there.
+# Needs no site config: it compares against the snapshot, so it can't disagree with the script's own
+# output formatting. Fails closed: no snapshot (e.g. after a reboot, before the unit ran) is a failure.
+if [[ $MODE == check ]]; then
+  [[ -r $STATE ]] || die "no record of an applied firewall ($STATE); run: systemctl reload-or-restart agentplane-firewall"
+  for spec in "${JUMPS[@]}"; do
+    IFS=: read -r parent br ch <<<"$spec"
+    $IPT -C "$parent" -i "$br" -j "$ch" 2>/dev/null || die "jump $parent -i $br -j $ch is missing"
+  done
+  for br in br-ap-web br-ap-sealed; do
+    $IP6T -C INPUT -i "$br" -j DROP 2>/dev/null || die "ip6tables INPUT drop for $br is missing"
+  done
+  current=$(our_rules) || die "can't list our chains"
+  [[ "$current" == "$(<"$STATE")" ]] || die "our chains differ from the last apply (compare iptables -S with $STATE)"
+  exit 0
+fi
 
 # --- Load and validate site config: fail closed, never fall back to defaults ------------------------
 [[ -r "$SITE_ENV" ]] || die "$SITE_ENV missing (installed by install.sh --site)"
@@ -72,27 +120,46 @@ check_net NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE AP_SEALED_GATEWAY_IP
 
 # The bridges must exist, or -i rules would silently match nothing. (Docker creates the Linux bridge when
 # the network is created; TODO verify in Phase 1 that this holds before any container attaches.)
-for br in br-ap-web br-ap-sealed; do
-  ip link show dev "$br" >/dev/null 2>&1 || die "bridge $br does not exist (run install.sh)"
-done
+# At boot dockerd may still be restoring them when this runs (review F1), so wait up to 60s.
+# TODO: verify on a reboot: `journalctl -b -u agentplane-firewall` shows "firewall applied".
+if [[ $MODE == apply ]]; then
+  for br in br-ap-web br-ap-sealed; do
+    for _ in {1..60}; do ip link show dev "$br" >/dev/null 2>&1 && break; sleep 1; done
+    ip link show dev "$br" >/dev/null 2>&1 || die "bridge $br does not exist (run install.sh)"
+  done
+fi
 
 # --- Helpers ----------------------------------------------------------------------------------------
-ensure_chain() { $IPT -N "$1" 2>/dev/null || true; $IPT -F "$1"; }
-ensure_jump()  { local parent=$1; shift; $IPT -C "$parent" "$@" 2>/dev/null || $IPT -I "$parent" 1 "$@"; }
-# log_drop CHAIN PREFIX MATCH...: append a rate-limited LOG and a DROP for MATCH.
+# The rules are collected as iptables-restore input (filter table): chain declarations in C, rules in R,
+# committed together at the end.
+C="" R=""
+r() { R+="$*"$'\n'; }
+# chain NAME: declare our chain. With --noflush, declaring an existing chain empties it inside the same
+# commit (iptables 1.8.10: nft.c nft_chain_restore, iptables-restore.c for legacy), so it is rebuilt, not
+# appended to, and never seen empty.
+chain() { C+=":$1 - [0:0]"$'\n'; }
+# jump PARENT MATCH... -j CHAIN: insert the jump at the top of PARENT, in the same commit, unless it is
+# there already (checked now; xtables lock -w keeps other iptables users out while we run).
+jump() {
+  local parent=$1; shift
+  if [[ $MODE == dry-run ]] || ! $IPT -C "$parent" "$@" 2>/dev/null; then r "-I $parent 1 $*"; fi
+}
+# log_drop CHAIN PREFIX MATCH...: a rate-limited LOG and a DROP for MATCH.
 log_drop() {
-  local chain=$1 prefix=$2; shift 2
-  $IPT -A "$chain" "$@" "${LOG_LIMIT[@]}" -j LOG --log-prefix "$prefix " --log-level warning
-  $IPT -A "$chain" "$@" -j DROP
+  local chain=$1 prefix=$2 match; shift 2
+  match=${*:+$* }
+  r "-A $chain $match$LOG_LIMIT -j LOG --log-prefix \"$prefix \" --log-level warning"
+  r "-A $chain $match-j DROP"
 }
 # input_guard BRIDGE CHAIN: nothing on the bridge may open connections to the host itself.
 input_guard() {
-  ensure_chain "$2"
-  $IPT -A "$2" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  chain "$2"
+  r "-A $2 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
   log_drop "$2" "ap-drop $1>host:"
-  ensure_jump INPUT -i "$1" -j "$2"
+  jump INPUT -i "$1" -j "$2"
 }
-# IPv6: the bridges are IPv4-only; these rules are defensive.
+# IPv6: the bridges are IPv4-only; these rules are defensive. Single inserts, never flushed, so they need
+# no atomic swap.
 ip6_guard() {
   $IP6T -C INPUT -i "$1" -j DROP 2>/dev/null || $IP6T -I INPUT 1 -i "$1" -j DROP
   if $IP6T -nL DOCKER-USER >/dev/null 2>&1; then
@@ -100,15 +167,16 @@ ip6_guard() {
   fi
 }
 
-$IPT -N DOCKER-USER 2>/dev/null || true
+# DOCKER-USER is Docker's; create it if Docker hasn't yet, but never declare it below (that would flush it).
+[[ $MODE == dry-run ]] || $IPT -N DOCKER-USER 2>/dev/null || true
 
 # --- ap-web: forwarded traffic entering from the bridge ---------------------------------------------
-ensure_chain AP-WEB-EGRESS
-$IPT -A AP-WEB-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+chain AP-WEB-EGRESS
+r "-A AP-WEB-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
 # Agents -> gateway (MCP, LLM, Telegram) and -> resolver.
-$IPT -A AP-WEB-EGRESS -d "$AP_WEB_GATEWAY_IP"  -p tcp -m multiport --dports "$GW_PORTS" -j ACCEPT
-$IPT -A AP-WEB-EGRESS -d "$AP_WEB_RESOLVER_IP" -p udp --dport 53 -j ACCEPT
-$IPT -A AP-WEB-EGRESS -d "$AP_WEB_RESOLVER_IP" -p tcp --dport 53 -j ACCEPT
+r "-A AP-WEB-EGRESS -d $AP_WEB_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
+r "-A AP-WEB-EGRESS -d $AP_WEB_RESOLVER_IP -p udp --dport 53 -j ACCEPT"
+r "-A AP-WEB-EGRESS -d $AP_WEB_RESOLVER_IP -p tcp --dport 53 -j ACCEPT"
 # No other DNS / DoT, from anything on the bridge (the resolver included: its upstreams are DoH).
 # (DoH over 443 can't be stopped here; DNS logs are best-effort visibility.)
 log_drop AP-WEB-EGRESS "ap-drop web-dns:" -p udp -m multiport --dports 53,853
@@ -120,21 +188,32 @@ for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.
   log_drop AP-WEB-EGRESS "ap-drop web-private:" -d "$net"
 done
 # Everything else is internet: fall through to Docker's own forwarding/NAT rules.
-$IPT -A AP-WEB-EGRESS -j RETURN
-ensure_jump DOCKER-USER -i br-ap-web -j AP-WEB-EGRESS
+r "-A AP-WEB-EGRESS -j RETURN"
+jump DOCKER-USER -i br-ap-web -j AP-WEB-EGRESS
 input_guard br-ap-web AP-WEB-INPUT
-ip6_guard br-ap-web
 
 # --- ap-sealed: only the gateway's ports are reachable -----------------------------------------------
 # --internal already stops routing off the bridge; this restricts traffic *on* it (icc=false) to
 # agent -> gateway, and keeps agents off the host's own services.
-ensure_chain AP-SEALED-FWD
-$IPT -A AP-SEALED-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-$IPT -A AP-SEALED-FWD -d "$AP_SEALED_GATEWAY_IP" -p tcp -m multiport --dports "$GW_PORTS" -j ACCEPT
+chain AP-SEALED-FWD
+r "-A AP-SEALED-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+r "-A AP-SEALED-FWD -d $AP_SEALED_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
 log_drop AP-SEALED-FWD "ap-drop sealed:"
-ensure_jump DOCKER-USER -i br-ap-sealed -j AP-SEALED-FWD
+jump DOCKER-USER -i br-ap-sealed -j AP-SEALED-FWD
 input_guard br-ap-sealed AP-SEALED-INPUT
+
+INPUT_RULES=$'*filter\n'"$C$R"$'COMMIT\n'
+if [[ $MODE == dry-run ]]; then
+  printf '%s' "$INPUT_RULES"
+  exit 0
+fi
+
+# --- Commit: all of the above, or nothing -------------------------------------------------------------
+printf '%s' "$INPUT_RULES" | iptables-restore -w --noflush \
+  || die "iptables-restore failed; the previous rules (if any) are unchanged"
+ip6_guard br-ap-web
 ip6_guard br-ap-sealed
+(umask 077; our_rules >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE") || die "can't record the applied rules in $STATE"
 
 echo "agentplane: firewall applied (web: gateway $AP_WEB_GATEWAY_IP, resolver $AP_WEB_RESOLVER_IP;" \
      "sealed: gateway $AP_SEALED_GATEWAY_IP)"

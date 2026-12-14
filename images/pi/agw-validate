@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# agw-validate CONFIG: check a rendered gateway config with the pinned agentgateway (--validate-only),
+# offline, without any real secret (ADR 0021). For agents testing agentplane in the sandbox; also works on
+# any machine with `agentgateway` on PATH.
+#
+# The real gateway reads provider keys from /run/secrets/<name> and the Telegram token and session key
+# from its environment (gateway/config.template.yaml). Validation needs all of them to exist, so this
+# copies the config to a temporary directory, points each /run/secrets/<name> at a dummy file there, and
+# runs agentgateway with dummy values in an otherwise empty environment.
+# Render a config first, e.g. (an empty agents directory gives no agent keys):
+#   mkdir -p /tmp/agents && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles >/tmp/gw.yaml
+#   agw-validate /tmp/gw.yaml
+set -euo pipefail
+if [[ $# -ne 1 ]]; then
+  echo "usage: agw-validate CONFIG   (a config rendered by: python3 bin/render.py gateway ...)" >&2
+  exit 2
+fi
+cfg=$1
+[[ -f "$cfg" && -r "$cfg" ]] || { echo "agw-validate: can't read $cfg" >&2; exit 2; }
+agw=$(command -v agentgateway) || { echo "agw-validate: agentgateway is not on PATH" >&2; exit 2; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/secrets"
+# One dummy file per secret the config names (names can't start with a dot, so never . or ..).
+{ grep -oE '/run/secrets/[A-Za-z0-9_][A-Za-z0-9_.-]*' "$cfg" || true; } | sort -u | while read -r p; do
+  printf 'dummy\n' >"$tmp/secrets/${p##*/}"
+done
+sed "s#/run/secrets/#$tmp/secrets/#g" "$cfg" >"$tmp/config.yaml"
+
+env -i PATH=/usr/local/bin:/usr/bin:/bin \
+  SESSION_KEY=0000000000000000000000000000000000000000000000000000000000000000 \
+  TELEGRAM_BOT_TOKEN=000000:dummy \
+  "$agw" -f "$tmp/config.yaml" --validate-only

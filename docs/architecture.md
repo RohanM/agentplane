@@ -200,8 +200,9 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 | `agentctl recreate <agent>` | rebuild the agent's container from its current profile, image and secrets (new Claude token, rebuilt image, memory/pids/model); keeps workspace, state and gateway token (ADR 0019) |
 | `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
 | `agentctl push <agent> < files.tgz` / `pull <agent> > files.tgz` | copy files into / out of the agent's `/workspace` as a gzipped tar; pulled archives are untrusted (ADR 0013) |
+| `agentctl bundle-in <agent> <repo> < x.bundle` / `bundle-out <agent> <repo> > x.bundle` | git into an agent (cloned to `/workspace/<repo>`) and its branches back as a bundle; fetch them with `bin/agent-fetch` into `refs/agents/<agent>/*` (ADR 0020) |
 | `agentctl stats [--since 1d]` | tokens and calls per agent and model, from the gateway access log |
-| `agentctl kill-all` | emergency stop: stop all agents and switch the gateway to deny-all |
+| `agentctl kill-all` / `resume` | emergency stop: kill all agents and the gateway, gateway config deny-all, spawn/recreate/up refused until `resume` (ADR 0023) |
 
 Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode (`web`/`sealed`), the model(s), budget, ZeroClaw tool selection, MCP tool allowlist, memory limit and channel.
 
@@ -254,7 +255,7 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - **Exfiltration of workspace or conversation data** in `web` mode, through any tool or shell. In `sealed` mode it's still possible through MCP fetch unless fetch is domain-allowlisted. Accepted for the general assistant. Keep sensitive data in `sealed` agents only.
 - **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
 - **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
-- **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them.
+- **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them. Units fail closed without them (ADR 0024).
 - **The gateway holds every secret but the Claude tokens.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
 - **A Claude-enabled agent holds its own subscription token** (ADR 0009). Claude Code's own tools can read it, and in `web` mode a prompt-injected agent can exfiltrate it. Mitigations: one token per agent and `sealed` mode for sensitive work (the per-call approval was dropped, ADR 0011). How to revoke a token quickly is still unknown.
 - **pi has no approvals or tool allowlist of its own**, and its extensions run with its full permissions (ADR 0012). Add only reviewed extensions, baked into the image.

@@ -1,0 +1,13 @@
+# agentgateway config while the kill switch is set (agentctl kill-all, ADR 0023). Installed as-is, never
+# rendered: no agent keys, no secrets, no environment variables, no Python needed.
+# No llm, mcp, gateways or routes: nothing listens on :4000, :3000 or :4100, so every agent request is
+# refused at TCP. Only the admin (localhost) and readiness ports stay up.
+# VERIFIED with the pinned binary (v1.8.1, natively, 2026-12-14): --validate-only accepts it; a gateway
+# started with it listens on none of 4000/3000/4100; a running gateway that hot-reloads it closes all
+# three listeners (connections then refused). Under runsc a file replaced from the host isn't seen by a
+# running gateway (ADR 0016's note), so kill-all stops the gateway too; this file is what it starts with.
+config:
+  database:
+    url: sqlite:///data/gateway.db          # same database as the normal config: budgets carry over
+  logging:
+    format: json

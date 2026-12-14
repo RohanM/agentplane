@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# tasks-setup: install the pinned bd and create the operator's task tracker (ADR 0025). Idempotent.
+#   bin/tasks-setup --check [--seed]   show what would change, change nothing
+#   bin/tasks-setup         [--seed]   apply; --seed also loads lib/tasks/seed.json once
+# Run as yourself (no sudo). Everything goes under $AGENTPLANE_TASKS_HOME, default
+# ~/.local/share/agentplane/tasks; `rm -rf` that directory and ~/.config/bd undoes it.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=SCRIPTDIR/../lib/tasks/common.sh
+source "$REPO_DIR/lib/tasks/common.sh"
+
+usage() { sed -n '2,6p' "$0"; }
+usage_err() { echo "error: $*" >&2; usage >&2; exit 2; }
+
+CHECK=0
+SEED=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check) CHECK=1 ;;
+    --seed) SEED=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage_err "unknown argument: $1" ;;
+  esac
+  shift
+done
+
+SEED_FILE="$REPO_DIR/lib/tasks/seed.json"
+SEED_MARKER=plan:mvp      # external_ref of the seed's top epic
+BD_URL="https://github.com/gastownhall/beads/releases/download/$BD_VERSION/$BD_ASSET"
+BD_CONFIG="$HOME/.config/bd/config.yaml"   # bd's user config; it ignores XDG_CONFIG_HOME (checked with 1.4.0)
+PENDING=0
+
+log()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
+ok()   { printf '    ok: %s\n' "$*"; }
+# Run a change, or only describe it in --check mode.
+run()  { if (( CHECK )); then printf '    would: %s\n' "$*"; PENDING=1; else printf '    doing: %s\n' "$*"; "$@"; fi; }
+die()  { echo "error: $*" >&2; exit 1; }
+bd()   { "$BD_BIN" "$@"; }
+
+preflight() {
+  log "Preflight"
+  [[ $EUID -ne 0 ]] || die "run as yourself, not root: the tracker belongs to the operator"
+  local c
+  for c in curl sha256sum tar jq; do command -v "$c" >/dev/null || die "$c not installed"; done
+  [[ "$(uname -m)" == x86_64 ]] || die "versions.env pins the linux amd64 build; this is $(uname -m)"
+  [[ -f "$SEED_FILE" ]] || die "missing $SEED_FILE"
+  ok "user=$(id -un), tracker home $TASKS_HOME"
+}
+
+bin_ok() { [[ -x "$BD_BIN" ]] && [[ "$(sha256sum "$BD_BIN" | cut -d' ' -f1)" == "$BD_BIN_SHA256" ]]; }
+
+fetch_bd() {
+  # Each download in its own empty directory; only the checked binary leaves it.
+  local work
+  work=$(mktemp -d)
+  # shellcheck disable=SC2064  # expand now: $work is local
+  trap "rm -rf '$work'" RETURN
+  mkdir -p "$TASKS_HOME/bin"
+  curl -fsSL --proto '=https' -o "$work/$BD_ASSET" "$BD_URL"
+  echo "$BD_SHA256  $work/$BD_ASSET" | sha256sum -c --quiet - || die "checksum mismatch for $BD_ASSET"
+  tar -xzf "$work/$BD_ASSET" -C "$work" bd
+  echo "$BD_BIN_SHA256  $work/bd" | sha256sum -c --quiet - || die "checksum mismatch for the bd binary"
+  install -m 0755 "$work/bd" "$BD_BIN.tmp"
+  mv -f "$BD_BIN.tmp" "$BD_BIN"
+}
+
+install_bd() {
+  log "bd $BD_VERSION"
+  if bin_ok; then
+    ok "$BD_BIN ($(bd version 2>/dev/null | head -1))"
+  elif [[ -e "$BD_BIN" ]]; then
+    die "$BD_BIN exists but doesn't match BD_BIN_SHA256; move it aside and rerun"
+  else
+    run fetch_bd
+  fi
+}
+
+metrics_off() {
+  log "bd usage metrics (off)"
+  # DO_NOT_TRACK=1 (common.sh) already stops them for every bin/tasks call. This also records it in bd's
+  # user config, for any other bd the operator runs.
+  if [[ -f "$BD_CONFIG" ]] && grep -A2 '^metrics:' "$BD_CONFIG" | grep -q 'disabled: *true'; then
+    ok "off in $BD_CONFIG"
+  else
+    run bd metrics off
+  fi
+}
+
+init_tracker() {
+  log "Tracker $BEADS_DIR"
+  if [[ -f "$BEADS_DIR/metadata.json" ]]; then
+    ok "exists"
+  else
+    # Outside any git repo: --stealth sets no-git-ops (bd runs no git commands and installs no git hooks),
+    # --skip-agents writes no AGENTS.md and no Claude/Codex/Cursor hooks or settings, --skip-hooks no git hooks.
+    run mkdir -p "$TASKS_HOME"
+    run init_in_home
+  fi
+  if (( CHECK )) && [[ ! -f "$BEADS_DIR/metadata.json" ]]; then return; fi
+  # Auto-backup's default depends on whether the *working directory* has a git remote, so set it explicitly.
+  # Backups are explicit (bin/tasks backup sync), to $TASKS_BACKUP/dolt.
+  if [[ "$(bd config get backup.enabled 2>/dev/null)" == "false (config.yaml)"* ]]; then
+    ok "auto-backup off (set in config.yaml)"
+  else
+    run bd config set backup.enabled false
+  fi
+  if bd backup status 2>/dev/null | grep -q "Destination: *file://$TASKS_BACKUP/dolt"; then
+    ok "backup destination $TASKS_BACKUP/dolt"
+  else
+    run mkdir -p "$TASKS_BACKUP"
+    run bd backup init "$TASKS_BACKUP/dolt"
+  fi
+  local remotes
+  remotes=$(bd dolt remote list --json 2>/dev/null | jq -r 'if type == "array" then map(.name) | join(" ") else "" end' || true)
+  ok "Dolt remotes: ${remotes:-none} (setup adds none; see ADR 0025)"
+}
+
+init_in_home() {
+  (cd "$TASKS_HOME" && bd init --stealth --skip-agents --skip-hooks --non-interactive --quiet -p "$TASKS_PREFIX")
+}
+
+seed() {
+  log "Seed data ($SEED_FILE)"
+  if (( CHECK )) && [[ ! -f "$BEADS_DIR/metadata.json" ]]; then
+    run bd create --graph "$SEED_FILE"; return
+  fi
+  local n
+  n=$(bd list --all --external-ref "$SEED_MARKER" --json | jq 'length')
+  if (( n > 0 )); then
+    ok "already seeded (an issue with external_ref $SEED_MARKER exists)"
+  else
+    run bd create --graph "$SEED_FILE"
+  fi
+}
+
+preflight
+install_bd
+if (( CHECK )) && ! bin_ok; then
+  log "Stopping here: the rest needs bd $BD_VERSION installed"
+  log "Done (check mode: nothing changed)."
+  exit 0
+fi
+metrics_off
+init_tracker
+(( SEED )) && seed
+
+if (( CHECK )); then
+  log "Done (check mode: nothing changed$( (( PENDING )) && echo '; changes pending' ))."
+else
+  log "Done. Try: bin/tasks ready --exclude-type epic"
+fi
