@@ -21,6 +21,7 @@ its own subscription token (ADR 0009).
 | `lib/agentctl/` | agentctl's code by area (common, gateway, resolver, agents, lifecycle, workspace, commands), sourced from the installed copy. `shellcheck -x bin/agentctl` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`agentctl bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
 | `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for Claude-enabled agents (ADR 0017). |
+| `bin/tasks`, `bin/tasks-setup` | Run by you: the task tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`). Seed data in `lib/tasks/seed.json` (ADR 0025). |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
