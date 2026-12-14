@@ -6,7 +6,8 @@
     "Provider id: the gateway's openAI route logs gen_ai.provider.name=openai.",
     "Source: https://opencode.ai/inference/go/v1/models (field cost), fetched 2026-12-13.",
     "List prices; Go's weekday 2x peak multiplier (01-04 and 06-10 UTC) can't be expressed (tiers vary",
-    "only by context size and service tier), so peak usage costs Go up to twice what the gateway counts."
+    "only by context size and service tier), so peak usage costs Go up to twice what the gateway counts.",
+    "Rates: input, cacheRead and output are required; cacheWrite is optional (render.py refuses others)."
   ],
   "providers": {
     "openai": {

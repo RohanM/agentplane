@@ -2,7 +2,14 @@
 # agentctl library, sourced by bin/agentctl (never run directly). Agent lifecycle: spawn, recreate (ADR 0019), destroy.
 
 SPAWNING=""
-spawn_failed() { [[ -z "$SPAWNING" ]] || echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING" >&2; }
+# A spawn that fails after its token is in place may have registered the agent's key at the gateway (a
+# reload that timed out may still have happened). destroy revokes it in every case (review F15).
+spawn_failed() {
+  [[ -n "$SPAWNING" ]] || return 0
+  local registered=""
+  [[ -e "$AGENTS_DIR/$SPAWNING/token" ]] && registered=" Its gateway key may be registered; destroy revokes it."
+  echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING.$registered" >&2
+}
 
 cmd_spawn() {
   [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl spawn <profile> [name]"
@@ -36,6 +43,7 @@ cmd_spawn() {
   (umask 022; agent_render "$name" "$profile" "$dir/token.new" >"$dir/$(agent_config_file)")
   agent_check "$dir"
 
+  gw_lock   # from the token change to the applied config (review F8)
   mv "$dir/token.new" "$dir/token"
   apply_gateway_config
   sleep 2   # the gateway's file watcher picks up the new key
@@ -92,6 +100,7 @@ cmd_recreate() {
   (umask 022; agent_render "$name" "$profile" "$dir/token" >"$dir/$cfg.new")
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf.new")
   CFG_SUFFIX=.new agent_check "$dir"
+  gw_lock   # the comparison and the apply see the same config (review F8)
   if ! cmp -s <(render_gateway_config) "$GW_DIR/config.yaml"; then
     apply_gateway_config
     say "gateway config re-applied: it differed from the installed one (this agent's model, budget or Claude"         "setting, or any other pending profile change, as agentctl reload would apply)"
@@ -114,6 +123,16 @@ cmd_recreate() {
 
 # attach <agent>: join a pi agent's tmux session. Needs a terminal. The tmux client in the container needs
 
+DESTROYING=""
+destroy_failed() {
+  [[ -n "$DESTROYING" ]] || return 0
+  local dir=$AGENTS_DIR/$DESTROYING
+  [[ -e "$dir/token" ]] || mv -f "$dir/token.revoking" "$dir/token" 2>/dev/null || true
+  echo "agentctl: destroy of $DESTROYING stopped before its gateway key was confirmed revoked: the gateway may" \
+       "still accept it. The agent is stopped and its files are kept, token included. Fix the cause above," \
+       "then rerun: agentctl destroy $DESTROYING (or agentctl kill-all to shut the gateway now)" >&2
+}
+
 cmd_destroy() {
   [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl destroy <name> [--keep-workspace]"
   local name=$1 keep=0
@@ -125,9 +144,18 @@ cmd_destroy() {
   [[ -d "$dir" ]] || docker container inspect "$c" >/dev/null 2>&1 || die "no such agent: $name"
   svc_stop "$unit"
   docker rm -f "$c" >/dev/null 2>&1 || true
+  # A destroy killed half-way through the revocation left the token aside: put it back first.
+  [[ ! -e "$dir/token.revoking" || -e "$dir/token" ]] || mv "$dir/token.revoking" "$dir/token"
   if [[ -e "$dir/token" ]]; then
-    rm -f "$dir/token"
+    # Revoke the key before anything else goes (review F7): the token is set aside (so the render leaves
+    # its key out), the config applied, and the token deleted only once the gateway confirmed the reload.
+    # If that fails, destroy_failed puts the token back, so a rerun revokes it again.
+    gw_lock   # review F8
+    mv -f "$dir/token" "$dir/token.revoking"
+    DESTROYING=$name; trap destroy_failed EXIT
     apply_gateway_config
+    DESTROYING=""
+    rm -f "$dir/token.revoking"
     say "gateway key for $name revoked"
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }

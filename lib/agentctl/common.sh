@@ -37,10 +37,17 @@ image_tag() {
            if (( $# )); then printf '%s\n' "$@"; fi; } | sha256sum | cut -c1-12)
   echo "agentplane/$name:$version-$hash"
 }
-GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION")
-DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION")
+# Build args of each image, hashed into its tag too: a new BASE_IMAGE digest builds new images (review F5).
+GW_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION"
+               "AGENTGATEWAY_ASSET=$AGENTGATEWAY_ASSET" "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256")
+DNS_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "BLOCKY_VERSION=$BLOCKY_VERSION" "BLOCKY_ASSET=$BLOCKY_ASSET"
+                "BLOCKY_SHA256=$BLOCKY_SHA256")
+ZC_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "ZEROCLAW_VERSION=$ZEROCLAW_VERSION" "ZEROCLAW_ASSET=$ZEROCLAW_ASSET"
+               "ZEROCLAW_SHA256=$ZEROCLAW_SHA256")
+GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION" "${GW_BUILD_ARGS[@]}")
+DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION" "${DNS_BUILD_ARGS[@]}")
 GW_SECRETS=(opencode_go_api_key telegram_bot_token)
-ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION")
+ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION" "${ZC_BUILD_ARGS[@]}")
 # The pi image's build args (ensure_pi_image), also hashed into its tag: it carries pins besides pi's own
 # (Node, Claude Code, agentgateway; ADR 0017, 0021).
 PI_BUILD_ARGS=("NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION"

@@ -38,13 +38,31 @@ ok()   { printf '    ok: %s\n' "$*"; }
 run()  { if (( CHECK )); then printf '    would: %s\n' "$*"; else printf '    doing: %s\n' "$*"; "$@"; fi; }
 die()  { echo "error: $*" >&2; exit 1; }
 
+# Commands install.sh, agentctl and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
+# but docker by default; a missing one is reported here, not half-way through an install.
+HOST_TOOLS=(docker python3 rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
+            systemctl apt-get dpkg dpkg-query apt-mark sha256sum od install)
+
 preflight() {
   log "Preflight"
   [[ $EUID -eq 0 ]] || die "run as root (sudo)"
-  command -v docker >/dev/null || die "docker not installed"
+  local t missing=()
+  for t in "${HOST_TOOLS[@]}"; do command -v "$t" >/dev/null || missing+=("$t"); done
+  (( ${#missing[@]} == 0 )) || die "missing on this host: ${missing[*]} (install them first; docker: docs.docker.com)"
   [[ -e /dev/kvm ]] || echo "    note: /dev/kvm missing (only needed for future microVM runtimes)"
   [[ -n "$HUMAN_USER" ]] || die "run via sudo so the operator user (SUDO_USER) is known"
-  ok "root, docker present, operator=$HUMAN_USER"
+  ok "root, host tools present, operator=$HUMAN_USER"
+}
+
+# PyYAML: bin/render.py needs it for every profile and config agentctl renders (review F4). Ubuntu's
+# python3-yaml, from the distribution archive like python3 itself. Checked the way agentctl runs Python (-I).
+install_python_yaml() {
+  log "python3-yaml (bin/render.py)"
+  if python3 -I -c 'import yaml' 2>/dev/null; then
+    ok "python3 can import yaml"
+  else
+    run apt-get install -y python3-yaml
+  fi
 }
 
 # Sourced only after preflight has confirmed we are root via sudo. No defaults: every network value comes
@@ -63,16 +81,54 @@ load_site() {
   ok "loaded"
 }
 
+# gVisor, pinned (review F5): the archive key by fingerprint, the dated apt suite, the exact version, held
+# so a routine `apt upgrade` doesn't move it. Each part is checked and changed only if it differs.
+GVISOR_KEYRING=/usr/share/keyrings/gvisor-archive-keyring.gpg
+GVISOR_LIST=/etc/apt/sources.list.d/gvisor.list
+# key_fprs FILE: the primary key fingerprints in a key file (armored or not), one per line.
+key_fprs() {
+  local home rc=0
+  home=$(mktemp -d)
+  GNUPGHOME=$home gpg --batch --show-keys --with-colons "$1" 2>/dev/null \
+    | awk -F: '$1=="pub"{want=1; next} $1=="fpr" && want{print $10; want=0}' || rc=1
+  rm -rf "$home"
+  return $rc
+}
+fetch_gvisor_key() {
+  local tmp; tmp=$(mktemp)
+  curl -fsSL https://gvisor.dev/archive.key -o "$tmp" || { rm -f "$tmp"; die "can't download the gVisor key"; }
+  [[ "$(key_fprs "$tmp")" == "$GVISOR_KEY_FINGERPRINT" ]] \
+    || { rm -f "$tmp"; die "gvisor.dev/archive.key isn't the pinned key $GVISOR_KEY_FINGERPRINT (versions.env)"; }
+  gpg --batch --yes --dearmor -o "$GVISOR_KEYRING" "$tmp"
+  rm -f "$tmp"
+}
 install_gvisor() {
-  log "gVisor (runsc)"
-  if command -v runsc >/dev/null; then
-    ok "runsc present: $(runsc --version 2>/dev/null | head -1)"
+  log "gVisor (runsc $GVISOR_VERSION)"
+  [[ "${GVISOR_APT_DIST:-}" =~ ^[0-9]{8}$ && "${GVISOR_VERSION:-}" =~ ^[0-9]{8}(\.[0-9]+)?$ \
+     && "${GVISOR_KEY_FINGERPRINT:-}" =~ ^[0-9A-F]{40}$ ]] \
+    || die "versions.env must pin gVisor: GVISOR_APT_DIST (yyyymmdd), GVISOR_VERSION, GVISOR_KEY_FINGERPRINT"
+  if [[ -s "$GVISOR_KEYRING" && "$(key_fprs "$GVISOR_KEYRING")" == "$GVISOR_KEY_FINGERPRINT" ]]; then
+    ok "apt key $GVISOR_KEY_FINGERPRINT"
   else
-    run bash -c 'curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg'
-    run bash -c "echo 'deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases ${GVISOR_APT_CHANNEL} main' > /etc/apt/sources.list.d/gvisor.list"
-    run apt-get update
-    run apt-get install -y runsc
+    run fetch_gvisor_key
   fi
+  local line have
+  line="deb [arch=$(dpkg --print-architecture) signed-by=$GVISOR_KEYRING] https://storage.googleapis.com/gvisor/releases $GVISOR_APT_DIST main"
+  if [[ "$(cat "$GVISOR_LIST" 2>/dev/null)" == "$line" ]]; then
+    ok "apt suite $GVISOR_APT_DIST"
+  else
+    run bash -c 'printf "%s\n" "$1" >"$2"' _ "$line" "$GVISOR_LIST"
+  fi
+  have=$(dpkg-query -W -f '${Version}' runsc 2>/dev/null || true)
+  if [[ "$have" == "$GVISOR_VERSION" ]]; then
+    ok "runsc $have installed"
+  else
+    echo "    runsc installed: ${have:-none}; pinned: $GVISOR_VERSION"
+    run apt-get update
+    # The explicit version moves a held package, and may go down if the pin is older than what's installed.
+    run apt-get install -y --allow-downgrades --allow-change-held-packages "runsc=$GVISOR_VERSION"
+  fi
+  if apt-mark showhold 2>/dev/null | grep -qx runsc; then ok "runsc held"; else run apt-mark hold runsc; fi
   if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"'; then
     ok "runsc registered with docker"
   else
@@ -196,6 +252,37 @@ install_firewall() {
   run "$AP_OPT/host/firewall/web-firewall.sh"
 }
 
+# check_config: what would break agentctl after an install (review F4), in both modes, from this clone
+# (the files about to be installed). Every profile is rendered: one that an existing agent uses must
+# render, or the gateway config can't be rendered (agentctl reload, spawn, destroy, up gateway); others
+# may be refused on purpose (e.g. sealed: mcp_tools) and are listed. And the firewall must accept
+# site.env. In --check mode without PyYAML (installed by this script) the profiles can't be read.
+check_config() {
+  log "Profiles and site config"
+  local p name used=() err bad=0
+  if [[ -d "$AP_HOME/agents" ]]; then
+    for p in "$AP_HOME"/agents/*/profile; do [[ -r "$p" ]] && used+=("$(<"$p")"); done
+  fi
+  if python3 -I -c 'import yaml' 2>/dev/null; then
+    for p in "$REPO_DIR"/profiles/*.yaml; do
+      name=$(basename "$p" .yaml)
+      err=$(python3 -I "$REPO_DIR/bin/render.py" profile "$p" 2>&1 >/dev/null) && continue
+      if [[ " ${used[*]} " == *" $name "* ]]; then
+        echo "    ERROR: profile $name, used by an agent, doesn't render: $err" >&2; bad=1
+      else
+        echo "    note: profile $name can't be spawned: $err"
+      fi
+    done
+    (( bad == 0 )) || die "fix the profiles above before installing (or destroy the agents that use them)"
+    ok "every profile in use renders (in use: ${used[*]:-none})"
+  else
+    echo "    skipped the profile check: python3-yaml isn't installed yet (this run would install it)"
+  fi
+  bash "$REPO_DIR/host/firewall/web-firewall.sh" --dry-run "$SITE_DIR/site.env" >/dev/null \
+    || die "the firewall rejects $SITE_DIR/site.env (above)"
+  ok "site.env passes the firewall's checks"
+}
+
 install_units() {
   log "systemd units"
   local unit
@@ -211,6 +298,8 @@ install_units() {
 
 preflight
 load_site
+check_config
+install_python_yaml
 install_gvisor
 create_user
 create_dirs
@@ -219,4 +308,5 @@ install_sudoers
 create_networks
 install_firewall
 install_units
+check_config
 log "Done$( (( CHECK )) && echo ' (check mode: nothing changed)')."

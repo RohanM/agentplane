@@ -4,7 +4,7 @@
 # Holds no secrets. The config is mounted at runtime and contains only the agent's gateway token; a
 # Claude-enabled agent also gets CLAUDE_CODE_OAUTH_TOKEN in its environment at run time (ADR 0009).
 # TODO (ADR 0009): install the pinned Claude Code binary (CLAUDE_CODE_VERSION/SHA256), auto-update off.
-ARG BASE_IMAGE=debian:bookworm-slim
+ARG BASE_IMAGE   # from versions.env, pinned by digest; no default, so a build without it fails
 FROM ${BASE_IMAGE} AS fetch
 ARG ZEROCLAW_VERSION
 ARG ZEROCLAW_ASSET

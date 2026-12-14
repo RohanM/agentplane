@@ -33,6 +33,11 @@ CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.js
 # The gateway's OpenCode Go route is provider: openAI, which the cost catalog knows as `openai`.
 GO_PROVIDER = "openai"
 RATE_FIELDS = ("input", "cacheRead", "output")
+# Optional rate fields (review F13): agentgateway's catalog also prices cache writes (`cacheWrite`, USD per
+# 1M tokens, a field of the v1.8.1 rates struct), which Claude bills. Anything else (cacheWriteDetails,
+# audio rates, tiers) is still refused: --validate-only accepts unknown rate fields (ADR 0015), so a typo
+# here would silently price nothing.
+OPTIONAL_RATE_FIELDS = ("cacheWrite",)
 # MCP tool rules on the gateway (ADR 0024). agentgateway allows everything when there are no rules, and
 # denies when there are allow rules and none matches (v1.8.1: RuleSets::validate in
 # crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
@@ -68,11 +73,23 @@ def load_catalog():
         for model, mv in models.items():
             check(MODEL_RE, model, f"{CATALOG}: model id under {prov}")
             rates = mv.get("rates") if isinstance(mv, dict) and set(mv) == {"rates"} else None
-            if not isinstance(rates, dict) or set(rates) != set(RATE_FIELDS):
-                die(f"{CATALOG}: {prov}/{model} must have rates with exactly {', '.join(RATE_FIELDS)}")
-            for f in RATE_FIELDS:
+            if (not isinstance(rates, dict) or not set(RATE_FIELDS) <= set(rates)
+                    or not set(rates) <= set(RATE_FIELDS + OPTIONAL_RATE_FIELDS)):
+                die(f"{CATALOG}: {prov}/{model} must have rates with {', '.join(RATE_FIELDS)}, and optionally "
+                    f"{', '.join(OPTIONAL_RATE_FIELDS)}; nothing else")
+            for f in rates:
                 check(PRICE_RE, rates[f], f"{CATALOG}: {prov}/{model} rates.{f} (a decimal string)")
     return {"providers": providers}
+
+
+def section(p, key, where):
+    """A profile section that must be a mapping when present; absent or null is {}."""
+    value = p.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        die(f"{where}: {key} must be a mapping, not {type(value).__name__}")
+    return value
 
 
 def load_profile(path):
@@ -95,9 +112,9 @@ def load_profile(path):
     pids = p.get("pids")
     if not isinstance(pids, int) or not 16 <= pids <= 4096:
         die(f"{where}: pids must be an integer from 16 to 4096")
-    model = check(MODEL_RE, (p.get("models") or {}).get("model"), f"{where}: models.model")
+    model = check(MODEL_RE, section(p, "models", where).get("model"), f"{where}: models.model")
     # ADR 0015: a daily USD budget (the guard), and a token budget as the backstop in case pricing fails.
-    budget = p.get("budget") or {}
+    budget = section(p, "budget", where)
     usd = budget.get("usd_per_day")
     if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd <= 1000:
         die(f"{where}: budget.usd_per_day must be a number above 0, at most 1000")
@@ -108,9 +125,13 @@ def load_profile(path):
     if model not in load_catalog()["providers"].get(GO_PROVIDER, {}).get("models", {}):
         die(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); add it (ADR 0015)")
 
-    claude = p.get("claude_code") or {}
+    claude = section(p, "claude_code", where)
+    # A real YAML boolean only: the string "false" is truthy in Python and would enable Claude.
+    enabled = claude.get("enabled", False)
+    if not isinstance(enabled, bool):
+        die(f"{where}: claude_code.enabled must be true or false (unquoted), not {enabled!r}")
     claude_model = ""
-    if claude.get("enabled"):
+    if enabled:
         if kind != "pi":
             # ADR 0009: the ZeroClaw image doesn't install Claude Code yet. pi agents get it through
             # pi-claude-bridge (ADR 0017).
@@ -119,8 +140,13 @@ def load_profile(path):
         claude_model = check(MODEL_RE, claude.get("model"), f"{where}: claude_code.model")
         if not claude_model.startswith("claude-"):
             die(f"{where}: claude_code.model must be a claude-* model, e.g. claude-opus-5-5")
-    claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry")
-                    for t in claude.get("allowed_tools") or []]
+    tools = claude.get("allowed_tools")
+    if tools is None:
+        tools = []
+    if not isinstance(tools, list):
+        # A string would be iterated character by character, each one passing the pattern.
+        die(f"{where}: claude_code.allowed_tools must be a list, not {type(tools).__name__}")
+    claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry") for t in tools]
 
     # ADR 0024: the gateway's Telegram route accepts only agents whose profile has the Telegram channel.
     # The ZeroClaw templates always configure it, and pi has no Telegram channel, so the two must agree.
@@ -139,7 +165,7 @@ def load_profile(path):
     return {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
-        "claude": bool(claude.get("enabled")), "claude_tools": claude_tools, "claude_model": claude_model,
+        "claude": enabled, "claude_tools": claude_tools, "claude_model": claude_model,
         "telegram": channel == "telegram",
     }
 
@@ -209,17 +235,58 @@ def telegram_key(name, token):
     return base64.b64encode(f"{name}:{token}".encode()).decode()
 
 
+def warn(msg):
+    print(f"render: warning: {msg}", file=sys.stderr)
+
+
+def agent_entry(d, profiles_dir):
+    """(name, profile, token) for an agent directory whose key belongs on the gateway, or None.
+
+    A directory with no token is a kept workspace (destroy --keep-workspace) or a failed spawn: skipped
+    quietly. A directory that holds a token but whose own files can't be used (a bad name, a missing or
+    unreadable profile or token file, a profile that no longer exists) is skipped with a warning, so its
+    key is left off the gateway (fail closed) and one broken agent doesn't stop every render (review F12).
+    A profile that exists but doesn't validate is still fatal: that is the repo's, caught by install.sh."""
+    try:
+        if not d.is_dir() or not (d / "token").exists():
+            return None
+    except OSError as e:
+        warn(f"skipping {d}: {e}; its key is left off the gateway")
+        return None
+    skip = f"its key is left off the gateway (fix it, or: agentctl destroy {d.name})"
+    if not NAME_RE.match(d.name):
+        warn(f"skipping {d}: not a valid agent name; its key is left off the gateway (remove it by hand)")
+        return None
+    try:
+        profile = (d / "profile").read_text().strip()
+        token = (d / "token").read_text().strip()
+    except OSError as e:
+        warn(f"skipping agent {d.name}: {e}; {skip}")
+        return None
+    if not NAME_RE.match(profile):
+        warn(f"skipping agent {d.name}: invalid profile name {profile!r} in {d / 'profile'}; {skip}")
+        return None
+    if not (Path(profiles_dir) / f"{profile}.yaml").is_file():
+        warn(f"skipping agent {d.name}: its profile {profile} no longer exists in {profiles_dir}; {skip}")
+        return None
+    if not TOKEN_RE.match(token):
+        warn(f"skipping agent {d.name}: {d / 'token'} doesn't hold a valid token; {skip}")
+        return None
+    return d.name, profile, token
+
+
 def cmd_gateway(template, agents_dir, profiles_dir):
     llm_keys, mcp_keys, telegram_keys = [], [], []
-    for d in sorted(Path(agents_dir).iterdir()):
-        token_file, profile_file = d / "token", d / "profile"
-        # A directory with no token is a kept workspace (destroy --keep-workspace) or a failed spawn.
-        if not d.is_dir() or not token_file.exists():
+    try:
+        dirs = sorted(Path(agents_dir).iterdir())
+    except OSError as e:
+        die(f"{agents_dir}: {e}")
+    for d in dirs:
+        entry = agent_entry(d, profiles_dir)
+        if entry is None:
             continue
-        name = check(NAME_RE, d.name, "agent directory name")
-        profile = check(NAME_RE, profile_file.read_text().strip(), f"profile in {profile_file}")
+        name, profile, token = entry
         p = load_profile(Path(profiles_dir) / f"{profile}.yaml")
-        token = read_token(token_file)
         models = [p["model"]] + (["claude-*"] if p["claude"] else [])
         llm_keys.append({
             "key": token,

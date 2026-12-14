@@ -2,6 +2,7 @@
 # Test stub for sudo: logs its argv and runs nothing. `systemctl enable|disable --now UNIT` updates the
 # systemctl stub's state; `tee FILE` saves its stdin to $STUB_STATE/tee.stdin. With STUB_SUDO_STDOUT set
 # (a file), it prints that file and exits ${STUB_SUDO_RC:-0}: what `sudo -u agentplane agentctl ...` printed.
+# Flag fail-enable-once-UNIT (a file in $STUB_STATE): the next enable of UNIT fails.
 # With STUB_AGENTCTL set, agentctl calls run that fake instead (below).
 # shellcheck source=SCRIPTDIR/_log.sh
 source "$(dirname "$0")/_log.sh"
@@ -16,7 +17,13 @@ mkdir -p "$STUB_STATE/units"
 case "${args[0]:-}" in
   /usr/bin/systemctl)
     case "${args[1]:-}" in
-      enable)  touch "$STUB_STATE/units/${args[3]}" ;;
+      enable)
+        # flag fail-enable-once-UNIT: this enable fails (the start failed), once
+        if [[ -e "$STUB_STATE/fail-enable-once-${args[3]}" ]]; then
+          rm -f "$STUB_STATE/fail-enable-once-${args[3]}"
+          echo "Job for ${args[3]} failed (stub)" >&2; exit 1
+        fi
+        touch "$STUB_STATE/units/${args[3]}" ;;
       disable) rm -f "$STUB_STATE/units/${args[3]}" ;;
     esac ;;
   tee) cat >"$STUB_STATE/tee.stdin" ;;

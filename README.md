@@ -51,7 +51,7 @@ sudo ./install.sh --check   # show what would change (uses ./site; or pass --sit
 sudo ./install.sh
 # put secrets in /etc/agentplane/secrets/ (see site.example/secrets.README)
 sudo -u agentplane agentctl up
-sudo -u agentplane agentctl restore <backup.tar>       # when rebuilding
+# when rebuilding: restore /var/lib/agentplane by hand (agentctl backup/restore aren't built yet)
 ```
 
 Uninstall: `sudo ./uninstall.sh` (keeps `/var/lib/agentplane` unless you pass `--purge`).

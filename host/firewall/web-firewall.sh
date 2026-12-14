@@ -4,7 +4,10 @@
 #   web-firewall.sh            apply the rules (root)
 #   web-firewall.sh --check    exit 0 only if the rules from the last apply are all still in place (root;
 #                              the ExecStartPre of the gateway, resolver and agent units, ADR 0024)
-#   web-firewall.sh --dry-run  validate site.env and print the iptables-restore input; changes nothing
+#   web-firewall.sh --dry-run [SITE_ENV]
+#                              validate site.env (default /etc/agentplane/site.env) and print the
+#                              iptables-restore input; changes nothing (install.sh runs it on the site.env
+#                              it is about to install)
 #
 # Applying is atomic (ADR 0024): our chains are rebuilt in one `iptables-restore --noflush` commit, so a
 # failure anywhere leaves the previous rules in place, and there is never a moment with an empty chain.
@@ -15,7 +18,10 @@
 # The networks are created (and their options verified) by install.sh:
 #   ap-web:    br-ap-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE
 #   ap-sealed: br-ap-sealed, enable_icc=false, --ip-range $NET_SEALED_DYNAMIC_RANGE, --internal
-#   (IPv4 only; agents also run with --sysctl net.ipv6.conf.all.disable_ipv6=1)
+#   (IPv4 only: the networks have no IPv6 subnet, and ip6_guard below drops IPv6 from both bridges. Agents
+#   don't set net.ipv6.conf.all.disable_ipv6=1 (review F11: this line used to say they did). TODO: whether
+#   runsc accepts that sysctl is unverified; check before adding it to BASE_FLAGS, as agentplane:
+#   docker run --rm --runtime=runsc --network ap-web --sysctl net.ipv6.conf.all.disable_ipv6=1 <zc image> true)
 #
 # Trust model: no rule trusts a *source* address on an agent bridge. Agents can be assumed able to spoof
 # their source IP, so every ACCEPT is keyed on destination (+ port) or on conntrack state. The gateway and
@@ -42,13 +48,14 @@ JUMPS=(DOCKER-USER:br-ap-web:AP-WEB-EGRESS INPUT:br-ap-web:AP-WEB-INPUT
 die() { echo "agentplane-firewall: error: $*" >&2; exit 1; }
 
 MODE=apply
+USAGE="usage: web-firewall.sh [--check|--dry-run [SITE_ENV]]"
 case "${1:-}" in
   "") ;;
   --check) MODE=check ;;
-  --dry-run) MODE=dry-run ;;
-  *) die "usage: web-firewall.sh [--check|--dry-run]" ;;
+  --dry-run) MODE=dry-run; [[ $# -lt 2 ]] || SITE_ENV=$2 ;;
+  *) die "$USAGE" ;;
 esac
-(( $# <= 1 )) || die "usage: web-firewall.sh [--check|--dry-run]"
+if [[ $MODE == dry-run ]]; then (( $# <= 2 )) || die "$USAGE"; else (( $# <= 1 )) || die "$USAGE"; fi
 
 # our_rules: `iptables -S` of our chains, in a fixed order.
 our_rules() {

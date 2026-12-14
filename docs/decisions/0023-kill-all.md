@@ -1,6 +1,6 @@
 # 0023: `agentctl kill-all`, the emergency stop, and `agentctl resume`
 
-Date: 2026-12-14 · Status: accepted (built and tested with stubs; not yet run on the host)
+Date: 2026-12-14 · Status: accepted (built and tested with stubs; not yet run on the host). **Amended by 0027:** other commands hold a gateway-config lock, which kill-all never takes; they put deny-all back if kill-all ran during their apply.
 
 ## Context
 The architecture lists `kill-all` as "stop all agents and switch the gateway to deny-all". ADR 0011 makes it
