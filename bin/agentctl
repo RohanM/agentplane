@@ -54,7 +54,8 @@ usage: agentctl <command> [args]
                                (e.g. a new Claude token); keeps workspace, state and gateway token
   destroy <name> [--keep-workspace]
   attach <agent>               pi agents: join the agent's tmux session (pi's terminal UI); Ctrl-b d detaches
-  run <agent> [--json] < task  pi agents: one-shot task from stdin, output to stdout
+  run <agent> [--json] [--in <repo>] < task   pi agents: one-shot task from stdin, output to stdout;
+                               --in starts pi in /workspace/<repo> (loads its CLAUDE.md)
   push <agent> < files.tgz     unpack a gzipped tar from stdin into the agent's /workspace
   pull <agent> > files.tgz     the agent's /workspace as a gzipped tar on stdout (untrusted: ADR 0013)
   bundle-in <agent> <repo> < repo.bundle    clone a git bundle from stdin into /workspace/<repo>; if that's
