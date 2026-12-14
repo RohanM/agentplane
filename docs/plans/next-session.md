@@ -181,3 +181,7 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
   the reviewer rejects the work or tests fail, it isn't merged and goes to the operator.
 - **A2b (notification):** (a). A Telegram message through a new, generic `agentctl notify` (text sent via
   the gateway, so the token stays there). Only issue id, outcome and commit range; no agent-written text.
+- **A3:** (a), results stay in comments; amend ADR 0025. Addition: the Opus reviewer may add to the issue's
+  notes when there will be a next run and it should know something (notes go into its prompt). Plan: the
+  reviewer returns a delimited, size-limited note and the orchestrator appends it, never through argv
+  (TODO: check `bd` can take notes from a file). The implementer's own output never goes into notes.
