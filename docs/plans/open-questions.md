@@ -18,3 +18,20 @@ or step it blocks, and what is assumed meanwhile.
 4. **Size cap:** `bin/agent-fetch` refuses bundles over 512 MiB (`AGENT_FETCH_MAX_MB`). Assumed: fine.
 5. **Tags on re-send:** `bundle-in` into an existing clone updates only the operator's branches, not tags.
    Assumed: fine.
+
+## Tracker (step 5, merged)
+6. **bd sends anonymous usage metrics by default** (to gastownhall-eventsapi.com, keyed by a machine ID).
+   The scripts now set `DO_NOT_TRACK=1` and `bd metrics off`, but the subagent's first scratch `bd init`
+   on this host, before that was in place, appears to have sent one event (no issue data). FYI.
+7. **Off-host backup of the tracker:** a Dolt remote on the GitHub repo (`refs/dolt/data`, readable by
+   anyone who can read the repo), a JSONL export committed to the repo, or the host backups of Phase 6.
+   Assumed: local only (`bin/tasks backup sync`) for now.
+8. **What the orchestrator may take:** only issues you label `agent`. Assumed: yes, opt-in.
+
+## kill-all (step 4, merged)
+9. **After `resume`, agents stay stopped;** you bring each back with `agentctl recreate <agent>`.
+   Alternative: resume restarts the agents it stopped. Assumed: stay stopped.
+10. **SIGKILL at once, no grace period:** an agent's last state writes can be lost. Assumed: fine for an
+    emergency stop.
+11. **The gateway's admin (15000, localhost) and readiness (15021) ports** stay up under the deny-all
+    config (and the gateway itself is stopped anyway). Assumed: fine.

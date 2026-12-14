@@ -50,15 +50,18 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [ ] Wire the dev profile (step 2) to run it
 
 ### 4. Safety before unattended work
-- [~] `agentctl kill-all`: stop all agents, gateway to deny-all until explicitly resumed (ADR 0023) —
-  branch `kill-all`
+- [x] `agentctl kill-all` / `resume` (ADR 0023): kill file, SIGKILL agents and gateway, units disabled,
+  fixed deny-all gateway config; spawn/recreate/up refused until `resume`
+- [h] Try it on the host (checklist in ADR 0023)
 - [~] Review findings F1 (units fail open without the firewall), F2 (MCP allowlist renders as allow-all)
   and F3 (Telegram route without auth) (ADR 0024) — branch `review-f1-f3`
 - [ ] Review findings F4–F15 (next wave; several touch the same files as kill-all)
 
-### 5. Tracker on the host (ADR 0025) — branch `tracker`
-- [~] Beads (`bd`), pinned, installed for the operator; where its data lives and how it's backed up
-- [~] Seed it from this plan and `docs/architecture.md`'s open items
+### 5. Tracker on the host (ADR 0025) — merged
+- [x] `bin/tasks-setup` (pinned `bd`, metrics off, data in `~/.local/share/agentplane/tasks`, no hooks)
+  and `bin/tasks` (the wrapper)
+- [x] Seed: `lib/tasks/seed.json`, 46 issues with dependencies (merged steps seeded as closed)
+- [h] `bin/tasks-setup --seed`, then `bin/tasks ready --exclude-type epic`
 
 ### 6. Orchestrator for one task (next wave; needs 1 and 5)
 - [ ] A script run by the operator: take a ready task, spawn an agent, send the repo in, run the task,

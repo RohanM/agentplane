@@ -48,11 +48,9 @@
    ],
    "external_ref": "plan:1-send",
    "description": "A git bundle, cloned inside the container.",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch git-bundles.",
-   "metadata": {
-    "branch": "git-bundles"
-   }
+   "metadata": {}
   },
   {
    "key": "s1-out",
@@ -65,11 +63,9 @@
    ],
    "external_ref": "plan:1-fetch",
    "description": "Into a quarantine ref on the host, never touching the agent's .git.",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch git-bundles.",
-   "metadata": {
-    "branch": "git-bundles"
-   }
+   "metadata": {}
   },
   {
    "key": "s2",
@@ -94,11 +90,9 @@
    ],
    "external_ref": "plan:2-image",
    "description": "agentgateway is there for --validate-only.",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch dev-image.",
-   "metadata": {
-    "branch": "dev-image"
-   }
+   "metadata": {}
   },
   {
    "key": "s2-docs",
@@ -110,11 +104,9 @@
     "plan"
    ],
    "external_ref": "plan:2-docs",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch dev-image.",
-   "metadata": {
-    "branch": "dev-image"
-   }
+   "metadata": {}
   },
   {
    "key": "s3",
@@ -194,11 +186,9 @@
     "plan"
    ],
    "external_ref": "plan:4-kill-all",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch kill-all.",
-   "metadata": {
-    "branch": "kill-all"
-   }
+   "metadata": {}
   },
   {
    "key": "f1",
@@ -417,11 +407,9 @@
     "plan"
    ],
    "external_ref": "plan:5-install",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch tracker.",
-   "metadata": {
-    "branch": "tracker"
-   }
+   "metadata": {}
   },
   {
    "key": "s5-seed",
@@ -433,11 +421,9 @@
     "plan"
    ],
    "external_ref": "plan:5-seed",
-   "status": "in_progress",
+   "status": "closed",
    "notes": "In progress on branch tracker.",
-   "metadata": {
-    "branch": "tracker"
-   }
+   "metadata": {}
   },
   {
    "key": "s6",
