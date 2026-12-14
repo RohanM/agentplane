@@ -29,17 +29,25 @@ INFRA_USER="$(id -u):$(id -g)"
 
 # Image tags: the upstream version plus a hash of the image directory, so a change to a Dockerfile or a
 # copied file builds a new image (`up`/`spawn`), not only a version bump. Old images stay until pruned.
+# image_tag NAME VERSION [BUILD_ARG=VALUE...]: build args given here go into the hash too, so bumping any
+# pin in versions.env that the image uses also builds a new one. With none, the hash is the same as before.
 image_tag() {
-  local name=$1 version=$2 hash
-  hash=$(cd "$AP_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
-         | sha256sum | cut -c1-12)
+  local name=$1 version=$2 hash; shift 2
+  hash=$({ cd "$AP_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+           if (( $# )); then printf '%s\n' "$@"; fi; } | sha256sum | cut -c1-12)
   echo "agentplane/$name:$version-$hash"
 }
 GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION")
 DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION")
 GW_SECRETS=(opencode_go_api_key telegram_bot_token)
 ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION")
-PI_IMAGE=$(image_tag pi "$PI_VERSION")
+# The pi image's build args (ensure_pi_image), also hashed into its tag: it carries pins besides pi's own
+# (Node, Claude Code, agentgateway; ADR 0017, 0021).
+PI_BUILD_ARGS=("NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION"
+               "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256"
+               "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION" "AGENTGATEWAY_ASSET=$AGENTGATEWAY_ASSET"
+               "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256")
+PI_IMAGE=$(image_tag pi "$PI_VERSION" "${PI_BUILD_ARGS[@]}")
 AGENTS_DIR=$AP_HOME/agents
 ZC_UID=10001            # the images' agent user (zc, pi); agents never run as agentplane's uid
 HELPER_IMAGE=$ZC_IMAGE  # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own

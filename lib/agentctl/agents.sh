@@ -31,10 +31,7 @@ agent_kind() {
 agent_container() { case "$2" in pi) echo "pi-$1" ;; *) echo "zc-$1" ;; esac; }
 agent_unit()      { case "$2" in pi) echo "pi@$1" ;; *) echo "agent@$1" ;; esac; }
 
-ensure_pi_image() {
-  ensure_image "$PI_IMAGE" pi "NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION" \
-    "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256"
-}
+ensure_pi_image() { ensure_image "$PI_IMAGE" pi "${PI_BUILD_ARGS[@]}"; }
 
 ensure_zc_image() {
   ensure_image "$ZC_IMAGE" zeroclaw "BASE_IMAGE=$BASE_IMAGE" "ZEROCLAW_VERSION=$ZEROCLAW_VERSION" \
