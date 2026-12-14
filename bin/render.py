@@ -209,17 +209,58 @@ def telegram_key(name, token):
     return base64.b64encode(f"{name}:{token}".encode()).decode()
 
 
+def warn(msg):
+    print(f"render: warning: {msg}", file=sys.stderr)
+
+
+def agent_entry(d, profiles_dir):
+    """(name, profile, token) for an agent directory whose key belongs on the gateway, or None.
+
+    A directory with no token is a kept workspace (destroy --keep-workspace) or a failed spawn: skipped
+    quietly. A directory that holds a token but whose own files can't be used (a bad name, a missing or
+    unreadable profile or token file, a profile that no longer exists) is skipped with a warning, so its
+    key is left off the gateway (fail closed) and one broken agent doesn't stop every render (review F12).
+    A profile that exists but doesn't validate is still fatal: that is the repo's, caught by install.sh."""
+    try:
+        if not d.is_dir() or not (d / "token").exists():
+            return None
+    except OSError as e:
+        warn(f"skipping {d}: {e}; its key is left off the gateway")
+        return None
+    skip = f"its key is left off the gateway (fix it, or: agentctl destroy {d.name})"
+    if not NAME_RE.match(d.name):
+        warn(f"skipping {d}: not a valid agent name; its key is left off the gateway (remove it by hand)")
+        return None
+    try:
+        profile = (d / "profile").read_text().strip()
+        token = (d / "token").read_text().strip()
+    except OSError as e:
+        warn(f"skipping agent {d.name}: {e}; {skip}")
+        return None
+    if not NAME_RE.match(profile):
+        warn(f"skipping agent {d.name}: invalid profile name {profile!r} in {d / 'profile'}; {skip}")
+        return None
+    if not (Path(profiles_dir) / f"{profile}.yaml").is_file():
+        warn(f"skipping agent {d.name}: its profile {profile} no longer exists in {profiles_dir}; {skip}")
+        return None
+    if not TOKEN_RE.match(token):
+        warn(f"skipping agent {d.name}: {d / 'token'} doesn't hold a valid token; {skip}")
+        return None
+    return d.name, profile, token
+
+
 def cmd_gateway(template, agents_dir, profiles_dir):
     llm_keys, mcp_keys, telegram_keys = [], [], []
-    for d in sorted(Path(agents_dir).iterdir()):
-        token_file, profile_file = d / "token", d / "profile"
-        # A directory with no token is a kept workspace (destroy --keep-workspace) or a failed spawn.
-        if not d.is_dir() or not token_file.exists():
+    try:
+        dirs = sorted(Path(agents_dir).iterdir())
+    except OSError as e:
+        die(f"{agents_dir}: {e}")
+    for d in dirs:
+        entry = agent_entry(d, profiles_dir)
+        if entry is None:
             continue
-        name = check(NAME_RE, d.name, "agent directory name")
-        profile = check(NAME_RE, profile_file.read_text().strip(), f"profile in {profile_file}")
+        name, profile, token = entry
         p = load_profile(Path(profiles_dir) / f"{profile}.yaml")
-        token = read_token(token_file)
         models = [p["model"]] + (["claude-*"] if p["claude"] else [])
         llm_keys.append({
             "key": token,
