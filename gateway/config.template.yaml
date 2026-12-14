@@ -9,8 +9,8 @@
 # (never secrets/claude/). The env vars pass through agentctl's own environment (`docker -e NAME`), never
 # a command line or a file.
 #
-# @AGENT_LLM_KEYS@ and @AGENT_MCP_KEYS@ are replaced by agentctl with YAML flow lists, built from the
-# agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
+# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
+# built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
 # every MCP tool (ADR 0024). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
@@ -115,12 +115,21 @@ mcp:
   targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists. Backend auth:
   #   policies: {backendAuth: {key: {value: {file: /run/secrets/<name>}}}}
 
-# ---------------------------------------------------------------- Telegram :4100 (ADR 0007)
-# Agents use api_base_url=http://gateway:4100 and bot_token=000000:DUMMY. The gateway swaps in the real
-# token and allows only the methods listed. The token never appears in the gateway logs (only the dummy path does).
+# ---------------------------------------------------------------- Telegram :4100 (ADR 0007, 0024)
+# Agents use api_base_url=http://<name>:<agent token>@gateway:4100 and bot_token=000000:DUMMY. The gateway
+# swaps in the real token and allows only the methods listed. The token never appears in the gateway logs
+# (only the dummy path does).
+# Only agents whose profile has the Telegram channel (ZeroClaw) hold a key here (ADR 0024): ZeroClaw's
+# HTTP client sends the URL's userinfo as Authorization: Basic base64(<name>:<agent token>), which is the
+# key. pi agents and anything else on the agent networks get 401. A valid key's header is removed before
+# the request goes on to Telegram, and its user (the agent) appears in the access log.
 gateways:
   telegram:
     port: 4100
+    apiKey:
+      mode: strict
+      location: {header: {name: authorization, prefix: "Basic "}}
+      keys: @AGENT_TELEGRAM_KEYS@                # [] or [{key: base64(name:token), metadata: {user: name}}, ...]
 routes:
 - name: telegram-bot-api
   gateways: [telegram]

@@ -89,7 +89,8 @@ path = "/workspace"
 [channels.telegram.home]
 enabled = true
 bot_token = "000000:DUMMY"             # not validated client-side (TESTED); gateway route matches exactly this
-api_base_url = "http://gateway:4100"
+api_base_url = "http://${AGENT_NAME}:${AGENT_TOKEN}@gateway:4100"   # userinfo -> Authorization: Basic,
+                                       # the agent's key on the gateway's Telegram route (ADR 0024)
 approval_timeout_secs = 300            # Telegram approval timeout (default 120); unused under full autonomy
 mention_only = false
 

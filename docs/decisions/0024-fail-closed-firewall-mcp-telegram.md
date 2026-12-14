@@ -74,3 +74,47 @@ backend would have been open to every agent's key, with no change that looks sec
   sees and calls it. That settles the template's old TODO on the CEL variable: `apiKey.user`.
 - Adding a backend now needs allow rules too, or no agent can use it. That's the intended failure.
 - **TODO:** with several targets, tool names get the target's prefix; check what `mcp.tool.name` holds then.
+
+## F3: the Telegram route had no authentication
+
+### Context
+The gateway's Telegram listener (`:4100`) checked only the method allowlist. Any container on `ap-web` or
+`ap-sealed`, including pi agents, which have no Telegram channel, could call `getUpdates` and read (and
+consume) every update for the shared bot, send messages as the bot, and do so without attribution.
+Destroying an agent didn't revoke that.
+
+ZeroClaw v0.9.0's Telegram channel has no setting for extra headers. It builds every URL as
+`{api_base_url}/bot{bot_token}/{method}` (and `/file/bot…`), with `reqwest` 0.12.28. `reqwest` moves a
+URL's userinfo into an `Authorization: Basic` header (`RequestBuilder::new` calls `extract_authority`,
+`src/async_impl/request.rs`). ZeroClaw only checks that `api_base_url` parses as an http(s) URL with a host
+(`validate_http_base_url`).
+
+### Decision
+- Each ZeroClaw agent's config sets `api_base_url = "http://<name>:<agent token>@gateway:4100"`, so it sends
+  `Authorization: Basic base64(<name>:<agent token>)`. The bot token stays the dummy, and the path and
+  routes are unchanged.
+- The gateway's `telegram` listener has an `apiKey` policy, `mode: strict`, read from that header (prefix
+  `Basic `). Its keys are rendered by `render.py` (`@AGENT_TELEGRAM_KEYS@`), one per agent whose profile has
+  `channel: telegram`, with `metadata.user` = the agent's name. No key, a wrong key, or another agent's
+  token: 401. agentgateway removes the header after a successful check, so it never reaches Telegram.
+- Profiles must agree with the templates: `kind: zeroclaw` needs `channel: telegram` (its templates always
+  configure it), and `kind: pi` may not set a channel.
+
+Alternatives: the agent's token in the bot-token part of the path works too, but puts the agent's token in
+every access-log line (`http.path`). Restricting `:4100` by source address isn't possible: the firewall
+trusts no source address on the agent bridges (agents may spoof it).
+
+### Consequences
+- **Checked 2026-12-14** with the pinned agentgateway and ZeroClaw binaries against the phase 0 Telegram
+  mock: ZeroClaw (rendered `web` config) polled `getUpdates` and called `setMyCommands` through the gateway
+  as user `assistant`; the mock saw the real token and no `Authorization` header; no auth, the pi agent's
+  token, or a bearer header got 401; a disallowed method still got 403; the file route behaves the same; the
+  agent token appears in neither log; `zeroclaw config list` gives no warnings. A hot reload switched an
+  open listener to 401 for unauthenticated calls.
+- **Deploying:** a running ZeroClaw agent keeps its old `api_base_url` and gets 401 once the gateway has the
+  new config, until `agentctl recreate <agent>`, which renders its new config and applies the gateway
+  config. Telegram keeps unfetched updates for 24 hours, so nothing is lost in between.
+- The access log now names the agent behind each Telegram call (`agentgateway.user`).
+- **Still open:** every Telegram agent shares the one bot, so two of them could still read each other's
+  updates. Open question for the operator: one bot per agent, or at most one Telegram agent.
+- `kill-all` (ADR 0023, in progress) must also empty `@AGENT_TELEGRAM_KEYS@`, or Telegram keeps working.
