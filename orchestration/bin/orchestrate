@@ -306,7 +306,7 @@ fi
 agent_exists() { jq -e --arg n "$1" '.agents | map(.name) | index($n)' "$st" >/dev/null; }
 
 ID="" AGENT="" REVIEWER="" RUN_DIR="" LOG=/dev/null CLAIMED=0 SPAWNED=0 REV_SPAWNED=0 STEP=pick DONE=0
-FAIL_LABEL=1 RUN_PID="" BASE_SHA="" IMPL_HEAD="" REV_HEAD="" NONCE="" VERDICT="" CHECKS=""
+FAIL_LABEL=1 RUN_PID="" BASE_SHA="" IMPL_HEAD="" REV_HEAD="" NONCE="" VERDICT="" REV_CHECKS=""
 OUTCOME="" HOLD_CODE="" WHY="" DESTROY_FAILED=0 AGENT_STATE="not spawned" REV_STATE="not spawned" DSTATE=""
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$LOG" >&2; }
@@ -377,7 +377,7 @@ record_comment() {
     echo "agent: $AGENT_STATE"
     if [[ -n "$REVIEWER" ]]; then
       echo "reviewer: $REVIEWER (profile $REVIEW_PROFILE), $REV_STATE"
-      [[ -z "$VERDICT" ]] || echo "review: verdict $VERDICT, checks $CHECKS"
+      [[ -z "$VERDICT" ]] || echo "review: verdict $VERDICT, checks $REV_CHECKS"
       [[ ! -s "$RUN_DIR/review-result.txt" ]] || cat "$RUN_DIR/review-result.txt"
     fi
     echo
@@ -678,7 +678,7 @@ review() {
   if ! verdict=$(parse_review "$RUN_DIR/review.log" "$NONCE" "$work/note"); then
     hold no-verdict "the reviewer's output doesn't end with a well-formed verdict"; return
   fi
-  read -r VERDICT CHECKS <<<"$verdict"
+  read -r VERDICT REV_CHECKS <<<"$verdict"
   # The note is used only with a well-formed verdict, and only up to NOTE_MAX bytes.
   if [[ -s "$work/note" ]]; then
     if (( $(stat -c %s "$work/note") <= NOTE_MAX )); then
@@ -688,7 +688,7 @@ review() {
     fi
   fi
   [[ "$VERDICT" == approve ]] || { hold rejected "the reviewer rejected it"; return; }
-  [[ "$CHECKS" == pass ]] || { hold checks-failed "the reviewer approved it, but the checks failed"; return; }
+  [[ "$REV_CHECKS" == pass ]] || { hold checks-failed "the reviewer approved it, but the checks failed"; return; }
   [[ -n "$REV_HEAD" ]] || { hold review-failed "the reviewer's task/$ID wasn't fetched"; return; }
   if ! git -C "$REPO_DIR" merge-base --is-ancestor "$IMPL_HEAD" "$REV_HEAD"; then
     hold rewritten "the reviewer's task/$ID doesn't contain the implementer's commits"; return

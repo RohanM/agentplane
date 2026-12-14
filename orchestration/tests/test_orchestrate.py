@@ -352,11 +352,11 @@ class Orchestrate(OrchestrateBase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         agent, rev = f"t-{i}", f"r-{i}"
         self.assertEqual(self.agentctl_calls(), [
-            ["status"], ["spawn", "pi-dev", agent], ["bundle-in", agent, "agentplane"], ["status"],
+            ["status", "--json"], ["spawn", "pi-dev", agent], ["bundle-in", agent, "agentplane"], ["status"],
             ["run", agent, "--in", "agentplane"], ["bundle-out", agent, "agentplane"], ["destroy", agent],
-            ["status"], ["spawn", "pi-claude", rev], ["bundle-in", rev, "agentplane"], ["status"],
+            ["status", "--json"], ["spawn", "pi-claude", rev], ["bundle-in", rev, "agentplane"], ["status"],
             ["run", rev, "--in", "agentplane"], ["bundle-out", rev, "agentplane"], ["destroy", rev],
-            ["status"], ["notify"]])
+            ["status", "--json"], ["notify"]])
         self.assert_no_issue_text_in_argv()
         impl, reviewed = self.head(f"refs/agents/{agent}/task/{i}"), self.head(f"refs/agents/{rev}/task/{i}")
         # main fast-forwarded to the reviewed branch: the implementer's commit and the reviewer's fix
@@ -451,7 +451,7 @@ class Orchestrate(OrchestrateBase):
     def test_terminated_during_review(self):
         self.set("fake-review", "sleep")
         i = self.new()
-        proc = subprocess.Popen([str(self.op / "bin" / "orchestrate")], env=self.env, stdout=subprocess.PIPE,
+        proc = subprocess.Popen([str(self.op / "orchestration" / "bin" / "orchestrate")], env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         for _ in range(300):
             if (self.stub / "review-prompt.received").exists():
