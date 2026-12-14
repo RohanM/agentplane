@@ -26,6 +26,11 @@ cmd_down() {
 }
 
 cmd_status() {
+  case "$*" in
+    "")     ;;
+    --json) status_json; return ;;
+    *)      die "usage: agentctl status [--json]" ;;
+  esac
   kill_banner
   local u
   for u in gateway resolver; do
@@ -51,6 +56,30 @@ cmd_status() {
   fi
   # A container can stop between `ps` and `stats`; that's not an error here.
   docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${ids[@]}" 2>/dev/null || true
+}
+
+# status --json: the same state for scripts (orchestration, ADR 0028), one JSON object built by render.py
+# status-json from tab-separated lines. Agents are every name kill-all would find (directories, containers,
+# units), so a half-made agent counts as existing. Fails if docker can't be asked: "no agents" must not be
+# a guess. No `docker stats`: that's for people (plain status, ps).
+status_json() {
+  local name kind c prof complete unit running since=-
+  killed && since=$(killed_since)
+  docker ps -q --filter label=agentplane=1 >/dev/null || die "docker can't be asked"
+  {
+    for name in gateway resolver; do
+      printf 'service\t%s\t%s\n' "$name" "$(systemctl is-active "agentplane-$name.service" 2>/dev/null || true)"
+    done
+    while read -r name; do
+      [[ "$name" =~ $NAME_RE ]] || continue
+      kind=$(agent_kind "$name"); c=$(agent_container "$name" "$kind")
+      prof=$(cat "$AGENTS_DIR/$name/profile" 2>/dev/null || echo -)
+      complete=false; [[ -e "$AGENTS_DIR/$name/token" ]] && complete=true
+      unit=$(systemctl is-active "agentplane-$(agent_unit "$name" "$kind").service" 2>/dev/null || true)
+      running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null) || running=absent
+      printf 'agent\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$complete" "$unit" "$c" "$running"
+    done < <(kill_agent_names | LC_ALL=C sort -u)
+  } | render status-json "$AP_OPT/profiles" "$since"
 }
 
 # ps: one row per agent (ADR 0014). Read-only. bash gathers docker's view, the gateway's budget status

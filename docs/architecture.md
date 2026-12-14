@@ -193,7 +193,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 
 | Command | Action |
 |---|---|
-| `agentctl status` | gateway and agent containers, RAM, uptime |
+| `agentctl status [--json]` | gateway and agent containers, RAM, uptime; `--json`: the same state for scripts (kill switch, units, agents, installed profiles, the name rule; ADR 0028) |
 | `agentctl ps` | per agent, now: state, CPU, memory, context size, tokens and cost today, budget used (ADR 0014) |
 | `agentctl up [gateway\|<agent>]` / `down …` | start or stop; agents keep running across a gateway restart (ADR 0016) |
 | `agentctl reload` | re-render and hot-apply the gateway config (keys, budgets, model prices), no restart (ADR 0016) |

@@ -10,6 +10,7 @@ templates need no quoting or escaping.
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir>
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
+  status-json    <profiles-dir> <killed-since|->       agentctl status --json (states on stdin; ADR 0028)
 """
 import base64
 import json
@@ -522,9 +523,34 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
         print(n)
 
 
+def cmd_status_json(profiles_dir, killed_since):
+    """agentctl status --json (ADR 0028): the stack's state for scripts, one JSON object on stdout.
+    stdin, tab-separated, from agentctl: `service NAME UNIT_STATE` and
+    `agent NAME KIND PROFILE COMPLETE UNIT_STATE CONTAINER RUNNING` (PROFILE `-` if unknown; RUNNING
+    true, false or absent). killed_since: the kill switch's time, or `-` when it isn't set.
+    The contract (schema 1) is in ADR 0028: fields may be added, never renamed or removed."""
+    services, agents = {}, []
+    for line in sys.stdin.read().splitlines():
+        f = line.split("\t")
+        if f[0] == "service" and len(f) == 3 and f[1] in ("gateway", "resolver"):
+            services[f[1]] = {"unit": f[2] or "unknown"}
+        elif f[0] == "agent" and len(f) == 8 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi"):
+            _, name, kind, prof, complete, unit, container, running = f
+            agents.append({"name": name, "kind": kind, "profile": prof if NAME_RE.match(prof) else None,
+                           "complete": complete == "true", "unit": unit or "unknown", "container": container,
+                           "state": {"true": "running", "false": "stopped"}.get(running, "absent")})
+    profiles = sorted(p.stem for p in Path(profiles_dir).glob("*.yaml") if NAME_RE.match(p.stem))
+    killed = killed_since != "-"
+    json.dump({"schema": 1, "killed": killed, "killed_since": killed_since if killed else None,
+               "name_pattern": NAME_RE.pattern, "profiles": profiles, "services": services, "agents": agents},
+              sys.stdout, indent=2)
+    print()
+
+
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
             "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 3),
-            "ps": (cmd_ps, 6)}
+            "ps": (cmd_ps, 6),
+            "status-json": (cmd_status_json, 2)}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:
