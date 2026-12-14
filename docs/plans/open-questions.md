@@ -43,3 +43,16 @@ or step it blocks, and what is assumed meanwhile.
     Assumed: one Telegram agent.
 13. **Stopping or restarting the firewall unit now stops or restarts every agent and the gateway**
     (fail closed). Re-apply rules with `systemctl reload agentplane-firewall` instead. FYI.
+
+## Tests (step 3, branch `tests`, being updated for the merged code)
+14. **Archived Phase 0 scripts** (`docs/phase0/`) fail shellcheck (SC2164) and are excluded from the
+    suite. Assumed: keep them excluded, since they're a record and not run.
+15. **`install.sh` copies `tests/` to `/opt/agentplane`**, stubs included (inert: they refuse to run
+    without their state dir and aren't on any PATH). Assumed: leave it; excluding is a one-line change.
+16. **`bin/claude-token` may store a truncated token** if `claude setup-token` wraps the token across
+    lines. Whether it does is unverified: run `bin/claude-token` in an 80-column terminal and compare the
+    stored token's length with what was printed. Assumed: fix after that check (an expected-failure test
+    marks it).
+17. **Helper containers** (one-shot chown/wipe, config validation) have no memory or pids limits. They
+    have the base hardening and `--network none`, and the invariant covers agent containers only.
+    Assumed: add limits anyway when convenient.

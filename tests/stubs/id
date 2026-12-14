@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Test stub for id: `id -un` answers $STUB_USER (default agentplane); everything else is the real id.
+if [[ "$*" == -un ]]; then echo "${STUB_USER:-agentplane}"; else exec /usr/bin/id "$@"; fi
