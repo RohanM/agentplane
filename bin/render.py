@@ -75,6 +75,16 @@ def load_catalog():
     return {"providers": providers}
 
 
+def section(p, key, where):
+    """A profile section that must be a mapping when present; absent or null is {}."""
+    value = p.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        die(f"{where}: {key} must be a mapping, not {type(value).__name__}")
+    return value
+
+
 def load_profile(path):
     path = Path(path)
     try:
@@ -95,9 +105,9 @@ def load_profile(path):
     pids = p.get("pids")
     if not isinstance(pids, int) or not 16 <= pids <= 4096:
         die(f"{where}: pids must be an integer from 16 to 4096")
-    model = check(MODEL_RE, (p.get("models") or {}).get("model"), f"{where}: models.model")
+    model = check(MODEL_RE, section(p, "models", where).get("model"), f"{where}: models.model")
     # ADR 0015: a daily USD budget (the guard), and a token budget as the backstop in case pricing fails.
-    budget = p.get("budget") or {}
+    budget = section(p, "budget", where)
     usd = budget.get("usd_per_day")
     if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd <= 1000:
         die(f"{where}: budget.usd_per_day must be a number above 0, at most 1000")
@@ -108,7 +118,7 @@ def load_profile(path):
     if model not in load_catalog()["providers"].get(GO_PROVIDER, {}).get("models", {}):
         die(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); add it (ADR 0015)")
 
-    claude = p.get("claude_code") or {}
+    claude = section(p, "claude_code", where)
     # A real YAML boolean only: the string "false" is truthy in Python and would enable Claude.
     enabled = claude.get("enabled", False)
     if not isinstance(enabled, bool):
@@ -123,8 +133,13 @@ def load_profile(path):
         claude_model = check(MODEL_RE, claude.get("model"), f"{where}: claude_code.model")
         if not claude_model.startswith("claude-"):
             die(f"{where}: claude_code.model must be a claude-* model, e.g. claude-opus-5-5")
-    claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry")
-                    for t in claude.get("allowed_tools") or []]
+    tools = claude.get("allowed_tools")
+    if tools is None:
+        tools = []
+    if not isinstance(tools, list):
+        # A string would be iterated character by character, each one passing the pattern.
+        die(f"{where}: claude_code.allowed_tools must be a list, not {type(tools).__name__}")
+    claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry") for t in tools]
 
     # ADR 0024: the gateway's Telegram route accepts only agents whose profile has the Telegram channel.
     # The ZeroClaw templates always configure it, and pi has no Telegram channel, so the two must agree.
