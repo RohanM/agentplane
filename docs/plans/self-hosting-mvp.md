@@ -30,10 +30,12 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [h] Deploy what's on main: `install.sh`; `bin/claude-token`; `spawn pi-claude`; `run`; `recreate pi`
   and `recreate assistant` (ADR 0017, 0019 checks)
 
-### 1. Git in and out of agents (ADR 0020) — branch `git-bundles`
-- [~] Send a repo into an agent's workspace with its history (a bundle, cloned inside the container)
-- [~] Fetch the agent's commits back as a bundle, into `refs/agents/<agent>/*` on the host, never
-  touching the agent's `.git`
+### 1. Git in and out of agents (ADR 0020) — merged
+- [x] `agentctl bundle-in <agent> <repo> < x.bundle`: clone (or update `refs/remotes/operator/*`) inside
+  the container
+- [x] `agentctl bundle-out <agent> <repo> > x.bundle`, and `bin/agent-fetch <agent> <repo>` (run by you):
+  verify, fsck in a scratch repo, then fetch into `refs/agents/<agent>/*`
+- [h] Try it on the host (checklist in ADR 0020)
 
 ### 2. A dev profile that can test agentplane (ADR 0021) — merged (cfb460c)
 - [x] The shared pi image gains `shellcheck`, `python3-yaml` and the pinned `agentgateway` (`agw-validate`);
