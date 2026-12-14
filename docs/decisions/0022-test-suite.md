@@ -87,6 +87,7 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   - Helper containers (`agent_chown`, `agent_wipe`, the config checks, and the gateway and resolver
     validation runs) have the base hardening and `--network none`. They have no `--memory` or
     `--pids-limit`, except the config checks, which use the agent's limits. They're short-lived, but
-    the invariant in CLAUDE.md only covers agent containers.
+    the invariant in CLAUDE.md only covers agent containers. **Fixed** (ADR 0031): they get
+    `HELPER_LIMITS`, and the invariant checks now require `--memory` and `--pids-limit` on every `run`.
   - A gateway config that fails validation in `reload` leaves `config.yaml.new` behind (the next
     render overwrites it).

@@ -62,7 +62,7 @@ apply_gateway_config() {
   install -d -m 0700 "$GW_DIR"
   write_gw_resolv
   render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
-  gw_docker run --rm --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
+  gw_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
     --validate-only >/dev/null || die "gateway config failed validation (see above)"
   if [[ "${1:-}" == --no-reload ]] || ! gateway_running; then
     mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
