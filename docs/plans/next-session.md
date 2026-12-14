@@ -167,3 +167,9 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
 
 - **A1:** (a). One Telegram agent for good: `assistant` is the chat front door; other agents are reached
   through agentctl or the orchestrator. No code change (the one-agent check stays).
+- **Boundary (raised by the operator during A2):** draw a line between agentplane (runs sandboxed agents:
+  agentctl, gateway, profiles, bundles, kill switch) and orchestration (tracker, orchestrate, review
+  states, pipelines). Same repo for now. Orchestration uses only `agentctl` and `agent-fetch`; agentplane
+  knows nothing about issues or tasks. To plan: a short ADR; move the orchestration files into their own
+  directory; before step 7, machine-readable agentctl status, and the project-specific prompt and repo
+  name in config; a separate repo once a second project or orchestrator needs it.
