@@ -189,3 +189,4 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
   tracker data doesn't go into it (no Dolt remote on GitHub, no committed JSONL export).
 - **A5:** (a). Leave the Telegram token as a container env var.
 - **A6:** (b). Leave `agentctl run` output unfiltered (F14 accepted; record it in ADR 0027).
+- **A7:** (a), for now. Agents stay stopped after `resume`; SIGKILL with no grace period.
