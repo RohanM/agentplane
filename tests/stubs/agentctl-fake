@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Test fake of agentctl for bin/orchestrate's tests (ADR 0026), run by the sudo stub when STUB_AGENTCTL
+# points here. Not a stub of docker: it plays the subcommands orchestrate uses, with real git, an agent
+# being a directory $STUB_STATE/agents/<name>/ with its "workspace". Names are checked with agentctl's regex.
+# Behaviour, from files in $STUB_STATE:
+#   fake-run      what `run` does: ok (default: commits on task/<id> and on another branch, prints a
+#                 summary with terminal escapes), nocommit, fail (exit 5), sleep (sleeps 300 s), big (20 kB)
+#   fake-fail     a subcommand that fails: spawn (after creating the agent, like a half-made spawn) or destroy
+#   fake-killed   status shows the kill switch banner (ADR 0023)
+# The prompt `run` got is saved to $STUB_STATE/prompt.received.
+set -euo pipefail
+NAME_RE='^[a-z][a-z0-9-]{0,30}$'
+S=${STUB_STATE:?}
+A=$S/agents
+mkdir -p "$A"
+die() { echo "agentctl: $*" >&2; exit 1; }
+name() { [[ "$1" =~ $NAME_RE ]] || die "invalid name: $1"; }
+flag() { [[ -e "$S/$1" ]] && cat "$S/$1"; }
+cmd=${1:-}; shift || true
+case "$cmd" in
+  status)
+    [[ -z "$(flag fake-killed || true)" ]] || echo "*** KILLED since 2026-12-14T00:00:00Z: agentctl resume"
+    printf '%-10s unit %s\n' gateway active resolver active
+    for d in "$A"/*/; do [[ -d "$d" ]] || continue; printf '%-10s unit active (pi agent)\n' "$(basename "$d")"; done ;;
+  spawn)
+    [[ $# -eq 2 ]] || die "usage"; name "$1"; name "$2"
+    [[ ! -e "$A/$2" ]] || die "agent $2 already exists"
+    mkdir -p "$A/$2/workspace"
+    [[ "$(flag fake-fail || true)" != spawn ]] || die "spawn of $2 failed part-way (fake)"
+    echo "agentctl: $2 up" ;;
+  bundle-in)
+    [[ $# -eq 2 ]] || die "usage"; name "$1"; name "$2"
+    [[ -d "$A/$1" ]] || die "pi-$1 isn't running"
+    r=$A/$1/workspace/$2
+    cat >"$A/$1/in.bundle"
+    git init -q -b main "$r"
+    git -C "$r" fetch -q --update-head-ok "$A/$1/in.bundle" '+refs/heads/*:refs/heads/*'
+    git -C "$r" reset -q --hard
+    git -C "$r" config user.name "$1"; git -C "$r" config user.email "$1@agentplane.invalid"
+    rm "$A/$1/in.bundle"
+    echo "cloned into /workspace/$2, on $(git -C "$r" branch --show-current)" ;;
+  run)
+    [[ $# -eq 3 && "$2" == --in ]] || die "usage: agentctl run <agent> [--json] [--in <repo>] < task.md"
+    name "$1"; name "$3"
+    [[ ! -t 0 ]] || die "give the task on stdin"
+    r=$A/$1/workspace/$3
+    [[ -d "$r" ]] || die "pi-$1 has no /workspace/$3"
+    cat >"$S/prompt.received"
+    case "$(flag fake-run || echo ok)" in
+      ok)
+        id=$(sed -n 's/^You are an agent working on one task from agentplane.s tracker: issue \(.*\)\.$/\1/p' \
+               "$S/prompt.received")
+        git -C "$r" switch -q -c "task/$id"
+        echo change >>"$r/f"; git -C "$r" add f; git -C "$r" commit -qm $'agent commit \e[31mred\e[0m'
+        git -C "$r" switch -q -c extra; git -C "$r" commit -q --allow-empty -m extra
+        echo "working" >&2
+        # shellcheck disable=SC2016  # the summary carries shell syntax on purpose: it must never be run
+        printf 'Summary: changed f.\n\e]0;evil-title\aTests: pass\n$(touch pwned) `id`\n' ;;
+      nocommit) echo "nothing to do" ;;
+      fail) echo "pi crashed" >&2; exit 5 ;;
+      sleep) echo "starting"; echo $$ >"$S/run.pid"; exec /bin/sleep 300 ;;   # same pid after exec
+      big) head -c 20000 /dev/zero | tr '\0' x; printf '\nFINAL LINE\n' ;;
+    esac ;;
+  bundle-out)
+    [[ $# -eq 2 ]] || die "usage"; name "$1"; name "$2"
+    git -C "$A/$1/workspace/$2" bundle create -q - --branches ;;
+  destroy)
+    [[ $# -ge 1 && $# -le 2 ]] || die "usage"; name "$1"
+    [[ -d "$A/$1" ]] || die "no such agent: $1"
+    [[ "$(flag fake-fail || true)" != destroy ]] || die "destroy failed (fake)"
+    case "${2:-}" in
+      "") rm -rf "${A:?}/$1" ;;
+      --keep-workspace) mkdir -p "$S/kept"; mv "$A/$1/workspace" "$S/kept/$1"; rm -rf "${A:?}/$1" ;;
+      *) die "unknown option: $2" ;;
+    esac
+    echo "agentctl: agent $1 destroyed" ;;
+  *) die "fake: unexpected subcommand: $cmd" ;;
+esac

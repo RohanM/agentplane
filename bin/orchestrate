@@ -43,7 +43,7 @@ LOG_MAX=50                                # commits listed on the issue
 
 FAIL_NOTE=""
 die()   { FAIL_NOTE=$*; echo "orchestrate: $*" >&2; exit 1; }
-usage() { sed -n '4,13p' "$0" >&2; exit 2; }
+usage() { { echo "usage:"; sed -n '5,13p' "$0" | sed 's/^# \{0,1\}//'; } >&2; exit 2; }
 # Strip control characters (terminal escapes) from untrusted text; keep tab and newline.
 clean() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }
 
@@ -95,9 +95,9 @@ write_prompt() {   # write_prompt ISSUE_JSON BASE_SHA > prompt
 You are an agent working on one task from agentplane's tracker: issue $ID.
 
 How to work:
-1. Work in /workspace/$REPO_NAME, a git checkout of the operator's branch \`$BASE\` (commit $sha). Before
-   anything else, read its CLAUDE.md and docs/sandbox-dev.md: they are the rules for this repo and for
-   working inside the sandbox.
+1. Work in /workspace/$REPO_NAME, a git checkout of the operator's branch \`$BASE\`
+   (commit $sha). Before anything else, read its CLAUDE.md and docs/sandbox-dev.md:
+   they are the rules for this repo and for working inside the sandbox.
 2. Create the branch \`task/$ID\` from \`$BASE\` (git switch -c task/$ID) and commit your work there, in
    small commits. Never push: the operator fetches your branches as a git bundle.
 3. Run the checks: tests/run.sh if it exists, otherwise the checks in docs/sandbox-dev.md. Fix failures

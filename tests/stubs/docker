@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test stub for docker: logs its argv, keeps a little container state under $STUB_STATE, runs nothing.
 # State: containers/<name> holds "true" or "false" (running). Flags (files in $STUB_STATE): no-images
-# (image inspect fails), ps-fails, kill-ignored, kill-on-create, bad-models (pi lists no models), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a
+# (image inspect fails), ps-fails, kill-ignored, kill-on-create, bad-models (pi lists no models), no-repo-dir (run --in: the repo dir is missing), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a
 # reload), gateway-log (extra `docker logs ap-gateway` output). Unknown verbs exit 99, so a new docker
 # usage in agentctl shows up in the tests.
 # shellcheck source=SCRIPTDIR/_log.sh
@@ -43,6 +43,8 @@ case "${1:-}" in
       printf 'provider       model\nopencode-go    %s    128K\nclaude-bridge  %s    200K\n' "$last" "$last"
     fi ;;
   exec)
+    # flag no-repo-dir: `test -d /workspace/<repo>` (agentctl run --in) fails
+    if [[ "${3:-}" == test && -e "$S/no-repo-dir" ]]; then exit 1; fi
     if [[ "${2:-}" == -i && "${3:-}" == ap-gateway ]]; then
       cat >"${STUB_GW_DIR:?}/config.yaml"   # the container's /data is the host's gateway directory
     elif [[ "${2:-}" == -i ]]; then
