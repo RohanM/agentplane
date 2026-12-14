@@ -35,3 +35,11 @@ or step it blocks, and what is assumed meanwhile.
     emergency stop.
 11. **The gateway's admin (15000, localhost) and readiness (15021) ports** stay up under the deny-all
     config (and the gateway itself is stopped anyway). Assumed: fine.
+
+## Review F1–F3 (step 4, merged)
+12. **Several Telegram agents on one bot:** two agents polling one bot steal each other's updates, so the
+    gateway now refuses a second Telegram agent (commit aadd5d6, revertible). Long term: one bot per
+    agent (a BotFather bot and a secret each, a route per agent), or keep one Telegram agent?
+    Assumed: one Telegram agent.
+13. **Stopping or restarting the firewall unit now stops or restarts every agent and the gateway**
+    (fail closed). Re-apply rules with `systemctl reload agentplane-firewall` instead. FYI.

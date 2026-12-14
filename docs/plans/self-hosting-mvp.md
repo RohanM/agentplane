@@ -53,8 +53,10 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [x] `agentctl kill-all` / `resume` (ADR 0023): kill file, SIGKILL agents and gateway, units disabled,
   fixed deny-all gateway config; spawn/recreate/up refused until `resume`
 - [h] Try it on the host (checklist in ADR 0023)
-- [~] Review findings F1 (units fail open without the firewall), F2 (MCP allowlist renders as allow-all)
-  and F3 (Telegram route without auth) (ADR 0024) — branch `review-f1-f3`
+- [x] Review findings F1–F3 (ADR 0024): units `Requires=` the firewall and check its rules before
+  starting; atomic firewall apply; MCP tools denied by default; Telegram route needs the agent's key
+  (ZeroClaw only), and at most one Telegram agent for now
+- [h] Deploy and check on the host (checklist in ADR 0024); `recreate assistant` for the Telegram auth
 - [ ] Review findings F4–F15 (next wave; several touch the same files as kill-all)
 
 ### 5. Tracker on the host (ADR 0025) — merged
