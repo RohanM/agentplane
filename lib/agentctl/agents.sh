@@ -47,7 +47,7 @@ agent_mounts() {
 agent_chown() {
   local mounts
   mapfile -t mounts < <(agent_mounts "$1" workspace state)
-  docker run --rm "${BASE_FLAGS[@]}" --network none --user 0 --cap-add CHOWN "${mounts[@]}" \
+  docker run --rm "${BASE_FLAGS[@]}" "${HELPER_LIMITS[@]}" --network none --user 0 --cap-add CHOWN "${mounts[@]}" \
     --entrypoint chown "$HELPER_IMAGE" "$ZC_UID:$ZC_UID" /a/workspace /a/state
 }
 
@@ -56,7 +56,7 @@ agent_wipe() {
   local dir=$1 s mounts paths=(); shift
   mapfile -t mounts < <(agent_mounts "$dir" "$@")
   for s in "$@"; do paths+=("/a/$s"); done
-  docker run --rm "${BASE_FLAGS[@]}" --network none --user "$ZC_UID:$ZC_UID" "${mounts[@]}" \
+  docker run --rm "${BASE_FLAGS[@]}" "${HELPER_LIMITS[@]}" --network none --user "$ZC_UID:$ZC_UID" "${mounts[@]}" \
     --entrypoint /bin/sh "$HELPER_IMAGE" -c 'chmod -R u+rwX "$@" 2>/dev/null; find "$@" -mindepth 1 -delete' sh "${paths[@]}"
 }
 

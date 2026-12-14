@@ -23,6 +23,11 @@ load_site() {
 # Hardening shared by every container agentplane runs (agents add their own limits on top).
 BASE_FLAGS=(--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-privileges
             --tmpfs /tmp --label agentplane=1)
+# Limits for the one-shot helper containers (agent_chown, agent_wipe, the gateway's and resolver's config
+# validation): short-lived, but limited like everything else (open question 17). The size of the
+# gateway's own limits, which run the same binary; agent config checks use the agent's limits instead.
+# TODO: confirm on the host that a wipe of a large workspace and agentgateway --validate-only fit.
+HELPER_LIMITS=(--memory 256m --memory-swap 256m --pids-limit 256)
 # Infrastructure containers run as the agentplane user's own uid/gid: they can read the group-agentplane
 # secret files they're given and write their own state and logs, and are never root.
 INFRA_USER="$(id -u):$(id -g)"

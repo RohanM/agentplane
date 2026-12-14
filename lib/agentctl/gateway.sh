@@ -62,7 +62,7 @@ apply_gateway_config() {
   install -d -m 0700 "$GW_DIR"
   write_gw_resolv
   render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
-  gw_docker run --rm --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
+  gw_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
     --validate-only >/dev/null || die "gateway config failed validation (see above)"
   if [[ "${1:-}" == --no-reload ]] || ! gateway_running; then
     mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
@@ -87,8 +87,8 @@ apply_gateway_config() {
 # gw_docker run|create ARGS...: docker with the gateway's hardening, mounts and secret env. Secret values
 # pass through this process's environment (-e NAME), never on a command line. Docker keeps them in the
 # container's config, which `docker inspect ap-gateway` shows to the docker group (review F10, ADR 0027):
-# the token goes into a route path through $ENV (ADR 0008). TODO: whether a path rewrite can read a file
-# instead (would keep it out of docker inspect); try it with the pinned binary.
+# the token goes into a route path through $ENV (ADR 0008). Accepted by the operator (ADR 0027, F10):
+# agentplane can read the secret file anyway, so reading it from a file instead isn't pursued.
 gw_docker() {
   local verb=$1; shift
   SESSION_KEY=$(<"$GW_DIR/session_key") TELEGRAM_BOT_TOKEN=$(<"$SECRETS/telegram_bot_token") \

@@ -12,7 +12,7 @@ up_resolver() {
   load_site
   ensure_image "$DNS_IMAGE" resolver "${DNS_BUILD_ARGS[@]}"
   install -d -m 0750 "$DNS_LOG"
-  dns_docker run --rm --network none --entrypoint blocky "$DNS_IMAGE" validate --config /config/blocky.yml \
+  dns_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint blocky "$DNS_IMAGE" validate --config /config/blocky.yml \
     >/dev/null || die "resolver config failed validation (see above)"
   down_one resolver
   # Port 53 as a non-root user: allow unprivileged binds from 53 up, in this container's netns only.

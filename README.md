@@ -29,7 +29,7 @@ its own subscription token (ADR 0009).
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing agentplane (ADR 0021, `docs/sandbox-dev.md`). |
 | `orchestration/` | **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`) and back as `refs/agents/t-<id>/*` for review (ADR 0026); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`; seed in `seed.json`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
-| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. Host smoke tests (`smoke.sh`): not written yet. |
+| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |
 
 ## What lives where
@@ -50,6 +50,7 @@ sudo ./install.sh --check   # show what would change (uses ./site; or pass --sit
 sudo ./install.sh
 # put secrets in /etc/agentplane/secrets/ (see site.example/secrets.README)
 sudo -u agentplane agentctl up
+sudo tests/smoke.sh               # host smoke tests (safe on a live plane; --list)
 # when rebuilding: restore /var/lib/agentplane by hand (agentctl backup/restore aren't built yet)
 ```
 

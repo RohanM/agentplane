@@ -172,9 +172,12 @@ create_dirs() {
 
 install_files() {
   log "Repo files -> $AP_OPT (root-owned, read-only to $AP_USER)"
-  # orchestration/ isn't agentplane: it runs from the operator's clone, never from $AP_OPT (ADR 0028).
-  run rsync -a --delete --chown=root:root --chmod=D755,F644 \
-    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ \
+  # Only what agentctl needs at runtime. Not the tests (run from a clone: tests/run.sh, and tests/smoke.sh
+  # as root, ADR 0031), orchestration/ (not agentplane: it runs from the operator's clone, ADR 0028), nor
+  # Claude Code's local state and worktrees (.claude/). --delete-excluded removes them from an install made
+  # before they were excluded.
+  run rsync -a --delete --delete-excluded --chown=root:root --chmod=D755,F644 \
+    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ --exclude /tests --exclude /.claude \
     --exclude /orchestration \
     "$REPO_DIR/" "$AP_OPT/"
   run chmod 0755 "$AP_OPT/bin/agentctl"
