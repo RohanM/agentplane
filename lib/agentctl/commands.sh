@@ -15,6 +15,7 @@ infra_targets() {
 cmd_up() {
   local targets t
   targets=$(infra_targets "${1:-}")
+  [[ " $targets " != *" gateway "* ]] || refuse_if_killed "up gateway"
   for t in $targets; do "up_$t"; done
 }
 
@@ -25,6 +26,7 @@ cmd_down() {
 }
 
 cmd_status() {
+  kill_banner
   local u
   for u in gateway resolver; do
     printf '%-10s unit %s\n' "$u" "$(systemctl is-active "agentplane-$u.service" 2>/dev/null || true)"
@@ -57,6 +59,7 @@ cmd_status() {
 # asked from in there, with a fixed command; a gateway image without curl falls back to the log.
 cmd_ps() {
   [[ $# -eq 0 ]] || die "usage: agentctl ps"
+  kill_banner
   local tmp t name kind c prof running
   tmp=$(mktemp -d)
   # shellcheck disable=SC2064  # expand $tmp now

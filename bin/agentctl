@@ -36,6 +36,8 @@ source "$AP_OPT/lib/agentctl/workspace.sh"
 source "$AP_OPT/lib/agentctl/bundle.sh"
 # shellcheck source=SCRIPTDIR/../lib/agentctl/commands.sh
 source "$AP_OPT/lib/agentctl/commands.sh"
+# shellcheck source=SCRIPTDIR/../lib/agentctl/killswitch.sh
+source "$AP_OPT/lib/agentctl/killswitch.sh"
 
 usage() {
   cat <<'EOF'
@@ -62,7 +64,9 @@ usage: agentctl <command> [args]
   stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
   backup <file>                tar of agent state + site config (no secrets)
   restore <file>
-  kill-all                     emergency stop: all agents down, gateway deny-all
+  kill-all                     emergency stop: kill every agent and the gateway, gateway config deny-all;
+                               spawn, recreate and up gateway refused until resume (ADR 0023)
+  resume                       lift the kill switch and start the gateway; agents stay stopped
 EOF
 }
 
@@ -84,7 +88,9 @@ case "$cmd" in
   pull)     cmd_pull "$@" ;;
   bundle-in)  cmd_bundle_in "$@" ;;
   bundle-out) cmd_bundle_out "$@" ;;
-  stats|backup|restore|kill-all) not_yet "$cmd" ;;
+  kill-all)   cmd_kill_all "$@" ;;
+  resume)     cmd_resume "$@" ;;
+  stats|backup|restore) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
