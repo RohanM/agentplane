@@ -29,7 +29,7 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
 | `lib/agentctl/killswitch.sh`, `gateway/deny-all.yaml` (ADR 0023) | High. The emergency stop. | By hand; deny-all with the pinned binary. | Under stubs: the kill file, every agent container and unit stopped, refusals while killed (also mid-spawn/recreate), banner, reload, resume, failure reports. deny-all validated. |
 | `bin/tasks-setup`, `bin/tasks` (ADR 0025) | Low-medium (operator-only, downloads bd). | By hand. | `--check` offline (curl stubbed: changes and downloads nothing), a mismatched bd refused. The real setup isn't run. |
 | `images/pi/agw-validate` (ADR 0021) | Low. | By hand. | Run with the pinned binary on a good and a bad config. |
-| `tests/smoke.sh` | — | Not written. | Still not written: it needs the live host. |
+| `tests/smoke.sh` | — | Not written. | Written (ADR 0031), run by the operator as root on the host; not yet run. |
 
 ## Decision
 - **One entry point, `tests/run.sh`**, from the repo root or anywhere. It exits non-zero on any failure:

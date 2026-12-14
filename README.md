@@ -30,7 +30,7 @@ its own subscription token (ADR 0009).
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing agentplane (ADR 0021, `docs/sandbox-dev.md`). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
-| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022). Host smoke tests (`smoke.sh`): not written yet. |
+| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022). `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |
 
 ## What lives where
@@ -51,6 +51,7 @@ sudo ./install.sh --check   # show what would change (uses ./site; or pass --sit
 sudo ./install.sh
 # put secrets in /etc/agentplane/secrets/ (see site.example/secrets.README)
 sudo -u agentplane agentctl up
+sudo tests/smoke.sh               # host smoke tests (safe on a live plane; --list)
 # when rebuilding: restore /var/lib/agentplane by hand (agentctl backup/restore aren't built yet)
 ```
 

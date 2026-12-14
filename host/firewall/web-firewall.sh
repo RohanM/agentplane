@@ -12,8 +12,9 @@
 # Applying is atomic (ADR 0024): our chains are rebuilt in one `iptables-restore --noflush` commit, so a
 # failure anywhere leaves the previous rules in place, and there is never a moment with an empty chain.
 # STATUS: verified on the host 2026-12-09, incl. a Docker restart (docs/architecture.md, Phase 1 item 11).
-# After changing it, re-run that check from the clone (it reads versions.env relative to itself):
-#   git show 114da14:tests/firewall-check.sh > tests/firewall-check.sh && sudo bash tests/firewall-check.sh
+# After changing it, re-run the checks from the clone, against the live gateway and resolver (ADR 0031):
+#   sudo tests/smoke.sh host network-web network-sealed firewall-reload
+# (The original check, with stand-ins for the gateway and resolver: git show 114da14:tests/firewall-check.sh)
 #
 # The networks are created (and their options verified) by install.sh:
 #   ap-web:    br-ap-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE
