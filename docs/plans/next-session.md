@@ -164,3 +164,6 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
 
 ## Answers
 (Record them here as the quiz goes.)
+
+- **A1:** (a). One Telegram agent for good: `assistant` is the chat front door; other agents are reached
+  through agentctl or the orchestrator. No code change (the one-agent check stays).
