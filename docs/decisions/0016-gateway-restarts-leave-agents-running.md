@@ -1,6 +1,6 @@
 # 0016: Gateway restarts leave agents running; `agentctl reload`
 
-Date: 2026-12-13 · Status: accepted (live 2026-12-13)
+Date: 2026-12-13 · Status: accepted (live 2026-12-13). **Amended by 0024:** agent units `Require=` the firewall unit; they used to `Want=` it.
 
 ## Context
 The agent units (`agentplane-agent@`, `agentplane-pi@`) had `Requires=agentplane-gateway.service`.

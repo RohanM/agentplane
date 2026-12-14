@@ -9,6 +9,9 @@ PartOf=docker.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/opt/agentplane/host/firewall/web-firewall.sh
+# Re-apply in place (atomic, ADR 0024). Unlike restart, reload doesn't pass on to the units that Require=
+# this one (gateway, resolver, agents), so they keep running.
+ExecReload=/opt/agentplane/host/firewall/web-firewall.sh
 
 [Install]
 WantedBy=multi-user.target docker.service

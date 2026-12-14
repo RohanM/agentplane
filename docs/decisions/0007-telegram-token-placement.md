@@ -1,6 +1,6 @@
 # 0007: The Telegram bot token stays in the gateway, for every profile
 
-Date: 2026-12-08 · Status: accepted (Phase 0 item 3, tested against mocks)
+Date: 2026-12-08 · Status: accepted (Phase 0 item 3, tested against mocks). **Amended by 0024:** agents authenticate to the Telegram route with their own gateway token (`api_base_url` userinfo), and only agents with the Telegram channel may.
 
 ## Context
 ZeroClaw's Telegram channel takes `api_base_url`. Telegram puts the bot token in the URL path (`/bot<token>/<method>`, `/file/bot<token>/<path>`).
