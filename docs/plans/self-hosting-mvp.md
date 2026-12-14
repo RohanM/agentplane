@@ -109,6 +109,7 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 ### Follow-ups from the quiz
 - [ ] `install.sh`: exclude `/tests` from the rsync to `/opt/agentplane` (check that its profile check and
   nothing else needs them)
+- [ ] `install.sh`: exclude `/.claude` too (Claude Code's local worktrees there would be copied)
 - [ ] ADR 0025: results are comments, not `--append-notes`; notes are only for the reviewer's note
 - [ ] ADR 0027: record F14 (output left unfiltered), F10 (token stays in env), F5 (Debian packages not
   pinned until Phase 6)
