@@ -141,6 +141,8 @@ class OrchestrateBase(unittest.TestCase):
             (d / conf.get("prompt", "prompt.md")).write_text(template)
         else:
             shutil.copy2(REPO / "orchestration" / "prompt.md", d / conf.get("prompt", "prompt.md"))
+        if conf.get("review_prompt"):
+            shutil.copy2(REPO / "orchestration" / "review-prompt.md", d / conf["review_prompt"])
         return {"ORCHESTRATE_CONFIG": str(d / "project.json")}
 
 
@@ -233,6 +235,36 @@ class Orchestrate(OrchestrateBase):
         self.assertEqual(len(dirs), 1, dirs)
         return dirs[0]
 
+    def notifications(self):
+        """The messages orchestrate sent with agentctl notify, in order."""
+        return [f.read_text() for f in sorted(self.stub.glob("notify.*"), key=lambda f: int(f.suffix[1:]))]
+
+    def assert_notified(self, i, outcome, commits=None):
+        want = f"agentplane orchestrator\nissue: {i}\noutcome: {outcome}\n"
+        if commits:
+            want += f"commits: {commits[0][:12]}..{commits[1][:12]}\n"
+        self.assertEqual(self.notifications()[-1], want)
+
+    def head(self, ref):
+        return self.git("rev-parse", ref).stdout.strip()
+
+    def assert_held(self, i, p, code):
+        """Not merged: the issue waits for the operator; main untouched; the operator notified."""
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        s = self.show(i)
+        self.assertEqual(s["status"], "in_progress")
+        self.assertEqual(s["assignee"], "operator")
+        self.assertIn("awaiting-review", s["labels"])
+        self.assertEqual(s["metadata"]["outcome"], f"held:{code}")
+        self.assertEqual(self.head("main"), self.base)
+        self.assertEqual((self.run_dir() / "status").read_text().strip(), "held")
+        self.assertIn("NOT MERGED, awaiting your review", self.comments(i)[-1]["text"])
+        self.assertEqual(self.notifications()[-1].splitlines()[2], f"outcome: held: {code}")
+        self.assertEqual(self.agents(), [])
+
+    def without(self, calls, *names):
+        return [c for c in calls if c[0] not in names]
+
     def assert_failed(self, i, p, step):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn(f"FAILED at step: {step}", p.stderr)
@@ -242,6 +274,7 @@ class Orchestrate(OrchestrateBase):
         self.assertIn("failed", s["labels"])
         self.assertIn(f"FAILED at step: {step}", self.comments(i)[-1]["text"])
         self.assertEqual((self.run_dir() / "status").read_text().strip(), "failed")
+        self.assert_notified(i, "failed")
 
     def assert_no_issue_text_in_argv(self):
         for c in self.sudo_calls():
@@ -251,15 +284,18 @@ class Orchestrate(OrchestrateBase):
 
     # ------------------------------------------------------------ the whole loop
     def test_claims_next_ready_runs_and_records(self):
+        # --no-review: ADR 0026's flow, the work waits for the operator
         self.new("operator only", labels=("agent", "operator"), priority="0")
         self.new("not for agents", labels=(), priority="0")
         i = self.new()
-        p = self.orch()
+        p = self.orch("--no-review")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         agent = f"t-{i}"
         self.assertEqual(self.agentctl_calls(), [
             ["status", "--json"], ["spawn", "pi-dev", agent], ["bundle-in", agent, "agentplane"], ["status"],
-            ["run", agent, "--in", "agentplane"], ["bundle-out", agent, "agentplane"], ["destroy", agent]])
+            ["run", agent, "--in", "agentplane"], ["bundle-out", agent, "agentplane"], ["destroy", agent],
+            ["notify"]])
+        self.assert_notified(i, "held: not-reviewed", (self.base, self.head(f"refs/agents/{agent}/task/{i}")))
         self.assertIn(["-n", "-u", "agentplane", "agentctl", "run", agent, "--in", "agentplane"], self.sudo_calls())
         self.assert_no_issue_text_in_argv()
         # the prompt: fixed instructions and the issue, on stdin; also saved in the run directory
@@ -281,7 +317,7 @@ class Orchestrate(OrchestrateBase):
         note = self.comments(i)[-1]
         self.assertEqual(note["author"], "orchestrator")
         text = note["text"]
-        self.assertIn("awaiting review", text)
+        self.assertIn("awaiting your review: --no-review", text)
         self.assertIn(f"refs/agents/{agent}/task/{i} (1 commits over base)", text)
         self.assertIn("refs/agents/" + agent + "/extra", text)
         self.assertIn("Summary: changed f.", text)
@@ -300,19 +336,161 @@ class Orchestrate(OrchestrateBase):
             self.assertTrue((rd / f).exists(), f)
         # the tracker was backed up (ADR 0025: after each task), into its own destination
         self.assertTrue(list((self.tmp / "tasks" / "backup" / "dolt").iterdir()))
+        self.assertEqual(s["metadata"]["outcome"], "held:not-reviewed")
         # it doesn't take it again
         self.assertEqual(self.orch().returncode, 3)
+
+    def test_review_and_merge(self):
+        i = self.new()
+        # the operator's hooks are kept out of the merge: a post-merge hook would run the agents' tree
+        hooks = self.tmp / "hooks"
+        hooks.mkdir()
+        (hooks / "post-merge").write_text(f"#!/bin/sh\ntouch {self.tmp}/hook-ran\n")
+        (hooks / "post-merge").chmod(0o755)
+        self.git("config", "core.hooksPath", str(hooks))
+        p = self.orch()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        agent, rev = f"t-{i}", f"r-{i}"
+        self.assertEqual(self.agentctl_calls(), [
+            ["status"], ["spawn", "pi-dev", agent], ["bundle-in", agent, "agentplane"], ["status"],
+            ["run", agent, "--in", "agentplane"], ["bundle-out", agent, "agentplane"], ["destroy", agent],
+            ["status"], ["spawn", "pi-claude", rev], ["bundle-in", rev, "agentplane"], ["status"],
+            ["run", rev, "--in", "agentplane"], ["bundle-out", rev, "agentplane"], ["destroy", rev],
+            ["status"], ["notify"]])
+        self.assert_no_issue_text_in_argv()
+        impl, reviewed = self.head(f"refs/agents/{agent}/task/{i}"), self.head(f"refs/agents/{rev}/task/{i}")
+        # main fast-forwarded to the reviewed branch: the implementer's commit and the reviewer's fix
+        self.assertEqual(self.head("main"), reviewed)
+        self.assertEqual(self.head(f"{reviewed}~1"), impl)
+        self.assertEqual(self.head(f"{impl}~1"), self.base)
+        self.assertTrue((self.op / "f").exists() and (self.op / "g").exists())
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+        self.assertFalse((self.tmp / "hook-ran").exists())
+        self.assertFalse((self.op / "pwned").exists())
+        rd = self.run_dir()
+        self.assertEqual((rd / "status").read_text().strip(), "merged")
+        # the reviewer's prompt: fixed instructions, its nonce, the issue and the implementer's output as data
+        prompt = (self.stub / "review-prompt.received").read_text()
+        self.assertEqual(prompt, (rd / "review-prompt.md").read_text())
+        nonce = prompt.split("===== VERDICT ", 1)[1].split(" ", 1)[0]
+        self.assertRegex(nonce, r"^[0-9a-f]{16}$")
+        for x in (f"issue {i}.", f"git switch task/{i}", f"{self.base}..task/{i}", "untrusted", "CLAUDE.md",
+                  f"===== BEGIN ISSUE {i} =====", f"Description {EVIL}",
+                  f"===== BEGIN IMPLEMENTER OUTPUT {nonce} =====\nSummary: changed f.\n]0;evil-titleTests: pass",
+                  f"===== END IMPLEMENTER OUTPUT {nonce} ====="):
+            self.assertIn(x, prompt)
+        self.assertNotIn("\x1b", prompt.split("===== BEGIN IMPLEMENTER OUTPUT", 1)[1])   # cleaned
+        # the issue: closed, with the metadata, the comment and the reviewer's note (cleaned) in its notes
+        s = self.show(i)
+        self.assertEqual(s["status"], "closed")
+        self.assertIn(f"merged into main ({self.base[:12]}..{reviewed[:12]})", s["close_reason"])
+        self.assertEqual(s["metadata"]["merged"], reviewed)
+        self.assertEqual(s["metadata"]["outcome"], "merged")
+        self.assertEqual(s["metadata"]["reviewer"], rev)
+        self.assertEqual(s["notes"].strip(), "Reviewer's note (run " + rd.name.split("-", 2)[-1]
+                         + "):\nWatch the [31mtests[0m.\n$(touch pwned)")
+        text = self.comments(i)[-1]["text"]
+        self.assertIn("merged into main", text)
+        self.assertIn("review: verdict approve, checks pass", text)
+        self.assertIn(f"reviewed branch: refs/agents/{rev}/task/{i} (1 commits by the reviewer)", text)
+        self.assertIn("agent: destroyed", text)
+        self.assertIn(f"reviewer: {rev} (profile pi-claude), destroyed", text)
+        self.assertNotIn("\x1b", text)
+        # the notification: the id, the outcome and the range, nothing an agent wrote
+        self.assert_notified(i, "merged", (self.base, reviewed))
+        self.assertEqual(self.agents(), [])
+
+    def test_review_profile_and_note_limit(self):
+        self.set("fake-review", "bignote")
+        i = self.new()
+        p = self.orch("--review-profile", "pi-dev", "--review-timeout", "5m")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(["spawn", "pi-dev", f"r-{i}"], self.agentctl_calls())
+        self.assertEqual(self.show(i)["status"], "closed")
+        self.assertFalse(self.show(i).get("notes"))     # a note over the limit is dropped, the verdict stands
+        self.assertIn("note is over 1500 bytes", p.stderr)
+
+    # Anything but a clean approve with passing checks goes to the operator (ADR 0030: fail closed). One test
+    # per case (below the class), so the parallel runner spreads them.
+    def check_review_holds(self, mode, code, note):
+        self.set("fake-review", mode)
+        i = self.new()
+        p = self.orch()
+        self.assert_held(i, p, code)
+        self.assertEqual(bool(self.show(i).get("notes")), note)
+        if mode == "fail":
+            self.assertIn("the review failed at step review-run (agentctl run exited 5)", p.stderr)
+
+    def check_merge_precondition(self, code):
+        i = self.new()
+        if code == "dirty-tree":
+            (self.op / "scratch.txt").write_text("x")
+        elif code == "not-on-base":
+            self.git("switch", "-q", "-c", "other")
+        else:
+            self.set("fake-op-commit", str(self.op))   # the operator commits on main during the review
+        p = self.orch()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        s = self.show(i)
+        self.assertEqual(s["metadata"]["outcome"], f"held:{code}")
+        self.assertIn("awaiting-review", s["labels"])
+        self.assertEqual(self.notifications()[-1].splitlines()[2], f"outcome: held: {code}")
+        self.assertNotEqual(self.head("refs/heads/main"), self.head(f"refs/agents/r-{i}/task/{i}"))
+        self.assertTrue(self.head(f"refs/agents/r-{i}/task/{i}"))
+
+    def test_review_timeout(self):
+        self.set("fake-review", "sleep")
+        i = self.new()
+        p = self.orch("--review-timeout", "2s")
+        self.assert_held(i, p, "review-failed")
+        self.assertIn("timed out after 2s", self.comments(i)[-1]["text"])
+        pid = int((self.stub / "run.pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_terminated_during_review(self):
+        self.set("fake-review", "sleep")
+        i = self.new()
+        proc = subprocess.Popen([str(self.op / "bin" / "orchestrate")], env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        for _ in range(300):
+            if (self.stub / "review-prompt.received").exists():
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        proc.terminate()
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 1, err)
+        s = self.show(i)
+        self.assertEqual(s["metadata"]["outcome"], "held:review-failed")   # the work is kept, for the operator
+        self.assertIn("awaiting-review", s["labels"])
+        self.assertIn("the review failed at step review-run (interrupted)", self.comments(i)[-1]["text"])
+        self.assertEqual(self.agents(), [])
+        self.assertEqual(self.head("main"), self.base)
+
+    def test_notify_failure_is_only_a_warning(self):
+        self.set("fake-notify", "fail")
+        i = self.new()
+        p = self.orch()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.show(i)["status"], "closed")
+        self.assertIn("WARNING: agentctl notify failed", p.stderr)
 
     def test_issue_profile_base_keep_workspace(self):
         i = self.new()
         self.git("branch", "dev")
         p = self.orch("--issue", i, "--profile", "pi-claude", "--base", "dev", "--keep-workspace")
         self.assertEqual(p.returncode, 0, p.stderr)
-        calls = self.agentctl_calls()
+        calls = self.without(self.agentctl_calls(), "status", "notify")
         self.assertIn(["spawn", "pi-claude", f"t-{i}"], calls)
-        self.assertEqual(calls[-1], ["destroy", f"t-{i}", "--keep-workspace"])
+        self.assertIn(["destroy", f"t-{i}", "--keep-workspace"], calls)
+        self.assertEqual(calls[-1], ["destroy", f"r-{i}", "--keep-workspace"])
         self.assertTrue((self.stub / "kept" / f"t-{i}" / "agentplane").is_dir())
+        self.assertTrue((self.stub / "kept" / f"r-{i}" / "agentplane").is_dir())
         self.assertIn("`dev`", (self.stub / "prompt.received").read_text())
+        # the clone is on main, not dev: reviewed, but not merged
+        self.assertEqual(self.show(i)["metadata"]["outcome"], "held:not-on-base")
+        self.assertEqual(self.head("dev"), self.base)
 
     def test_project_config(self):
         """Another project: its repo name, profile, base, checks and prompt come from the config."""
@@ -322,12 +500,12 @@ class Orchestrate(OrchestrateBase):
                           template="You are an agent working on one task from agentplane's tracker: issue {{ID}}.\n"
                                    "Repo /workspace/{{REPO}} at {{BASE}} ({{BASE_SHA}}), branch {{BRANCH}}.\n"
                                    "Checks: {{CHECKS}}.\n")
-        p = self.orch(env=env)
+        p = self.orch("--no-review", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         agent = f"t-{i}"
         self.assertEqual(self.agentctl_calls(), [
             ["status", "--json"], ["spawn", "pi-claude", agent], ["bundle-in", agent, "proj"], ["status"],
-            ["run", agent, "--in", "proj"], ["bundle-out", agent, "proj"], ["destroy", agent]])
+            ["run", agent, "--in", "proj"], ["bundle-out", agent, "proj"], ["destroy", agent], ["notify"]])
         prompt = (self.stub / "prompt.received").read_text()
         self.assertTrue(prompt.startswith(
             f"You are an agent working on one task from agentplane's tracker: issue {i}.\n"
@@ -344,6 +522,7 @@ class Orchestrate(OrchestrateBase):
                 p = self.orch("--dry-run", *args)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertIn(f"agent:    t-{i} (profile pi-dev)", p.stdout)
+                self.assertIn(f"review:   r-{i} (profile pi-claude), timeout 60m", p.stdout)
                 self.assertIn(f"===== BEGIN ISSUE {i} =====", p.stdout)
                 self.assertIn("Description $(touch pwned) `id` [31mred", p.stdout)
                 self.assertNotIn("\x1b", p.stdout)
@@ -376,18 +555,19 @@ class Orchestrate(OrchestrateBase):
         self.assertEqual([c for c in self.agentctl_calls() if c[0] != "status"], [])
         self.assertFalse(self.show(plain).get("assignee"))
 
-    def test_no_commits_still_goes_to_review(self):
+    def test_no_commits_goes_to_the_operator(self):
         self.set("fake-run", "nocommit")
         i = self.new()
         p = self.orch()
-        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assert_held(i, p, "no-commits")
         self.assertIn("NOT FOUND", self.comments(i)[-1]["text"])
-        self.assertIn("awaiting-review", self.show(i)["labels"])
+        self.assertNotIn("spawn", [c[0] for c in self.agentctl_calls()][2:])   # no reviewer
+        self.assert_notified(i, "held: no-commits")
 
     def test_long_output_is_truncated_on_the_issue(self):
         self.set("fake-run", "big")
         i = self.new()
-        self.assertEqual(self.orch().returncode, 0)
+        self.assertEqual(self.orch("--no-review").returncode, 0)
         text = self.comments(i)[-1]["text"]
         self.assertIn("truncated; full output in", text)
         self.assertIn("FINAL LINE", text)
@@ -401,7 +581,7 @@ class Orchestrate(OrchestrateBase):
         p = self.orch()
         self.assert_failed(i, p, "run")
         self.assertIn("agentctl run exited 5", p.stderr)
-        self.assertEqual(self.agentctl_calls()[-1], ["destroy", f"t-{i}"])
+        self.assertEqual(self.agentctl_calls()[-2:], [["destroy", f"t-{i}"], ["notify"]])
         self.assertEqual(self.agents(), [])
         self.assertIn("pi crashed", (self.run_dir() / "run.err").read_text())
         # not taken again until the label goes
@@ -419,7 +599,7 @@ class Orchestrate(OrchestrateBase):
         self.assert_failed(i, p, "run")
         self.assertIn("timed out after 2s", p.stderr)
         self.assertEqual(self.agents(), [])
-        self.assertEqual(self.agentctl_calls()[-1], ["destroy", f"t-{i}"])
+        self.assertEqual(self.agentctl_calls()[-2], ["destroy", f"t-{i}"])
         # the fake's sleep (pi's process, in real life) was stopped
         pid = int((self.stub / "run.pid").read_text())
         with self.assertRaises(ProcessLookupError):
@@ -440,7 +620,7 @@ class Orchestrate(OrchestrateBase):
         i = self.new()
         p = self.orch()
         self.assert_failed(i, p, "spawn")
-        self.assertEqual(self.agentctl_calls()[-1], ["destroy", f"t-{i}"])
+        self.assertEqual(self.agentctl_calls()[-2], ["destroy", f"t-{i}"])
         self.assertEqual(self.agents(), [])
 
     def test_destroy_fails(self):
@@ -448,7 +628,11 @@ class Orchestrate(OrchestrateBase):
         i = self.new()
         p = self.orch()
         self.assertEqual(p.returncode, 0, p.stderr)   # the work is done and recorded; the leftover is reported
-        self.assertIn(f"DESTROY FAILED: run sudo -u agentplane agentctl destroy t-{i}", self.comments(i)[-1]["text"])
+        text = self.comments(i)[-1]["text"]
+        self.assertIn(f"DESTROY FAILED: run sudo -u agentplane agentctl destroy t-{i}", text)
+        self.assertIn(f"DESTROY FAILED: run sudo -u agentplane agentctl destroy r-{i}", text)
+        self.assertEqual(self.show(i)["status"], "closed")   # a leftover agent doesn't stop the merge
+        self.assertIn("warning: an agent wasn't destroyed", self.notifications()[-1])
 
     def test_kill_switch_refuses_before_claiming(self):
         self.set("fake-killed", "1")
@@ -501,6 +685,18 @@ class Orchestrate(OrchestrateBase):
         self.assertIn("(interrupted)", err)
         self.assert_failed(i, subprocess.CompletedProcess([], 1, out, err), "run")
         self.assertEqual(self.agents(), [])
+
+
+for _mode, _code, _note in (("reject", "rejected", True), ("checksfail", "checks-failed", True),
+                            ("noverdict", "no-verdict", False), ("trailing", "no-verdict", False),
+                            ("twice", "no-verdict", False), ("wrongnonce", "no-verdict", False),
+                            ("rewrite", "rewritten", True), ("nobranch", "review-failed", True),
+                            ("fail", "review-failed", False), ("kill", "killed", True)):
+    setattr(Orchestrate, f"test_review_holds_{_mode}",
+            lambda self, m=_mode, c=_code, n=_note: self.check_review_holds(m, c, n))
+for _code in ("dirty-tree", "not-on-base", "not-fast-forward"):
+    setattr(Orchestrate, f"test_merge_needs_{_code.replace('-', '_')}",
+            lambda self, c=_code: self.check_merge_precondition(c))
 
 
 if __name__ == "__main__":

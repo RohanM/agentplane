@@ -17,7 +17,7 @@ its own subscription token (ADR 0009).
 |---|---|
 | `versions.env` | Every pinned version and checksum. Updates are deliberate PRs. |
 | `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, `agentplane` user, networks, firewall, units, sudoers). |
-| `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume` (`stats`, `backup`, `restore` not yet). |
+| `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume`, `notify` (`stats`, `backup`, `restore` not yet). |
 | `lib/agentctl/` | agentctl's code by area (common, gateway, resolver, agents, lifecycle, workspace, bundle, killswitch, commands), sourced from the installed copy. `shellcheck -x bin/agentctl` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`agentctl bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
 | `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for Claude-enabled agents (ADR 0017). |
@@ -27,7 +27,7 @@ its own subscription token (ADR 0009).
 | `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing agentplane (ADR 0021, `docs/sandbox-dev.md`). |
-| `orchestration/` | **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`) and back as `refs/agents/t-<id>/*` for review (ADR 0026); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`; seed in `seed.json`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
+| `orchestration/` | **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`), then an Opus reviewer (`r-<id>`); approved work with passing checks is fast-forwarded into your `main` (never pushed), anything else waits for you, and you get a Telegram message either way (ADR 0026, 0030); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`; seed in `seed.json`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
 | `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |

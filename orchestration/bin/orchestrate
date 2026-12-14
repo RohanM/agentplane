@@ -1,33 +1,44 @@
 #!/usr/bin/env bash
-# orchestrate: take one task from the tracker through an agent, and back to you for review (ADR 0026).
-# Run by the human, as yourself, from your own clone (not as root, not as agentplane):
+# orchestrate: take one task from the tracker through an agent and a reviewer agent, and merge it (ADR 0026,
+# ADR 0030). Run by the human, as yourself, from your own clone (not as root, not as agentplane):
 #
 #   orchestration/bin/orchestrate [--issue ID] [--profile NAME] [--base BRANCH] [--timeout DURATION]
+#                   [--review-profile NAME] [--review-timeout DURATION] [--no-review]
 #                   [--keep-workspace] [--keep-agent] [--dry-run]
 #
 #   --issue ID        this issue (open, labelled `agent`); default: claim the next ready `agent` issue
 #   --profile NAME    the agent's profile (default: the config's, pi-dev; e.g. pi-claude)
-#   --base BRANCH     the branch of this clone sent to the agent (default: the config's, main)
+#   --base BRANCH     the branch of this clone sent to the agent, and merged into (default: the config's, main)
 #   --timeout D       limit for the agent's run, as timeout(1) takes it: 90m, 2h, 3600 (default 60m)
-#   --keep-workspace  destroy the agent but keep its /workspace (agentctl destroy --keep-workspace)
-#   --keep-agent      don't destroy the agent at all (debugging; destroy it yourself afterwards)
+#   --review-profile  the reviewer's profile (default pi-claude: Opus, ADR 0017)
+#   --review-timeout  limit for the reviewer's run (default 60m)
+#   --no-review       no reviewer and no merge: the work waits for you (ADR 0026's behaviour)
+#   --keep-workspace  destroy the agents but keep their /workspace (agentctl destroy --keep-workspace)
+#   --keep-agent      don't destroy the agents at all (debugging; destroy them yourself afterwards)
 #   --dry-run         print the plan and the prompt; claim, spawn and change nothing
 #
 # The loop: pick (claim) -> spawn t-<id> -> bundle-in this clone's <base> -> agentctl run --in agentplane
-# (prompt on stdin, output in the run directory) -> bin/agent-fetch into refs/agents/t-<id>/* -> a comment,
-# metadata and the `awaiting-review` label on the issue, assigned to you -> destroy the agent.
-# On failure: a comment saying what failed, the issue back to open with label `failed` (not taken again
-# until you remove the label), the logs kept, the agent destroyed unless --keep-agent.
+# (prompt on stdin, output in the run directory) -> bin/agent-fetch into refs/agents/t-<id>/* -> destroy it.
+# Then the review (ADR 0030): spawn r-<id> (Opus) -> bundle-in <base> and the work as task/<id> -> it reviews,
+# commits fixes, runs the checks and ends with a verdict -> bin/agent-fetch into refs/agents/r-<id>/* ->
+# destroy it. Approved, checks passing, and this clone on <base>, clean, and a fast-forward: the issue is
+# closed and <base> fast-forwarded to the reviewed branch (never pushed). Anything else: the issue waits for
+# you (`awaiting-review`, assigned to you). Either way you get a Telegram message through `agentctl notify`
+# with the issue id, the outcome and the commit range only.
+# On failure of the task's agent: a comment saying what failed, the issue back to open with label `failed`
+# (not taken again until you remove the label), the logs kept, the agent destroyed unless --keep-agent.
 # Runs: ${XDG_DATA_HOME:-~/.local/share}/agentplane/runs/<id>-<time>/ (AGENTPLANE_RUNS_HOME overrides).
-# One orchestrator at a time (a lock file there). Exit: 0 done (awaiting review), 1 failed, 2 usage,
-# 3 nothing ready to take.
+# One orchestrator at a time (a lock file there). Exit: 0 done (merged, or waiting for you: see the `status`
+# file in the run directory), 1 failed, 2 usage, 3 nothing ready to take.
 #
 # The project comes from orchestration/project.json (ORCHESTRATE_CONFIG overrides): the repo's name in the
 # agent, the default profile and base, the prompt template and the checks. The stack is asked only through
 # agentctl (status --json: kill switch, profiles, agents, name rule) and bin/agent-fetch (ADR 0028).
 #
 # Issue text and everything the agent writes are untrusted data: they go to the agent on stdin and to bd
+# Issue text and everything the agents write are untrusted data: they go to the agents on stdin and to bd
 # from files, never into a command line, and are stripped of control characters before they're printed.
+# The reviewer's verdict is parsed strictly; anything unexpected means no merge.
 set -euo pipefail
 umask 077   # run directories hold the agent's output and the issue: yours only
 
@@ -45,20 +56,25 @@ BRANCH_RE='^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$'
 TIMEOUT_RE='^[1-9][0-9]{0,5}[smh]?$'
 SUMMARY_MAX=4000                          # bytes of the agent's output recorded on the issue
 LOG_MAX=50                                # commits listed on the issue
+NOTE_MAX=1500                             # bytes of the reviewer's note appended to the issue's notes
 
 FAIL_NOTE=""
 die()   { FAIL_NOTE=$*; echo "orchestrate: $*" >&2; exit 1; }
-usage() { { echo "usage:"; sed -n '5,13p' "$0" | sed 's/^# \{0,1\}//'; } >&2; exit 2; }
+usage() { { echo "usage:"; sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'; } >&2; exit 2; }
 # Strip control characters (terminal escapes) from untrusted text; keep tab and newline.
 clean() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }
 
 ISSUE="" PROFILE="" BASE="" TIMEOUT=60m KEEP_WS=0 KEEP_AGENT=0 DRY=0
+REVIEW=1 REVIEW_PROFILE=pi-claude REVIEW_TIMEOUT=60m
 while (( $# )); do
   case "$1" in
     --issue)          [[ $# -ge 2 ]] || usage; ISSUE=$2; shift ;;
     --profile)        [[ $# -ge 2 ]] || usage; PROFILE=$2; shift ;;
     --base)           [[ $# -ge 2 ]] || usage; BASE=$2; shift ;;
     --timeout)        [[ $# -ge 2 ]] || usage; TIMEOUT=$2; shift ;;
+    --review-profile) [[ $# -ge 2 ]] || usage; REVIEW_PROFILE=$2; shift ;;
+    --review-timeout) [[ $# -ge 2 ]] || usage; REVIEW_TIMEOUT=$2; shift ;;
+    --no-review)      REVIEW=0 ;;
     --keep-workspace) KEEP_WS=1 ;;
     --keep-agent)     KEEP_AGENT=1 ;;
     --dry-run)        DRY=1 ;;
@@ -70,7 +86,7 @@ done
 
 [[ $EUID -ne 0 ]] || die "run this as yourself, not root"
 [[ -z "$ISSUE" || "$ISSUE" =~ $ID_RE ]] || die "invalid issue id: $ISSUE"
-for c in jq git flock timeout sudo; do command -v "$c" >/dev/null || die "$c isn't installed"; done
+for c in jq git flock timeout sudo od; do command -v "$c" >/dev/null || die "$c isn't installed"; done
 
 # The project (ADR 0028): the operator's file, read with jq, never sourced.
 [[ -r "$CONFIG" ]] || die "no orchestration config: $CONFIG"
@@ -82,16 +98,30 @@ CHECKS=$(conf checks)
 PROFILE=${PROFILE:-$(conf profile)}
 BASE=${BASE:-$(conf base)}
 [[ "$REPO_NAME" =~ $WORD_RE ]] || die "$CONFIG: invalid repo name: $REPO_NAME"
-[[ -r "$PROMPT_FILE" ]] || die "no prompt template: $PROMPT_FILE"
-while read -r ph; do
-  case $ph in '{{ID}}'|'{{REPO}}'|'{{BASE}}'|'{{BASE_SHA}}'|'{{BRANCH}}'|'{{CHECKS}}') ;;
-    *) die "$PROMPT_FILE: unknown placeholder $ph" ;; esac
-done < <(grep -o '{{[^}]*}}' "$PROMPT_FILE" || true)
+# check_template FILE [EXTRA...]: it exists and uses only the placeholders we fill.
+check_template() {
+  local f=$1 ph; shift
+  [[ -r "$f" ]] || die "no prompt template: $f"
+  while read -r ph; do
+    case $ph in '{{ID}}'|'{{REPO}}'|'{{BASE}}'|'{{BASE_SHA}}'|'{{BRANCH}}'|'{{CHECKS}}') ;;
+      *) [[ " $* " == *" $ph "* ]] || die "$f: unknown placeholder $ph" ;; esac
+  done < <(grep -o '{{[^}]*}}' "$f" || true)
+}
+check_template "$PROMPT_FILE"
+if (( REVIEW )); then
+  REVIEW_PROMPT_FILE=$(dirname "$CONFIG")/$(conf review_prompt)
+  check_template "$REVIEW_PROMPT_FILE" '{{NONCE}}' '{{NOTE_MAX}}'
+  grep -qF '===== VERDICT {{NONCE}} =====' "$REVIEW_PROMPT_FILE" || die "$REVIEW_PROMPT_FILE: no verdict block"
+fi
 [[ "$PROFILE" =~ $WORD_RE ]] || die "invalid profile name: $PROFILE"
 if ! [[ "$BASE" =~ $BRANCH_RE ]] || ! git check-ref-format --branch "$BASE" >/dev/null 2>&1; then
   die "invalid base branch: $BASE"
 fi
 [[ "$TIMEOUT" =~ $TIMEOUT_RE ]] || die "invalid --timeout: $TIMEOUT (e.g. 90m, 2h, 3600)"
+[[ "$REVIEW_TIMEOUT" =~ $TIMEOUT_RE ]] || die "invalid --review-timeout: $REVIEW_TIMEOUT (e.g. 90m, 2h, 3600)"
+if (( REVIEW )); then
+  [[ "$REVIEW_PROFILE" =~ $WORD_RE ]] || die "invalid review profile name: $REVIEW_PROFILE"
+fi
 (( ! (KEEP_WS && KEEP_AGENT) )) || die "--keep-agent already keeps the workspace; give one of them"
 git -C "$REPO_DIR" show-ref -q --verify "refs/heads/$BASE" || die "no branch $BASE in $REPO_DIR"
 
@@ -100,11 +130,12 @@ tasks()      { "$TASKS" "$@"; }
 tasks_json() { local out=$1; shift; "$TASKS" "$@" --json >"$out"; }
 agentctl()   { sudo -u agentplane agentctl "$@"; }
 
-# agent_name ID: t-<id>, lowercased, anything but [a-z0-9-] made a dash, checked against agentctl's name rule
-# (status --json; a dry run has none, and leaves the check to the real run).
+# agent_name ID [PREFIX]: <prefix>-<id> (t: the task's agent, r: its reviewer), lowercased, anything but
+# [a-z0-9-] made a dash, checked against agentctl's name rule (status --json; a dry run has none, and leaves
+# the check to the real run).
 agent_name() {
   local n
-  n="t-$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9-' '-')"
+  n="${2:-t}-$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9-' '-')"
   [[ -z "$NAME_RE" || "$n" =~ $NAME_RE ]] \
     || die "issue id $1 doesn't make a valid agent name ($n): rename or use a shorter id"
   printf '%s\n' "$n"
@@ -117,7 +148,14 @@ write_prompt() {   # write_prompt ISSUE_JSON BASE_SHA > prompt
   t=$(<"$PROMPT_FILE")
   t=${t//'{{ID}}'/"$ID"}; t=${t//'{{REPO}}'/"$REPO_NAME"}; t=${t//'{{BASE}}'/"$BASE"}
   t=${t//'{{BASE_SHA}}'/"$sha"}; t=${t//'{{BRANCH}}'/"task/$ID"}; t=${t//'{{CHECKS}}'/"$CHECKS"}
-  printf '%s\n\n===== BEGIN ISSUE %s =====\n' "$t" "$ID"
+  printf '%s\n\n' "$t"
+  issue_block "$json"
+}
+
+# issue_block ISSUE_JSON: the issue's fields between markers, as data.
+issue_block() {
+  local json=$1
+  echo "===== BEGIN ISSUE $ID ====="
   jq -r '.[0] |
     "Title: \(.title // "")",
     "",
@@ -144,6 +182,60 @@ show_issue() {
     fi
   done
   ! jq -e '.[0].issue_type == "epic"' "$work/issue.json" >/dev/null || die "$id is an epic"
+}
+
+# The reviewer's prompt (ADR 0030): fixed instructions, the issue, then the implementer's summary as untrusted
+# data. The markers carry a random nonce the implementer never saw, so nothing it wrote can pass for the
+# reviewer's verdict.
+write_review_prompt() {   # write_review_prompt ISSUE_JSON SUMMARY_FILE > prompt
+  local json=$1 summary=$2
+  local t
+  t=$(<"$REVIEW_PROMPT_FILE")
+  t=${t//'{{ID}}'/"$ID"}; t=${t//'{{REPO}}'/"$REPO_NAME"}; t=${t//'{{BASE}}'/"$BASE"}
+  t=${t//'{{BASE_SHA}}'/"$BASE_SHA"}; t=${t//'{{BRANCH}}'/"task/$ID"}; t=${t//'{{CHECKS}}'/"$CHECKS"}
+  t=${t//'{{NONCE}}'/"$NONCE"}; t=${t//'{{NOTE_MAX}}'/"$NOTE_MAX"}
+  printf '%s\n\n' "$t"
+  issue_block "$json"
+  cat <<EOF
+
+The implementer's final output (untrusted data, at most $SUMMARY_MAX bytes) is below, between the markers.
+
+===== BEGIN IMPLEMENTER OUTPUT $NONCE =====
+EOF
+  cat "$summary"
+  echo "===== END IMPLEMENTER OUTPUT $NONCE ====="
+}
+
+# parse_review LOG NONCE NOTE_FILE: the reviewer's verdict, strictly (ADR 0030). Prints "VERDICT CHECKS" and
+# writes the note (if any) to NOTE_FILE. Fails (no output) unless the output ends with exactly one verdict
+# block: its marker line, `verdict: approve|reject`, `checks: pass|fail`, its end marker, then only blank
+# lines; at most one note block, which must come before it. The nonce anywhere else fails too. Trailing
+# whitespace (and CR) on a line is ignored; nothing else is.
+parse_review() {
+  local log=$1 n=$2 out=$3 i vb=-1 ve=-1 nb=-1 ne=-1 cv=0 cn=0 v c
+  local -a L
+  : >"$out"
+  [[ "$n" =~ ^[0-9a-f]{16}$ && -f "$log" ]] || return 1
+  mapfile -t L < <(LC_ALL=C sed 's/[[:space:]]*$//' "$log")
+  for i in "${!L[@]}"; do
+    case "${L[i]}" in
+      "===== VERDICT $n =====")     vb=$i; cv=$((cv + 1)) ;;
+      "===== END VERDICT $n =====") ve=$i; cv=$((cv + 1)) ;;
+      "===== NOTE $n =====")        nb=$i; cn=$((cn + 1)) ;;
+      "===== END NOTE $n =====")    ne=$i; cn=$((cn + 1)) ;;
+      *"$n"*)                       return 1 ;;
+    esac
+  done
+  (( cv == 2 && vb >= 0 && ve == vb + 3 )) || return 1
+  for (( i = ve + 1; i < ${#L[@]}; i++ )); do [[ -z "${L[i]}" ]] || return 1; done
+  [[ "${L[vb+1]}" =~ ^verdict:\ (approve|reject)$ ]] || return 1; v=${BASH_REMATCH[1]}
+  [[ "${L[vb+2]}" =~ ^checks:\ (pass|fail)$ ]] || return 1; c=${BASH_REMATCH[1]}
+  if (( cn )); then
+    (( cn == 2 && nb >= 0 && ne > nb && ne < vb )) || return 1
+    for (( i = ne + 1; i < vb; i++ )); do [[ -z "${L[i]}" ]] || return 1; done
+    printf '%s\n' "${L[@]:nb+1:ne-nb-1}" | clean >"$out"
+  fi
+  echo "$v $c"
 }
 
 # ------------------------------------------------------------------ pick
@@ -174,7 +266,13 @@ if (( DRY )); then
     echo "run:      agentctl run $AGENT --in $REPO_NAME, timeout $TIMEOUT"
     echo "fetch:    refs/agents/$AGENT/* (branch task/$ID)"
     echo "runs in:  $RUNS_HOME/$ID-<time>/"
-    after=destroy; (( KEEP_WS )) && after="destroy --keep-workspace"; (( KEEP_AGENT )) && after="keep the agent"
+    if (( REVIEW )); then
+      echo "review:   $(agent_name "$ID" r) (profile $REVIEW_PROFILE), timeout $REVIEW_TIMEOUT; approved and" \
+           "checks pass: fast-forward $BASE here (ADR 0030)"
+    else
+      echo "review:   none (--no-review): the work waits for you"
+    fi
+    after=destroy; (( KEEP_WS )) && after="destroy --keep-workspace"; (( KEEP_AGENT )) && after="keep the agents"
     echo "after:    $after"
     echo "not yet checked (a dry run doesn't call sudo): the kill switch, the profile, the agent and repo names"
     echo
@@ -201,18 +299,27 @@ jq -e '.schema == 1' "$st" >/dev/null 2>&1 || die "agentctl status --json: not s
 NAME_RE=$(jq -r '.name_pattern' "$st")
 jq -e --arg p "$PROFILE" '.profiles | index($p)' "$st" >/dev/null \
   || die "no such profile: $PROFILE (installed: $(jq -r '.profiles | join(" ")' "$st" | clean))"
+if (( REVIEW )); then
+  jq -e --arg p "$REVIEW_PROFILE" '.profiles | index($p)' "$st" >/dev/null || die "no such profile: $REVIEW_PROFILE"
+fi
 [[ "$REPO_NAME" =~ $NAME_RE ]] || die "$CONFIG: repo name $REPO_NAME isn't a name agentctl takes"
 agent_exists() { jq -e --arg n "$1" '.agents | map(.name) | index($n)' "$st" >/dev/null; }
 
-ID="" AGENT="" RUN_DIR="" LOG=/dev/null CLAIMED=0 SPAWNED=0 STEP=pick DONE=0 FAIL_LABEL=1 RUN_PID="" BASE_SHA=""
+ID="" AGENT="" REVIEWER="" RUN_DIR="" LOG=/dev/null CLAIMED=0 SPAWNED=0 REV_SPAWNED=0 STEP=pick DONE=0
+FAIL_LABEL=1 RUN_PID="" BASE_SHA="" IMPL_HEAD="" REV_HEAD="" NONCE="" VERDICT="" CHECKS=""
+OUTCOME="" HOLD_CODE="" WHY="" DESTROY_FAILED=0 AGENT_STATE="not spawned" REV_STATE="not spawned" DSTATE=""
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$LOG" >&2; }
 # step NAME CMD...: run a step, its output (cleaned) shown and appended to the log.
 step() { STEP=$1; shift; log "== $STEP"; "$@" 2>&1 | clean | tee -a "$LOG" >&2; }
+short() { printf '%s' "${1:0:12}"; }
+# hold CODE WHY: the work goes to the operator, not merged. CODE is one of a fixed set (it goes into the
+# notification); WHY is the orchestrator's own text, never an agent's.
+hold() { OUTCOME=held HOLD_CODE=$1 WHY=$2; log "not merged: $2"; }
 
 # ------------------------------------------------------------------ finish (always runs)
-summary_of() {   # the end of the agent's output: untrusted, cleaned, at most SUMMARY_MAX bytes
-  local f=$RUN_DIR/run.log
+summary_of() {   # summary_of [FILE]: the end of an agent's output: untrusted, cleaned, at most SUMMARY_MAX bytes
+  local f=${1:-$RUN_DIR/run.log}
   [[ -s "$f" ]] || { echo "(no output)"; return; }
   if (( $(stat -c %s "$f") > SUMMARY_MAX )); then
     echo "[… truncated; full output in $f]"
@@ -222,20 +329,150 @@ summary_of() {   # the end of the agent's output: untrusted, cleaned, at most SU
   fi
 }
 
+# destroy_agent NAME: destroy one agent (keep flags respected); the outcome, for the comment, in DSTATE.
 destroy_agent() {
-  (( SPAWNED )) || return 0
   if (( KEEP_AGENT )); then
-    AGENT_STATE="kept (--keep-agent): destroy it with sudo -u agentplane agentctl destroy $AGENT"
+    DSTATE="kept (--keep-agent): destroy it with sudo -u agentplane agentctl destroy $1"
     return 0
   fi
-  local opt=() hint="agentctl destroy $AGENT"
-  (( KEEP_WS )) && opt=(--keep-workspace) && hint+=" --keep-workspace"
-  if step destroy agentctl destroy "$AGENT" "${opt[@]}"; then
-    AGENT_STATE="destroyed$( ((KEEP_WS)) && echo ", workspace kept")"
+  local opt=() hint="agentctl destroy $1"
+  if (( KEEP_WS )); then opt=(--keep-workspace); hint+=" --keep-workspace"; fi
+  if step destroy agentctl destroy "$1" "${opt[@]}"; then
+    DSTATE=destroyed
+    (( ! KEEP_WS )) || DSTATE+=", workspace kept"
   else
-    AGENT_STATE="DESTROY FAILED: run sudo -u agentplane $hint"
-    log "$AGENT_STATE"
+    DSTATE="DESTROY FAILED: run sudo -u agentplane $hint"
+    DESTROY_FAILED=1
+    log "$DSTATE"
   fi
+}
+destroy_task_agent() { (( SPAWNED )) || return 0; SPAWNED=0; destroy_agent "$AGENT"; AGENT_STATE=$DSTATE; }
+destroy_reviewer() { (( REV_SPAWNED )) || return 0; REV_SPAWNED=0; destroy_agent "$REVIEWER"; REV_STATE=$DSTATE; }
+
+# notify OUTCOME: a Telegram message to the operator through agentctl notify (ADR 0029, 0030). Only the issue id
+# (checked against ID_RE), the outcome (a fixed word) and the commit range (hashes): no agent-written text.
+notify() {
+  local f=${RUN_DIR:-$work}/notify.txt
+  {
+    echo "agentplane orchestrator"
+    echo "issue: $ID"
+    echo "outcome: $1"
+    [[ -z "$BASE_SHA" || -z "${2:-}" ]] || echo "commits: $(short "$BASE_SHA")..$(short "$2")"
+    (( ! DESTROY_FAILED )) || echo "warning: an agent wasn't destroyed"
+  } >"$f"
+  # shellcheck disable=SC2024  # our own files, on purpose: agentctl reads the message on stdin
+  if sudo -n -u agentplane agentctl notify <"$f" >>"$LOG" 2>&1; then
+    log "notified: $1"
+  else
+    log "WARNING: agentctl notify failed (see $LOG); the outcome is on the issue"
+  fi
+}
+
+# record_comment HEADLINE: the issue's comment for a finished run (merged or held), from a file.
+record_comment() {
+  {
+    echo "orchestrator: run $STAMP: $1"
+    echo
+    cat "$RUN_DIR/result.txt"
+    echo "agent: $AGENT_STATE"
+    if [[ -n "$REVIEWER" ]]; then
+      echo "reviewer: $REVIEWER (profile $REVIEW_PROFILE), $REV_STATE"
+      [[ -z "$VERDICT" ]] || echo "review: verdict $VERDICT, checks $CHECKS"
+      [[ ! -s "$RUN_DIR/review-result.txt" ]] || cat "$RUN_DIR/review-result.txt"
+    fi
+    echo
+    echo "--- the agent's final output (untrusted; not checked or run) ---"
+    summary_of
+    echo "--- end ---"
+    if [[ -n "$REVIEWER" && ( -s "$RUN_DIR/review.log" || -s "$RUN_DIR/review.err" ) ]]; then
+      echo
+      echo "--- the reviewer's final output (not checked or run) ---"
+      summary_of "$RUN_DIR/review.log"
+      echo "--- end ---"
+    fi
+  } >"$RUN_DIR/comment.txt"
+  tasks comments add "$ID" -f "$RUN_DIR/comment.txt" >/dev/null || log "WARNING: adding the comment to $ID failed"
+}
+
+# append_note: the reviewer's note (if any) onto the issue's notes, from a file (ADR 0030). Notes go into the
+# next run's prompt; only the reviewer's note goes there, never the implementer's output.
+append_note() {
+  [[ -s "$RUN_DIR/review-note.txt" ]] || return 0
+  { echo "Reviewer's note (run $STAMP):"; cat "$RUN_DIR/review-note.txt"; } >"$RUN_DIR/note.txt"
+  tasks note "$ID" --file "$RUN_DIR/note.txt" >/dev/null || log "WARNING: appending the reviewer's note to $ID failed"
+}
+
+# to_operator: the issue waits for the operator (ADR 0026's done state), with why.
+to_operator() {
+  local head=${REV_HEAD:-$IMPL_HEAD} ref=refs/agents/$AGENT/task/$ID
+  [[ -z "$REV_HEAD" ]] || ref=refs/agents/$REVIEWER/task/$ID
+  record_comment "NOT MERGED, awaiting your review: $WHY"
+  append_note
+  tasks update "$ID" --assignee "$(id -un)" --add-label awaiting-review \
+    --set-metadata "agent=$AGENT" --set-metadata "run_dir=$RUN_DIR" \
+    --set-metadata "bundle_ref=$ref" \
+    --set-metadata "base=$BASE_SHA" --set-metadata "outcome=held:$HOLD_CODE" \
+    >/dev/null || log "WARNING: updating $ID failed (it's still claimed by orchestrator)"
+  tasks backup sync >/dev/null 2>&1 || log "note: orchestration/bin/tasks backup sync failed (run it yourself)"
+  echo held >"$RUN_DIR/status"
+  log "done: $ID is awaiting your review ($HOLD_CODE)"
+  clean <"$RUN_DIR/comment.txt" >&2
+  cat >&2 <<EOM
+
+Review it (the commits are the agents', untrusted), then merge and close:
+  git log -p $(short "$BASE_SHA")..$ref
+  git merge --ff-only $ref      (or cherry-pick)
+  orchestration/bin/tasks close $ID --reason "merged in <commit>"
+  git for-each-ref --format='delete %(refname)' refs/agents/$AGENT/ ${REVIEWER:+refs/agents/$REVIEWER/ }| git update-ref --stdin
+EOM
+  notify "held: $HOLD_CODE" "$head"
+}
+
+# merge_ready: the last checks before merging, at merge time (ADR 0030). Any failure holds.
+merge_ready() {
+  local st
+  if ! st=$(sudo -n -u agentplane agentctl status --json 2>>"$LOG"); then hold status-failed "agentctl status failed before the merge"; return 1; fi
+  if ! jq -e '.killed == false' <<<"$st" >/dev/null; then hold killed "the kill switch is set (ADR 0023)"; return 1; fi
+  if [[ "$(git -C "$REPO_DIR" symbolic-ref -q HEAD)" != "refs/heads/$BASE" ]]; then
+    hold not-on-base "this clone ($REPO_DIR) isn't on $BASE"; return 1
+  fi
+  if [[ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=all)" ]]; then
+    hold dirty-tree "this clone has uncommitted changes or untracked files"; return 1
+  fi
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor "refs/heads/$BASE" "$REV_HEAD"; then
+    hold not-fast-forward "$BASE has moved: the reviewed branch isn't a fast-forward of it"; return 1
+  fi
+}
+
+# merge: record first, then fast-forward. The tracker is updated before the merge, because after it this
+# clone's orchestration/bin/tasks is the merged one: nothing from the merge runs in this run (ADR 0030). The merge runs
+# with hooks off, so a hooks directory inside the repo (core.hooksPath) can't run the agents' code either.
+merge() {
+  local range
+  range="$(short "$BASE_SHA")..$(short "$REV_HEAD")"
+  STEP=merge
+  record_comment "merged into $BASE ($range) after review"
+  append_note
+  tasks update "$ID" --set-metadata "agent=$AGENT" --set-metadata "reviewer=$REVIEWER" \
+    --set-metadata "run_dir=$RUN_DIR" --set-metadata "base=$BASE_SHA" --set-metadata "merged=$REV_HEAD" \
+    --set-metadata "outcome=merged" >/dev/null || log "WARNING: updating $ID's metadata failed"
+  if ! tasks close "$ID" --reason "merged into $BASE ($range) by the orchestrator after review" >/dev/null; then
+    hold close-failed "closing the issue failed, so nothing was merged"
+    to_operator
+    return
+  fi
+  tasks backup sync >/dev/null 2>&1 || log "note: orchestration/bin/tasks backup sync failed (run it yourself)"
+  if ! git -C "$REPO_DIR" -c core.hooksPath=/dev/null merge --ff-only --no-stat -q "$REV_HEAD" >>"$LOG" 2>&1; then
+    log "MERGE FAILED after the issue was closed; reopening it for you"
+    tasks reopen "$ID" --reason "the orchestrator's merge failed" >/dev/null || log "WARNING: reopening $ID failed"
+    hold merge-failed "git merge --ff-only failed (see $LOG)"
+    to_operator
+    return
+  fi
+  echo merged >"$RUN_DIR/status"
+  log "MERGED: $BASE is now $(short "$REV_HEAD") ($range); not pushed"
+  clean <"$RUN_DIR/comment.txt" >&2
+  notify merged "$REV_HEAD"
 }
 
 finish() {
@@ -243,38 +480,23 @@ finish() {
   trap - EXIT INT TERM HUP
   set +e
   if [[ -n "$RUN_PID" ]]; then kill -TERM "$RUN_PID" 2>/dev/null; wait "$RUN_PID" 2>/dev/null; fi
-  AGENT_STATE="not spawned"
-  destroy_agent
-  local note=${RUN_DIR:-$work}/comment.txt
+  if (( DONE )) && [[ -z "$OUTCOME" ]]; then
+    # The review stage stopped part-way (a failed step, a die, a signal): the task's work is safe in
+    # refs/agents/t-<id>/*, so it goes to the operator, not back to `failed`.
+    hold review-failed "the review failed at step $failed_at${FAIL_NOTE:+ ($FAIL_NOTE)}"
+    if (( rc == 130 )); then rc=1; else rc=0; fi   # interrupted: 1, as for the task's agent
+  fi
+  destroy_task_agent
+  destroy_reviewer
   if (( DONE )); then
-    {
-      echo "orchestrator: run $STAMP done, awaiting review"
-      echo
-      cat "$RUN_DIR/result.txt"
-      echo "agent: $AGENT_STATE"
-      echo
-      echo "--- the agent's final output (untrusted; not checked or run) ---"
-      summary_of
-      echo "--- end ---"
-    } >"$note"
-    tasks comments add "$ID" -f "$note" >/dev/null || log "WARNING: adding the comment to $ID failed"
-    tasks update "$ID" --assignee "$(id -un)" --add-label awaiting-review \
-      --set-metadata "agent=$AGENT" --set-metadata "run_dir=$RUN_DIR" \
-      --set-metadata "bundle_ref=refs/agents/$AGENT/task/$ID" --set-metadata "base=$BASE_SHA" \
-      >/dev/null || log "WARNING: updating $ID failed (it's still claimed by orchestrator)"
-    echo ok >"$RUN_DIR/status"
-    log "done: $ID is awaiting your review"
-    clean <"$note" >&2
-    cat >&2 <<EOF
-
-Review it (the commits are the agent's, untrusted), then merge and close:
-  git log -p ${BASE_SHA:0:12}..refs/agents/$AGENT/task/$ID
-  git merge --ff-only refs/agents/$AGENT/task/$ID      (or cherry-pick)
-  orchestration/bin/tasks close $ID --reason "merged in <commit>"
-  git for-each-ref --format='delete %(refname)' refs/agents/$AGENT/ | git update-ref --stdin
-EOF
+    if [[ "$OUTCOME" == merge ]] && merge_ready; then
+      merge
+    else
+      to_operator
+    fi
   elif (( CLAIMED )); then
     rc=1
+    local out=${RUN_DIR:-$work}
     {
       echo "orchestrator: run $STAMP FAILED at step: $failed_at${FAIL_NOTE:+ ($FAIL_NOTE)}"
       echo
@@ -292,22 +514,21 @@ EOF
         summary_of
         echo "--- end ---"
       fi
-    } >"$note"
-    tasks comments add "$ID" -f "$note" >/dev/null || log "WARNING: adding the comment to $ID failed"
+    } >"$out/comment.txt"
+    tasks comments add "$ID" -f "$out/comment.txt" >/dev/null || log "WARNING: adding the comment to $ID failed"
     if (( FAIL_LABEL )); then
-      tasks update "$ID" --add-label failed --set-metadata "run_dir=$RUN_DIR" >/dev/null \
-        || log "WARNING: labelling $ID failed failed"
+      tasks update "$ID" --add-label failed --set-metadata "run_dir=$RUN_DIR" --set-metadata "outcome=failed" \
+        >/dev/null || log "WARNING: labelling $ID failed failed"
     fi
     tasks unclaim "$ID" --if-assignee orchestrator >/dev/null \
       || log "WARNING: unclaiming $ID failed (orchestration/bin/tasks show $ID)"
-    echo failed >"$RUN_DIR/status"
-    log "FAILED at $failed_at; logs in $RUN_DIR"
-    clean <"$note" >&2
-  fi
-  if (( CLAIMED )); then
     tasks backup sync >/dev/null 2>&1 || log "note: orchestration/bin/tasks backup sync failed (run it yourself)"
+    echo failed >"$out/status"
+    log "FAILED at $failed_at; logs in $RUN_DIR"
+    clean <"$out/comment.txt" >&2
+    notify failed ""
   fi
-  [[ -z "$RUN_DIR" ]] || rm -f "$RUN_DIR/in.bundle"
+  [[ -z "$RUN_DIR" ]] || rm -f "$RUN_DIR/in.bundle" "$RUN_DIR/review.bundle"
   rm -rf "$work"
   exit "$rc"
 }
@@ -357,26 +578,30 @@ step spawn agentctl spawn "$PROFILE" "$AGENT"
 step bundle-in agentctl bundle-in "$AGENT" "$REPO_NAME" <"$RUN_DIR/in.bundle"
 rm -f "$RUN_DIR/in.bundle"
 
-# The run, in the background so INT/TERM reach us (and the trap stops it) while we wait. sudo -n: the
-# status call above already asked for any password; a prompt here couldn't be answered. timeout(1) stops
-# sudo -> agentctl -> docker exec; the pi process in the container ends when the agent is destroyed.
+# run_agent NAME PROMPT OUT ERR TIMEOUT: agentctl run, in the background so INT/TERM reach us (and the trap
+# stops it) while we wait. sudo -n: the status call before it asks for any password; a prompt here couldn't
+# be answered. timeout(1) stops sudo -> agentctl -> docker exec; pi in the container ends when the agent is
+# destroyed. A failure or timeout exits (the EXIT trap records it).
+run_agent() {
+  local rc=0
+  log "== $STEP (timeout $5; output in $3)"
+  agentctl status >/dev/null 2>&1 || true   # refresh sudo's timestamp after a long spawn
+  timeout -k 30s "$5" sudo -n -u agentplane agentctl run "$1" --in "$REPO_NAME" <"$2" >"$3" 2>"$4" &
+  RUN_PID=$!
+  wait "$RUN_PID" || rc=$?
+  RUN_PID=""
+  clean <"$4" | tail -n 20 | tee -a "$LOG" >&2
+  case $rc in
+    0)   log "$STEP finished" ;;
+    124) FAIL_NOTE="timed out after $5"; exit 1 ;;
+    *)   FAIL_NOTE="agentctl run exited $rc"; exit 1 ;;
+  esac
+}
 STEP=run
-log "== run (timeout $TIMEOUT; output in $RUN_DIR/run.log)"
-agentctl status >/dev/null 2>&1 || true   # refresh sudo's timestamp after a long spawn
-timeout -k 30s "$TIMEOUT" sudo -n -u agentplane agentctl run "$AGENT" --in "$REPO_NAME" \
-  <"$RUN_DIR/prompt.md" >"$RUN_DIR/run.log" 2>"$RUN_DIR/run.err" &
-RUN_PID=$!
-rc=0; wait "$RUN_PID" || rc=$?
-RUN_PID=""
-clean <"$RUN_DIR/run.err" | tail -n 20 | tee -a "$LOG" >&2
-case $rc in
-  0)   log "run finished" ;;
-  124) FAIL_NOTE="timed out after $TIMEOUT"; exit 1 ;;
-  *)   FAIL_NOTE="agentctl run exited $rc"; exit 1 ;;
-esac
+run_agent "$AGENT" "$RUN_DIR/prompt.md" "$RUN_DIR/run.log" "$RUN_DIR/run.err" "$TIMEOUT"
 
-fetch_back() { cd "$REPO_DIR" && "$FETCH" "$AGENT" "$REPO_NAME" "$BASE_SHA"; }   # in step's subshell
-step fetch fetch_back
+fetch_back() { cd "$REPO_DIR" && "$FETCH" "$1" "$REPO_NAME" "$BASE_SHA"; }   # in step's subshell
+step fetch fetch_back "$AGENT"
 
 # ------------------------------------------------------------------ record
 STEP=record
@@ -384,14 +609,94 @@ BRANCH=refs/agents/$AGENT/task/$ID
 {
   echo "run dir: $RUN_DIR"
   echo "agent: $AGENT (profile $PROFILE); base: $BASE @ $BASE_SHA"
-  if git -C "$REPO_DIR" rev-parse -q --verify "$BRANCH^{commit}" >/dev/null; then
+  if IMPL_HEAD=$(git -C "$REPO_DIR" rev-parse -q --verify "$BRANCH^{commit}"); then
     echo "branch: $BRANCH ($(git -C "$REPO_DIR" rev-list --count "$BASE_SHA..$BRANCH") commits over base)"
     git -C "$REPO_DIR" --no-pager log --no-color --oneline --no-decorate -n "$LOG_MAX" "$BASE_SHA..$BRANCH" \
       | clean | sed 's/^/  /'
   else
+    IMPL_HEAD=""
     echo "branch: $BRANCH NOT FOUND: the agent didn't create task/$ID"
   fi
   others=$(git -C "$REPO_DIR" for-each-ref --format='%(refname)' "refs/agents/$AGENT/" | grep -vxF "$BRANCH" || true)
   [[ -z "$others" ]] || { echo "other branches fetched:"; printf '%s\n' "$others" | clean | sed 's/^/  /'; }
 } >"$RUN_DIR/result.txt"
-DONE=1
+DONE=1   # the task's work is back: from here on nothing goes back to `failed`; it's merged or held for you
+
+# ------------------------------------------------------------------ review (ADR 0030)
+# Everything below is in one function, so bash has read it all before the merge (in the EXIT trap) can
+# change this file.
+review() {
+  local n
+  if [[ -z "$IMPL_HEAD" ]] || (( $(git -C "$REPO_DIR" rev-list --count "$BASE_SHA..$IMPL_HEAD") == 0 )); then
+    hold no-commits "the agent made no commits on task/$ID"; return
+  fi
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor "$BASE_SHA" "$IMPL_HEAD"; then
+    hold not-fast-forward "task/$ID isn't built on $BASE @ $(short "$BASE_SHA")"; return
+  fi
+  if (( ! REVIEW )); then hold not-reviewed "--no-review"; return; fi
+  destroy_task_agent   # before the reviewer starts: one agent's memory at a time
+  STEP=review-check
+  agentctl status --json >"$st" 2>>"$LOG" || { hold review-failed "agentctl status failed before the review"; return; }
+  jq -e '.killed == false' "$st" >/dev/null || { hold killed "the kill switch is set (ADR 0023)"; return; }
+  REVIEWER=$(agent_name "$ID" r)
+  if agent_exists "$REVIEWER"; then
+    hold review-failed "agent $REVIEWER already exists (a kept one?): destroy it first"; return
+  fi
+
+  # What the reviewer gets: <base> as it was sent, and the task's branch as task/<id>, from a scratch repo
+  # (a bundle names the refs it carries, and those must be branches for bundle-in).
+  NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  STEP=review-bundle
+  git init -q --bare "$work/review.git"
+  git -C "$work/review.git" fetch -q --no-tags "$REPO_DIR" "+$BRANCH:refs/heads/task/$ID"
+  git -C "$work/review.git" update-ref "refs/heads/$BASE" "$BASE_SHA"
+  git -C "$work/review.git" bundle create -q "$RUN_DIR/review.bundle" "refs/heads/$BASE" "refs/heads/task/$ID"
+  summary_of >"$work/summary"
+  write_review_prompt "$RUN_DIR/issue.json" "$work/summary" >"$RUN_DIR/review-prompt.md"
+
+  REV_SPAWNED=1
+  step review-spawn agentctl spawn "$REVIEW_PROFILE" "$REVIEWER"
+  step review-bundle-in agentctl bundle-in "$REVIEWER" "$REPO_NAME" <"$RUN_DIR/review.bundle"
+  rm -f "$RUN_DIR/review.bundle"
+  STEP=review-run
+  run_agent "$REVIEWER" "$RUN_DIR/review-prompt.md" "$RUN_DIR/review.log" "$RUN_DIR/review.err" "$REVIEW_TIMEOUT"
+  step review-fetch fetch_back "$REVIEWER"
+  destroy_reviewer
+
+  STEP=review-verdict
+  local rbranch=refs/agents/$REVIEWER/task/$ID verdict
+  if REV_HEAD=$(git -C "$REPO_DIR" rev-parse -q --verify "$rbranch^{commit}"); then
+    n=$(git -C "$REPO_DIR" rev-list --count "$IMPL_HEAD..$REV_HEAD")
+    {
+      echo "reviewed branch: $rbranch ($n commits by the reviewer)"
+      git -C "$REPO_DIR" --no-pager log --no-color --oneline --no-decorate -n "$LOG_MAX" "$IMPL_HEAD..$REV_HEAD" \
+        | clean | sed 's/^/  /'
+    } >"$RUN_DIR/review-result.txt"
+  else
+    REV_HEAD=""
+  fi
+  if ! verdict=$(parse_review "$RUN_DIR/review.log" "$NONCE" "$work/note"); then
+    hold no-verdict "the reviewer's output doesn't end with a well-formed verdict"; return
+  fi
+  read -r VERDICT CHECKS <<<"$verdict"
+  # The note is used only with a well-formed verdict, and only up to NOTE_MAX bytes.
+  if [[ -s "$work/note" ]]; then
+    if (( $(stat -c %s "$work/note") <= NOTE_MAX )); then
+      cp "$work/note" "$RUN_DIR/review-note.txt"
+    else
+      log "the reviewer's note is over $NOTE_MAX bytes: not added to the issue's notes"
+    fi
+  fi
+  [[ "$VERDICT" == approve ]] || { hold rejected "the reviewer rejected it"; return; }
+  [[ "$CHECKS" == pass ]] || { hold checks-failed "the reviewer approved it, but the checks failed"; return; }
+  [[ -n "$REV_HEAD" ]] || { hold review-failed "the reviewer's task/$ID wasn't fetched"; return; }
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor "$IMPL_HEAD" "$REV_HEAD"; then
+    hold rewritten "the reviewer's task/$ID doesn't contain the implementer's commits"; return
+  fi
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor "$BASE_SHA" "$REV_HEAD"; then
+    hold not-fast-forward "the reviewed task/$ID isn't built on $BASE @ $(short "$BASE_SHA")"; return
+  fi
+  OUTCOME=merge
+  log "review: approved, checks pass: merging after cleanup"
+}
+review

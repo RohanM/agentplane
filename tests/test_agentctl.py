@@ -821,6 +821,77 @@ class StubLog(unittest.TestCase):
         self.assertCountEqual([c.argv for c in calls], want)
 
 
+class Notify(AgentctlCase):
+    """agentctl notify (ADR 0029): the message goes on stdin to a fixed command in the gateway's container."""
+
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def sent(self):
+        key, body = (self.ap.state / "notify.stdin").read_bytes().split(b"\n", 1)
+        return key.decode(), json.loads(body)
+
+    def test_notify(self):
+        key = (self.ap.gw_dir / "notify_key").read_text()
+        self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertEqual(self.ap.gw_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.ap.gw_dir / "notify_key").stat().st_mode & 0o077, 0)
+        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        self.assertEqual(cfg["gateways"]["notify"]["apiKey"]["keys"][0]["key"], key)
+        m = self.ap.mark()
+        p = self.ap.run("notify", stdin="issue ap-1: merged\n\x1b]0;title\x07abc..def\n".encode(), check=True)
+        self.assertIn("notified", p.stdout)
+        self.assertEqual(self.sent(), (key, {"chat_id": 123456789, "text": "issue ap-1: merged\n]0;titleabc..def"}))
+        execs = self.ap.docker("exec", m)
+        self.assertEqual(len(execs), 1)
+        e = execs[0].args
+        self.assertEqual(e[:5], ["exec", "-i", "ap-gateway", "sh", "-c"])
+        self.assertEqual(len(e), 6)
+        self.assertIn("http://127.0.0.1:4101/sendMessage", e[5])
+        self.assertNotIn("issue ap-1", e[5])
+        # the bot token is never read for this: no docker call carries it, by value or by name
+        for c in self.ap.calls(m):
+            self.assertNotIn("TELEGRAM_BOT_TOKEN", c.env)
+        # a reload keeps the key
+        self.ap.run("reload", check=True)
+        self.assertEqual((self.ap.gw_dir / "notify_key").read_text(), key)
+
+    def test_refusals(self):
+        for stdin, match in ((b"", "empty"), (b"x" * 2001, "longer than 2000"), (b"\xff", "UTF-8")):
+            with self.subTest(stdin=stdin[:5]):
+                m = self.ap.mark()
+                p = self.ap.run("notify", stdin=stdin, check=False)
+                self.assertIn(match, p.stderr)
+                self.assertIn("nothing sent", p.stderr)
+                self.assertEqual(self.ap.docker("exec", m), [])
+        p = self.ap.run("notify", "extra", stdin=b"hi", check=False)
+        self.assertIn("usage: agentctl notify < message", p.stderr)
+        self.ap.flag("notify-fails")
+        p = self.ap.run("notify", stdin=b"hi", check=False)
+        self.assertIn("sending failed", p.stderr)
+        self.ap.flag("notify-fails", False)
+        self.ap.set_container("ap-gateway", running=False)
+        p = self.ap.run("notify", stdin=b"hi", check=False)
+        self.assertIn("the gateway isn't running", p.stderr)
+
+    def test_refuses_a_terminal(self):
+        rc, _, err = run_pty([str(self.ap.opt / "bin" / "agentctl"), "notify"], self.ap.env(), stdout_tty=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("give the message on stdin", err)
+
+    def test_kill_switch(self):
+        self.ap.run("kill-all", check=True)
+        m = self.ap.mark()
+        p = self.ap.run("notify", stdin=b"hi", check=False)
+        self.assertIn("the kill switch is set", p.stderr)
+        self.assertEqual(self.ap.docker(since=m), [])
+        # deny-all has no notify listener either (ADR 0023)
+        self.assertNotIn("4101", (self.ap.gw_dir / "config.yaml").read_text())
+        self.ap.run("resume", check=True)
+        self.ap.run("notify", stdin=b"hi", check=True)
+
+
 class KillAll(AgentctlCase):
     """kill-all and resume (ADR 0023)."""
 

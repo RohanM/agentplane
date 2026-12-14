@@ -199,7 +199,7 @@ cmd_resume() {
   # agent in it: render.py skips an agent directory it can't use with a warning (review F12), which other
   # commands accept, but resume is a deliberate step and refuses.
   local warnings
-  warnings=$(render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" 2>&1 >/dev/null) \
+  warnings=$(render_normal_gateway_config 2>&1 >/dev/null) \
     || { printf '%s\n' "$warnings" >&2; die "the gateway config doesn't render (above); still killed. Fix it, then rerun: agentctl resume"; }
   if [[ -n "$warnings" ]]; then
     printf '%s\n' "$warnings" >&2

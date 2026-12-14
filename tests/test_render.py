@@ -275,6 +275,14 @@ class PiModels(RenderCase):
 
 class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
+    NOTIFY_KEY = token(99)
+
+    def notify_args(self, chat_id="123456789"):
+        """cmd_gateway's last two arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029)."""
+        f = self.tmp / "notify_key"
+        if not f.exists():
+            f.write_text(self.NOTIFY_KEY)
+        return f, chat_id
 
     def agent(self, name, profile, tok=None, token_file=True):
         d = self.tmp / "agents" / name
@@ -286,7 +294,8 @@ class Gateway(RenderCase):
 
     def gateway(self, template=None):
         (self.tmp / "agents").mkdir(exist_ok=True)
-        out = self.call(self.render.cmd_gateway, template or self.TEMPLATE, self.tmp / "agents", PROFILES)
+        out = self.call(self.render.cmd_gateway, template or self.TEMPLATE, self.tmp / "agents", PROFILES,
+                        *self.notify_args())
         return out, yaml.safe_load(out)
 
     def test_no_agents(self):
@@ -297,6 +306,40 @@ class Gateway(RenderCase):
         self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false"])
         self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["keys"], [])
         self.assertEqual(cfg["config"]["modelCatalog"], [{"inline": self.render.load_catalog()}])
+
+    def test_notify_listener_and_route(self):
+        # ADR 0029: agentctl's key only, on its own listener; the route pins the chat and the method
+        _, cfg = self.gateway()
+        n = cfg["gateways"]["notify"]
+        self.assertEqual(n["port"], 4101)
+        self.assertEqual(n["apiKey"]["mode"], "strict")
+        self.assertEqual(n["apiKey"]["keys"], [{"key": self.NOTIFY_KEY, "metadata": {"user": "agentctl-notify"}}])
+        self.assertNotIn(self.NOTIFY_KEY, yaml.safe_dump(cfg["gateways"]["telegram"]))
+        route = [r for r in cfg["routes"] if r["name"] == "notify"]
+        self.assertEqual(len(route), 1)
+        r = route[0]
+        self.assertEqual(r["gateways"], ["notify"])
+        self.assertEqual(r["matches"], [{"path": {"exact": "/sendMessage"}, "method": "POST"}])
+        rule, = r["policies"]["authorization"]["rules"]
+        self.assertIn("json(request.body).chat_id == 123456789 &&", rule)
+        self.assertIn("size(json(request.body)) == 2", rule)
+        self.assertEqual(r["policies"]["urlRewrite"]["path"], {"full": "/bot$TELEGRAM_BOT_TOKEN/sendMessage"})
+        # no other route uses the notify listener, and the notify route nothing else
+        self.assertEqual([x["name"] for x in cfg["routes"] if "notify" in x["gateways"]], ["notify"])
+
+    def test_notify_args_checked(self):
+        (self.tmp / "agents").mkdir()
+        for chat_id in ("", "12", "-123456789", "1e9", "9007199254740992", "123456789 || true"):
+            with self.subTest(chat_id=chat_id):
+                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                          *self.notify_args(chat_id), match="TELEGRAM_USER_ID")
+        for bad in ("", "x" * 64, self.NOTIFY_KEY[:-1]):
+            with self.subTest(key=bad):
+                self.write("bad_key", bad)
+                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                          self.tmp / "bad_key", "123456789", match="token")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, self.tmp / "nope",
+                  "123456789")
 
     def test_keys_models_and_budgets_per_profile(self):
         toks = {n: token(i + 1) for i, n in enumerate(("aa", "bb", "cc", "dd"))}
@@ -337,14 +380,14 @@ class Gateway(RenderCase):
     def test_bad_profile_yaml_dies(self):
         # A profile that exists but doesn't validate is the repo's error: the whole render stops.
         self.agent("ok", "sealed")
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, match="mcp_tools")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(), match="mcp_tools")
 
     def gateway_warnings(self):
         """Render the gateway config; return (config, stderr)."""
         (self.tmp / "agents").mkdir(exist_ok=True)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", PROFILES)
+            self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args())
         return yaml.safe_load(out.getvalue()), err.getvalue()
 
     def test_unusable_agent_dirs_fail_closed_per_agent(self):
@@ -382,14 +425,14 @@ class Gateway(RenderCase):
         self.assertEqual(cfg["llm"]["policies"]["apiKey"]["keys"], [])
 
     def test_unreadable_agents_dir_dies(self):
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "nonexistent", PROFILES,
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "nonexistent", PROFILES, *self.notify_args(),
                   match=r"nonexistent: .*No such file")
 
     def test_second_telegram_agent_refused(self):
         self.agent("one", "web")
         self.agent("two", "web")
         self.agent("pi", "pi-web")
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(),
                   match=r"agents one, two all have the Telegram channel")
         # a kept workspace (no token) doesn't count
         (self.tmp / "agents" / "two" / "token").unlink()
@@ -399,17 +442,18 @@ class Gateway(RenderCase):
     def test_placeholder_rules(self):
         base = self.TEMPLATE.read_text()
         # each placeholder on exactly one non-comment line
-        for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@"):
+        for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@",
+                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@"):
             with self.subTest(placeholder=ph, case="missing"):
                 t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
                                                    if ph not in l or l.lstrip().startswith("#")) + "\n")
-                self.dies(self.render.cmd_gateway, t, self.tmp, PROFILES, match=ph)
+                self.dies(self.render.cmd_gateway, t, self.tmp, PROFILES, *self.notify_args(), match=ph)
             with self.subTest(placeholder=ph, case="twice"):
                 t = self.write("t.yaml", base + f"extra: {ph}\n")
-                self.dies(self.render.cmd_gateway, t, self.tmp, PROFILES, match=ph)
+                self.dies(self.render.cmd_gateway, t, self.tmp, PROFILES, *self.notify_args(), match=ph)
             with self.subTest(placeholder=ph, case="extra comment"):
                 t = self.write("t.yaml", base + f"  # see {ph}\n")
-                out = self.call(self.render.cmd_gateway, t, self.tmp, PROFILES)
+                out = self.call(self.render.cmd_gateway, t, self.tmp, PROFILES, *self.notify_args())
                 self.assertTrue(out.endswith(f"  # see {ph}\n"))
 
 
@@ -607,6 +651,37 @@ class Ps(RenderCase):
         self.assertEqual(rows, {})
         self.assertIn("(no agents)", out)
         self.assertIn("The gateway started at", out)
+
+
+class NotifyBody(unittest.TestCase):
+    """render.py notify-body (ADR 0029), through the CLI: it reads bytes from stdin."""
+
+    def body(self, data, chat_id="123456789"):
+        return subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), "notify-body", chat_id],
+                              input=data, capture_output=True)
+
+    def test_body(self):
+        p = self.body("  issue ap-1: merged\n\tabc..def\x1b]52;c;evil\x07 \x1b[31mred\u009b \u00e9\n\n".encode())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(p.stdout.endswith(b"\n"))
+        self.assertEqual(p.stdout.count(b"\n"), 1)      # one line: agentctl sends the key line before it
+        out = json.loads(p.stdout)
+        self.assertEqual(list(out), ["chat_id", "text"])
+        self.assertEqual(out["chat_id"], 123456789)
+        self.assertEqual(out["text"], "issue ap-1: merged\n\tabc..def]52;c;evil [31mred \u00e9")
+
+    def test_refusals(self):
+        for data, match in ((b"", "empty"), (b" \n\x1b\x07\t", "empty"), (b"\xff\xfe", "UTF-8"),
+                            (b"x" * 2001, "longer than 2000")):
+            with self.subTest(data=data[:10]):
+                p = self.body(data)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(match, p.stderr.decode())
+                self.assertEqual(p.stdout, b"")
+        self.assertEqual(self.body(b"x" * 2000).returncode, 0)
+        p = self.body(b"hi", chat_id="0")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(b"TELEGRAM_USER_ID", p.stderr)
 
 
 class Cli(unittest.TestCase):

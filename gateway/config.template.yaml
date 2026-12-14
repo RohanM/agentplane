@@ -12,6 +12,7 @@
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
 # built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
 # every MCP tool (ADR 0024). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
+# @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: agentctl's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
   database:
@@ -130,6 +131,17 @@ gateways:
       mode: strict
       location: {header: {name: authorization, prefix: "Basic "}}
       keys: @AGENT_TELEGRAM_KEYS@                # [] or [{key: base64(name:token), metadata: {user: name}}, ...]
+  # agentctl notify (ADR 0029): a short plain-text message to the operator's own chat, sent by agentctl
+  # from inside this container (`docker exec ap-gateway curl http://127.0.0.1:4101/...`). Not reachable from
+  # agents: the firewall lets them reach only 3000, 4000 and 4100 here, and the key is agentctl's alone
+  # (/var/lib/agentplane/gateway/notify_key, never in an agent's config). The route below takes only
+  # sendMessage, to the site's TELEGRAM_USER_ID, with no other field (no parse_mode, buttons or forwards).
+  notify:
+    port: 4101
+    apiKey:
+      mode: strict
+      location: {header: {name: x-agentplane-notify}}
+      keys: @NOTIFY_KEYS@                        # [{key: <agentctl's notify key>, metadata: {user: agentctl-notify}}]
 routes:
 - name: telegram-bot-api
   gateways: [telegram]
@@ -155,6 +167,27 @@ routes:
     urlRewrite:
       authority: {full: api.telegram.org}
       path: {prefix: "/file/bot$TELEGRAM_BOT_TOKEN/"}
+  backends:
+  - host: api.telegram.org:443
+    policies:
+      backendTLS: {}
+- name: notify
+  gateways: [notify]
+  matches:
+  - path: {exact: "/sendMessage"}
+    method: POST
+  policies:
+    authorization:
+      rules:
+      # The whole request is checked, since Telegram reads parameters from the query string as well as the
+      # body: no query string (request.uri is the full URL); a JSON body with exactly chat_id (the site's)
+      # and text (a string of 1..4096 characters, Telegram's limit). VERIFIED 2026-12-14 natively (v1.8.1,
+      # mock backend): another chat_id, a string chat_id, an extra field, a query string, a form body, an
+      # empty or 4097-character text: 403; no or a wrong key: 401.
+      - 'request.uri.matches("^http://[^/?#]+/sendMessage$") && "content-type" in request.headers && request.headers["content-type"] == "application/json" && size(json(request.body)) == 2 && json(request.body).chat_id == @NOTIFY_CHAT_ID@ && type(json(request.body).text) == string && size(json(request.body).text) >= 1 && size(json(request.body).text) <= 4096'
+    urlRewrite:
+      authority: {full: api.telegram.org}
+      path: {full: "/bot$TELEGRAM_BOT_TOKEN/sendMessage"}
   backends:
   - host: api.telegram.org:443
     policies:
