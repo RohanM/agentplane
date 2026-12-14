@@ -14,17 +14,34 @@ cmd_attach() {
   exec docker exec -it -e "TERM=$term" "pi-$1" tmux attach -t main
 }
 
-# run <agent> [--json]: a one-shot pi task in the agent's container. The task is read from stdin (data,
-# never arguments); pi saves it as a session, which `attach` can open later (/resume).
+# run <agent> [--json] [--in <repo>]: a one-shot pi task in the agent's container. The task is read from
+# stdin (data, never arguments); pi saves it as a session, which `attach` can open later (/resume).
+# --in <repo> starts pi in /workspace/<repo> (a validated name, e.g. a repo sent with bundle-in) instead of
+# /workspace: pi loads CLAUDE.md only from its working directory and the ones above it (ADR 0021, 0026).
 cmd_run() {
-  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl run <agent> [--json] < task.md"
-  local name=$1 mode=(--print)
-  case "${2:-}" in "") ;; --json) mode=(--mode json) ;; *) die "unknown option: $2" ;; esac
+  local usage="usage: agentctl run <agent> [--json] [--in <repo>] < task.md"
+  [[ $# -ge 1 && $# -le 4 ]] || die "$usage"
+  local name=$1 mode=(--print) repo="" wd=()
+  shift
+  while (( $# )); do
+    case "$1" in
+      --json) mode=(--mode json) ;;
+      --in)   [[ $# -ge 2 ]] || die "$usage"; repo=$2; shift ;;
+      *)      die "unknown option: $1" ;;
+    esac
+    shift
+  done
   valid_name "$name"; reserved_name "$name"
+  [[ -z "$repo" ]] || valid_name "$repo"
   [[ "$(agent_kind "$name")" == pi ]] || die "run works only for pi agents ($name isn't one)"
   [[ ! -t 0 ]] || die "give the task on stdin: agentctl run $name < task.md"
   [[ "$(docker inspect -f '{{.State.Running}}' "pi-$name" 2>/dev/null)" == true ]] || die "pi-$name isn't running"
-  exec docker exec -i "pi-$name" agentplane-pi "${mode[@]}"
+  if [[ -n "$repo" ]]; then
+    docker exec "pi-$name" test -d "/workspace/$repo" </dev/null \
+      || die "pi-$name has no /workspace/$repo (send it first: agentctl bundle-in $name $repo)"
+    wd=(-w "/workspace/$repo")
+  fi
+  exec docker exec -i "${wd[@]}" "pi-$name" agentplane-pi "${mode[@]}"
 }
 
 # push/pull <agent>: move files into and out of an agent's /workspace as a gzipped tar on stdin/stdout

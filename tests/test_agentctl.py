@@ -660,6 +660,32 @@ class Workspace(AgentctlCase):
         self.assertIn("only for pi agents", self.ap.run("run", "zc", stdin=b"x", check=False).stderr)
         self.assertIn("needs a terminal", self.ap.run("attach", "ws", check=False).stderr)
 
+    def test_run_in_repo(self):
+        # --in <repo>: pi starts in /workspace/<repo> (ADR 0026); the name is checked like any other, and the
+        # directory must exist in the container
+        for args in (("--in", "agentplane"), ("--json", "--in", "agentplane"), ("--in", "agentplane", "--json")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                self.ap.run("run", "ws", *args, stdin=b"do a thing", check=True)
+                check, run = self.ap.docker("exec", m)
+                self.assertEqual(check.args, ["exec", "pi-ws", "test", "-d", "/workspace/agentplane"])
+                mode = ["--mode", "json"] if "--json" in args else ["--print"]
+                self.assertEqual(run.args, ["exec", "-i", "-w", "/workspace/agentplane", "pi-ws", "agentplane-pi",
+                                            *mode])
+        for args, msg in ((("--in",), "usage"), (("--in", "../etc"), "invalid name"),
+                          (("--in", "Repo"), "invalid name"), (("--in", "a b"), "invalid name"),
+                          (("--in", "-w"), "invalid name"), (("--in", "x", "--bogus"), "unknown option"),
+                          (("--in", "x", "--json", "--in"), "usage"), (("--json", "--json", "--in", "x", "y"), "usage")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                self.assertIn(msg, self.ap.run("run", "ws", *args, stdin=b"x", check=False).stderr)
+                self.assertFalse(self.ap.docker("exec", m))
+        self.ap.flag("no-repo-dir")
+        m = self.ap.mark()
+        p = self.ap.run("run", "ws", "--in", "nothere", stdin=b"x", check=False)
+        self.assertIn("has no /workspace/nothere", p.stderr)
+        self.assertEqual(len(self.ap.docker("exec", m)), 1)   # only the check; pi never started
+
     def test_push_to_stopped_agent(self):
         self.ap.set_container("pi-ws", running=False)
         self.assertIn("isn't running", self.ap.run("push", "ws", stdin=b"x", check=False).stderr)

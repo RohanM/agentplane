@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
 #   tests/run.sh [--offline] [-v] [PATTERN...]
-#     --offline   don't download the pinned agentgateway binary (its tests are skipped unless it's cached)
+#     --offline   don't download the pinned agentgateway and bd binaries (their tests are skipped unless cached)
 #     -v          more output from the unit tests
 #     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
 # Steps: shellcheck on every shell script; the unittest suites in tests/test_*.py (render.py, agentctl under
@@ -96,6 +96,43 @@ else
   [[ -z "${AGENTGATEWAY_BIN:-}" ]] || failed+=(agentgateway-bin)
   unset AGENTGATEWAY_BIN
   note "SKIPPING the gateway config validation: no verified binary$( (( OFFLINE )) && echo ' (--offline)')"
+fi
+
+# ---------------------------------------------------------------- the pinned bd binary
+# For test_orchestrate.py (a real tracker in a scratch directory): $BD_TEST_BIN, else the cache, else a
+# download of the release asset (versions.env BD_*), both checksums checked. Without it those tests skip.
+bd_ok() { [[ -f "$1" ]] && echo "$BD_BIN_SHA256  $1" | sha256sum -c --status - 2>/dev/null; }
+find_bd() {
+  local cached=$CACHE/bd-${BD_VERSION#v} work
+  if [[ -n "${BD_TEST_BIN:-}" ]]; then
+    bd_ok "$BD_TEST_BIN" || { note "BD_TEST_BIN=$BD_TEST_BIN doesn't match versions.env's BD_BIN_SHA256" >&2; return 1; }
+    echo "$BD_TEST_BIN"; return
+  fi
+  if bd_ok "$cached"; then echo "$cached"; return; fi
+  (( OFFLINE )) && return 1
+  command -v curl >/dev/null || { note "curl is missing; can't download bd" >&2; return 1; }
+  note "downloading bd $BD_VERSION (~55 MB, once; cached in tmp/test-cache/)" >&2
+  mkdir -p "$CACHE"
+  work=$(mktemp -d "$CACHE/bd.XXXXXX")
+  if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 600 -o "$work/$BD_ASSET" \
+       "https://github.com/gastownhall/beads/releases/download/$BD_VERSION/$BD_ASSET" \
+     && echo "$BD_SHA256  $work/$BD_ASSET" | sha256sum -c --status - \
+     && tar -xzf "$work/$BD_ASSET" -C "$work" bd && bd_ok "$work/bd"; then
+    chmod 0755 "$work/bd" && mv "$work/bd" "$cached"
+    rm -rf "$work"
+    echo "$cached"
+  else
+    rm -rf "$work"; note "bd download or checksum failed (offline?)" >&2; return 1
+  fi
+}
+bold "bd $BD_VERSION"
+if bd=$(find_bd); then
+  export BD_TEST_BIN=$bd
+  note "using $bd (sha256 ok)"
+else
+  [[ -z "${BD_TEST_BIN:-}" ]] || failed+=(bd-bin)
+  unset BD_TEST_BIN
+  note "SKIPPING the orchestrator tests that need a tracker: no verified bd$( (( OFFLINE )) && echo ' (--offline)')"
 fi
 
 # ---------------------------------------------------------------- unit tests
