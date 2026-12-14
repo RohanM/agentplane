@@ -87,9 +87,14 @@ Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `bin/task
   operator labelled `agent`; never `operator` ones. Issue fields: `id`, `title`, `description`,
   `priority`, `labels`, `metadata`, `dependencies` (`bd schema` prints the JSON Schema).
 - **Record the result:** `bin/tasks update <id> --set-metadata agent=<name> --set-metadata
-  bundle_ref=refs/agents/<name>/… --append-notes "…" --add-label awaiting-review --json`. It doesn't
-  close the issue: the operator closes it after merging.
-- **On failure:** `bin/tasks unclaim <id>` (back to open) and a note, or leave it claimed for a look.
+  bundle_ref=refs/agents/<name>/… --add-label awaiting-review --json`, and the run's summary as a
+  **comment** from a file (`bd comments add -f`), never with `--append-notes`. It doesn't close the issue:
+  the operator closes it after merging. (Amended 2026-12-14, operator quiz A3; as built in ADR 0026.)
+  Notes are part of the next agent's prompt and comments aren't, so one run's untrusted output must not
+  reach the notes. The one exception, planned for the review stage (plan step 7): a short, delimited
+  note from the reviewer agent for a next run, appended by the orchestrator from a file, never through
+  argv. The implementer's output never goes into notes.
+- **On failure:** `bin/tasks unclaim <id>` (back to open) and a comment, or leave it claimed for a look.
 - **Single writer:** every bd call is a short process holding the file lock; concurrent calls waited for
   each other in testing (4 parallel `create`s all succeeded). No long-lived bd process.
 
@@ -108,7 +113,7 @@ Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `bin/task
 - TODO: `bd ready --claim` holds the lock for one transaction; confirm under a real orchestrator loop.
 
 ## Open questions for the operator
-- Off-host backup: a Dolt remote on the GitHub repo (`refs/dolt/data`; visible to anyone who can read the
-  repo, including future agents with GitHub access, Phase 7), a JSONL export committed to the repo, or
-  the host backups of Phase 6? Until then, local only.
-- Is `agent` as an opt-in label the right gate for the orchestrator?
+Answered 2026-12-14 (operator quiz, `docs/plans/next-session.md`):
+- Off-host backup (A4): **local only** until the Phase 6 host backups exist. The repo will be public, so
+  tracker data goes into it in no form (no Dolt remote on GitHub, no committed JSONL export).
+- `agent` as the opt-in label for the orchestrator (A10): **kept**, for now.
