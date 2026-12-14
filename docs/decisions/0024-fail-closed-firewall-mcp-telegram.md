@@ -2,7 +2,8 @@
 
 Date: 2026-12-14 · Status: proposed (built and checked off the host; not yet run on the host). Fixes review
 findings F1–F3 (`docs/reviews/2026-12-13-pi-reviewer.md`, written at `ab9833f`). **Amends 0010** (units
-`Require=` the firewall) **and 0016** (the firewall part of the agent units' dependencies).
+`Require=` the firewall), **0016** (the firewall part of the agent units' dependencies) **and 0007** (agents
+authenticate to the Telegram route).
 
 ## F1: units started without the firewall
 
@@ -116,5 +117,29 @@ trusts no source address on the agent bridges (agents may spoof it).
   config. Telegram keeps unfetched updates for 24 hours, so nothing is lost in between.
 - The access log now names the agent behind each Telegram call (`agentgateway.user`).
 - **Still open:** every Telegram agent shares the one bot, so two of them could still read each other's
-  updates. Open question for the operator: one bot per agent, or at most one Telegram agent.
+  updates. See the next section.
 - `kill-all` (ADR 0023, in progress) must also empty `@AGENT_TELEGRAM_KEYS@`, or Telegram keeps working.
+
+## F3, continued: one bot, several Telegram agents (operator decision pending)
+
+### Context
+Authentication names the agent, but every ZeroClaw agent still drives the same bot. Two of them could read
+(and consume) each other's updates, and send in each other's chats. Telegram serves `getUpdates` to one
+poller at a time, so two agents on one bot don't work properly anyway: they take each other's updates.
+
+### Decision (conservative, until the operator chooses)
+`render.py` refuses a gateway config with more than one Telegram agent. `spawn` of a second ZeroClaw agent
+fails when it applies the gateway config, and says to clean up with `agentctl destroy <name>`; the running
+gateway keeps its old config. Today there is one, `assistant`.
+
+Options for the operator:
+1. **One bot per agent:** a BotFather bot and a secret file per Telegram agent
+   (`secrets/telegram/<agent>.bot_token`), one route pair per agent matching its key, rendered by
+   `render.py`. Full isolation; more secrets and some agentctl work (spawn, destroy, gateway mounts).
+2. **Keep the limit:** at most one Telegram agent; other agents are pi, or ZeroClaw without a channel (that
+   would need a channel-less ZeroClaw template).
+3. **Shared bot with gateway-side filters** (per-key `chat_id` rules on send methods): doesn't stop one
+   poller from taking another's updates, so it doesn't really work.
+
+### Consequences
+- A second ZeroClaw agent can't be spawned until this is decided. Reverting this commit lifts the limit.

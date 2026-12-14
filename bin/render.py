@@ -234,6 +234,13 @@ def cmd_gateway(template, agents_dir, profiles_dir):
         mcp_keys.append({"key": token, "metadata": {"user": name}})
         if p["telegram"]:
             telegram_keys.append({"key": telegram_key(name, token), "metadata": {"user": name}})
+    # ADR 0024, pending the operator's choice: all Telegram agents share the one bot, so each could read the
+    # others' updates (and Telegram's getUpdates serves one poller: two would steal each other's updates).
+    # Until there is one bot per agent, at most one agent may have the Telegram channel.
+    if len(telegram_keys) > 1:
+        die("agents " + ", ".join(k["metadata"]["user"] for k in telegram_keys) + " all have the Telegram "
+            "channel, but they share one bot, so each could read the others' messages (ADR 0024). Keep one "
+            "and destroy the others (agentctl destroy <name> [--keep-workspace]).")
     lines = Path(template).read_text().splitlines(keepends=True)
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
