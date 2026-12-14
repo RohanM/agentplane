@@ -33,6 +33,11 @@ CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.js
 # The gateway's OpenCode Go route is provider: openAI, which the cost catalog knows as `openai`.
 GO_PROVIDER = "openai"
 RATE_FIELDS = ("input", "cacheRead", "output")
+# Optional rate fields (review F13): agentgateway's catalog also prices cache writes (`cacheWrite`, USD per
+# 1M tokens, a field of the v1.8.1 rates struct), which Claude bills. Anything else (cacheWriteDetails,
+# audio rates, tiers) is still refused: --validate-only accepts unknown rate fields (ADR 0015), so a typo
+# here would silently price nothing.
+OPTIONAL_RATE_FIELDS = ("cacheWrite",)
 # MCP tool rules on the gateway (ADR 0024). agentgateway allows everything when there are no rules, and
 # denies when there are allow rules and none matches (v1.8.1: RuleSets::validate in
 # crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
@@ -68,9 +73,11 @@ def load_catalog():
         for model, mv in models.items():
             check(MODEL_RE, model, f"{CATALOG}: model id under {prov}")
             rates = mv.get("rates") if isinstance(mv, dict) and set(mv) == {"rates"} else None
-            if not isinstance(rates, dict) or set(rates) != set(RATE_FIELDS):
-                die(f"{CATALOG}: {prov}/{model} must have rates with exactly {', '.join(RATE_FIELDS)}")
-            for f in RATE_FIELDS:
+            if (not isinstance(rates, dict) or not set(RATE_FIELDS) <= set(rates)
+                    or not set(rates) <= set(RATE_FIELDS + OPTIONAL_RATE_FIELDS)):
+                die(f"{CATALOG}: {prov}/{model} must have rates with {', '.join(RATE_FIELDS)}, and optionally "
+                    f"{', '.join(OPTIONAL_RATE_FIELDS)}; nothing else")
+            for f in rates:
                 check(PRICE_RE, rates[f], f"{CATALOG}: {prov}/{model} rates.{f} (a decimal string)")
     return {"providers": providers}
 
