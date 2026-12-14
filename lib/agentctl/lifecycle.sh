@@ -1,0 +1,149 @@
+# shellcheck shell=bash
+# agentctl library, sourced by bin/agentctl (never run directly). Agent lifecycle: spawn, recreate (ADR 0019), destroy.
+
+SPAWNING=""
+spawn_failed() { [[ -z "$SPAWNING" ]] || echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING" >&2; }
+
+cmd_spawn() {
+  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl spawn <profile> [name]"
+  local profile=$1 name=${2:-$1}
+  valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
+  load_site
+  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
+  load_profile "$profile"
+  local dir=$AGENTS_DIR/$name c k
+  [[ ! -e "$dir/token" ]] || die "agent $name already exists"
+  for k in zeroclaw pi; do
+    c=$(agent_container "$name" "$k")
+    ! docker container inspect "$c" >/dev/null 2>&1 || die "container $c already exists (agentctl destroy $name)"
+  done
+  gateway_running || die "the gateway isn't running (agentctl up gateway)"
+  local net=() resolv
+  agent_network
+  agent_image
+  [[ -z "$P_CLAUDE_MODEL" ]] || claude_token >/dev/null
+
+  SPAWNING=$name; trap spawn_failed EXIT
+  install -d -m 0750 "$dir"
+  [[ ! -d "$dir/workspace" ]] || say "reusing the kept workspace in $dir/workspace"
+  local s
+  for s in workspace state; do [[ -d "$dir/$s" ]] || install -d -m 0750 "$dir/$s"; done
+  printf '%s\n' "$profile" >"$dir/profile"
+  (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
+  (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
+  agent_chown "$dir"
+  (umask 022; agent_render "$name" "$profile" "$dir/token.new" >"$dir/$(agent_config_file)")
+  agent_check "$dir"
+
+  mv "$dir/token.new" "$dir/token"
+  apply_gateway_config
+  sleep 2   # the gateway's file watcher picks up the new key
+  agent_create "$name" "$profile" "$dir"
+  svc_enable "$(agent_unit "$name" "$P_KIND")"
+  SPAWNING=""
+  agent_up_message "$name" "$profile" up
+}
+
+# recreate <agent>: rebuild the agent's container from its current profile, image and secrets (e.g. a new
+# Claude token, ADR 0017; a rebuilt image; memory, pids or model), keeping workspace/, state/ and its
+# gateway token (ADR 0019). The config and resolv.conf are re-rendered and checked before the agent is
+# stopped, so a bad profile leaves it running as it was. The gateway config is re-applied only if the
+# rendered one differs from the installed one (a changed model, budget or Claude setting).
+RECREATING="" RECREATE_STOPPED=0
+recreate_cleanup() {
+  [[ -n "$RECREATING" ]] || return 0
+  local dir=$AGENTS_DIR/$RECREATING
+  rm -f "$dir/config.toml.new" "$dir/models.json.new" "$dir/resolv.conf.new"
+  (( RECREATE_STOPPED )) || return 0
+  echo "agentctl: recreate of $RECREATING failed after stopping it: the agent is down, and its old" \
+       "container may be gone. Workspace, state and gateway token are kept. Fix the cause above, then" \
+       "rerun: agentctl recreate $RECREATING" >&2
+}
+
+cmd_recreate() {
+  [[ $# -eq 1 ]] || die "usage: agentctl recreate <agent>"
+  local name=$1
+  valid_name "$name"; reserved_name "$name"
+  local dir=$AGENTS_DIR/$name profile
+  [[ -e "$dir/token" ]] || die "no such agent: $name (create it with agentctl spawn)"
+  local s
+  for s in workspace state; do [[ -d "$dir/$s" ]] || die "$dir/$s is missing; destroy and spawn $name instead"; done
+  [[ -r "$dir/profile" ]] || die "$dir/profile is missing; destroy and spawn $name instead"
+  profile=$(<"$dir/profile")
+  valid_profile "$profile"
+  load_site
+  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
+  load_profile "$profile"
+  # The kind fixes the container and unit names and the state layout: a changed kind isn't a recreate.
+  local other=pi; [[ "$P_KIND" == pi ]] && other=zeroclaw
+  ! docker container inspect "$(agent_container "$name" "$other")" >/dev/null 2>&1 \
+    || die "profile $profile is now kind $P_KIND, but $name was a $other agent: destroy and spawn it instead"
+  local net=() resolv cfg
+  agent_network
+  agent_image
+  [[ -z "$P_CLAUDE_MODEL" ]] || claude_token >/dev/null
+  cfg=$(agent_config_file)
+
+  # Render and check while the agent still runs; on failure only the .new files are removed.
+  RECREATING=$name; trap recreate_cleanup EXIT
+  (umask 022; agent_render "$name" "$profile" "$dir/token" >"$dir/$cfg.new")
+  (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf.new")
+  CFG_SUFFIX=.new agent_check "$dir"
+  if ! cmp -s <(render_gateway_config) "$GW_DIR/config.yaml"; then
+    apply_gateway_config
+    say "gateway config re-applied: it differed from the installed one (this agent's model, budget or Claude"         "setting, or any other pending profile change, as agentctl reload would apply)"
+  fi
+  gateway_running || say "warning: the gateway isn't running; $name can't reach models until: agentctl up gateway"
+
+  local unit
+  unit=$(agent_unit "$name" "$P_KIND")
+  RECREATE_STOPPED=1
+  svc_stop "$unit"
+  mv "$dir/$cfg.new" "$dir/$cfg"
+  mv "$dir/resolv.conf.new" "$dir/resolv.conf"
+  docker rm -f "$(agent_container "$name" "$P_KIND")" >/dev/null 2>&1 || true
+  agent_create "$name" "$profile" "$dir"
+  svc_enable "$unit"
+  RECREATING=""
+  agent_up_message "$name" "$profile" "recreated, image $(agent_image_tag)"
+}
+
+# attach <agent>: join a pi agent's tmux session. Needs a terminal. The tmux client in the container needs
+
+cmd_destroy() {
+  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl destroy <name> [--keep-workspace]"
+  local name=$1 keep=0
+  case "${2:-}" in "") ;; --keep-workspace) keep=1 ;; *) die "unknown option: $2" ;; esac
+  valid_name "$name"; reserved_name "$name"
+  local dir=$AGENTS_DIR/$name kind c unit
+  kind=$(agent_kind "$name")
+  c=$(agent_container "$name" "$kind"); unit=$(agent_unit "$name" "$kind")
+  [[ -d "$dir" ]] || docker container inspect "$c" >/dev/null 2>&1 || die "no such agent: $name"
+  svc_stop "$unit"
+  docker rm -f "$c" >/dev/null 2>&1 || true
+  if [[ -e "$dir/token" ]]; then
+    rm -f "$dir/token"
+    apply_gateway_config
+    say "gateway key for $name revoked"
+  fi
+  [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
+  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/profile" "$dir/resolv.conf"
+  local subs=(state) wipe=() s
+  (( keep )) || subs+=(workspace)
+  for s in "${subs[@]}"; do
+    [[ -d "$dir/$s" ]] || continue
+    # Still agentplane's if a spawn failed before handing it to uid 10001: remove it directly.
+    if [[ -O "$dir/$s" ]]; then rm -rf -- "${dir:?}/$s"; else wipe+=("$s"); fi
+  done
+  if (( ${#wipe[@]} )); then
+    if [[ "$kind" == pi ]]; then ensure_pi_image; HELPER_IMAGE=$PI_IMAGE; else ensure_zc_image; fi
+    agent_wipe "$dir" "${wipe[@]}"
+    for s in "${wipe[@]}"; do rmdir "$dir/$s"; done
+  fi
+  if (( keep )) && [[ -d "$dir/workspace" ]]; then
+    say "agent $name destroyed; workspace kept in $dir/workspace (spawn $name again to reuse it)"
+  else
+    rmdir "$dir"
+    say "agent $name destroyed"
+  fi
+}

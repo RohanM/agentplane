@@ -1,0 +1,238 @@
+# shellcheck shell=bash
+# agentctl library, sourced by bin/agentctl (never run directly). Agent helpers shared by the agent commands: kinds, images, mounts, docker flags, profiles.
+
+# ---------------------------------------------------------------- agents
+# Two kinds of agent, set by the profile's `kind` (ADR 0012): zeroclaw (container zc-<name>, unit
+# agentplane-agent@<name>) and pi (container pi-<name>, unit agentplane-pi@<name>).
+# $AGENTS_DIR/<name>/
+#   profile       the profile name                          agentplane
+#   token         the agent's gateway token, 0600           agentplane; present = registered at the gateway
+#   config.toml   zeroclaw: rendered config, 0644           mounted read-only over state/config.toml
+#   models.json   pi: rendered models.json, 0644            mounted read-only over state/models.json
+#   workspace/    /workspace                                uid 10001
+#   state/        zeroclaw: /home/zc/.zeroclaw (ZEROCLAW_CONFIG_DIR)                 uid 10001
+#                 pi: /home/pi/.pi/agent (PI_CODING_AGENT_DIR: sessions, auth.json)
+# The config is read-only to the agent: ZeroClaw rewrites its own config.toml (it does on /bind pairing),
+# and a writable config would let a prompt-injected agent loosen its own approval rules. ZeroClaw doesn't
+# write the config at startup (checked natively, v0.9.0, 2026-12-13); its own state goes to data/,
+# state/, shared/ and .secret_key in the same directory.
+
+# agent_kind NAME: zeroclaw or pi, from the agent's profile. Falls back to the containers that exist
+# (an agent directory whose profile file is gone, e.g. a spawn that failed early).
+agent_kind() {
+  local prof="" P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
+  [[ -r "$AGENTS_DIR/$1/profile" ]] && prof=$(<"$AGENTS_DIR/$1/profile")
+  if [[ "$prof" =~ $NAME_RE && -f "$AP_OPT/profiles/$prof.yaml" ]]; then
+    load_profile "$prof"; echo "$P_KIND"
+  elif docker container inspect "pi-$1" >/dev/null 2>&1; then echo pi
+  else echo zeroclaw
+  fi
+}
+agent_container() { case "$2" in pi) echo "pi-$1" ;; *) echo "zc-$1" ;; esac; }
+agent_unit()      { case "$2" in pi) echo "pi@$1" ;; *) echo "agent@$1" ;; esac; }
+
+ensure_pi_image() {
+  ensure_image "$PI_IMAGE" pi "NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION" \
+    "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256"
+}
+
+ensure_zc_image() {
+  ensure_image "$ZC_IMAGE" zeroclaw "BASE_IMAGE=$BASE_IMAGE" "ZEROCLAW_VERSION=$ZEROCLAW_VERSION" \
+    "ZEROCLAW_ASSET=$ZEROCLAW_ASSET" "ZEROCLAW_SHA256=$ZEROCLAW_SHA256"
+}
+
+# agentplane can't own files for uid 10001, so one-shot containers (no network, gVisor, read-only rootfs)
+# do it. They mount workspace/ and state/ on their own, never the agent directory: that is agentplane's,
+# mode 0750, so neither capability-less root nor uid 10001 could traverse it (and it holds the token).
+# agent_mounts DIR SUBDIR...: -v flags putting each subdirectory at /a/<subdir>.
+agent_mounts() {
+  local dir=$1 s; shift
+  for s in "$@"; do printf '%s\n' -v "$dir/$s:/a/$s"; done
+}
+
+agent_chown() {
+  local mounts
+  mapfile -t mounts < <(agent_mounts "$1" workspace state)
+  docker run --rm "${BASE_FLAGS[@]}" --network none --user 0 --cap-add CHOWN "${mounts[@]}" \
+    --entrypoint chown "$HELPER_IMAGE" "$ZC_UID:$ZC_UID" /a/workspace /a/state
+}
+
+# agent_wipe DIR SUBDIR...: empty the subdirectories, as the agent's own uid (no capabilities needed).
+agent_wipe() {
+  local dir=$1 s mounts paths=(); shift
+  mapfile -t mounts < <(agent_mounts "$dir" "$@")
+  for s in "$@"; do paths+=("/a/$s"); done
+  docker run --rm "${BASE_FLAGS[@]}" --network none --user "$ZC_UID:$ZC_UID" "${mounts[@]}" \
+    --entrypoint /bin/sh "$HELPER_IMAGE" -c 'chmod -R u+rwX "$@" 2>/dev/null; find "$@" -mindepth 1 -delete' sh "${paths[@]}"
+}
+
+# The rendered config is mounted from DIR/<file>$CFG_SUFFIX: empty, except while recreate checks a new one.
+CFG_SUFFIX=""
+
+# agent_docker VERB DIR ARGS...: docker with an agent's hardening and mounts (P_MEMORY, P_PIDS from the
+# caller's profile).
+agent_docker() {
+  local verb=$1 dir=$2; shift 2
+  docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
+    --memory "$P_MEMORY" --memory-swap "$P_MEMORY" --pids-limit "$P_PIDS" \
+    --tmpfs /home/zc:rw,mode=1777,size=64m \
+    -e ZEROCLAW_CONFIG_DIR=/home/zc/.zeroclaw \
+    -v "$dir/workspace:/workspace" \
+    -v "$dir/state:/home/zc/.zeroclaw" \
+    -v "$dir/config.toml$CFG_SUFFIX:/home/zc/.zeroclaw/config.toml:ro" \
+    "$@"
+}
+
+# pi_docker VERB DIR ARGS...: docker with a pi agent's hardening and mounts (P_MEMORY, P_PIDS, P_MODEL,
+# P_CLAUDE_MODEL from the caller's profile). HOME is a tmpfs; pi's own directory is the state volume.
+pi_docker() {
+  local verb=$1 dir=$2; shift 2
+  local claude=()
+  if [[ -n "$P_CLAUDE_MODEL" ]]; then
+    # ADR 0017: Claude Code (run by pi-claude-bridge) on the operator's setup-token, through the gateway's
+    # pass-through route; the agent's gateway token rides in x-agentplane-token. Both values reach docker
+    # by name from this process's environment, never as arguments (visible in ps).
+    local tf=$dir/token; [[ -f "$tf" ]] || tf=$dir/token.new
+    local -x CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS
+    CLAUDE_CODE_OAUTH_TOKEN=$(claude_token)
+    ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: $(<"$tf")"
+    claude=(-e CLAUDE_CODE_OAUTH_TOKEN -e ANTHROPIC_CUSTOM_HEADERS
+            -e "AGENTPLANE_CLAUDE_MODEL=$P_CLAUDE_MODEL"
+            -e ANTHROPIC_BASE_URL=http://gateway:4000
+            -e CLAUDE_CONFIG_DIR=/home/pi/.pi/agent/claude
+            -e DISABLE_AUTOUPDATER=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1)
+  fi
+  docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
+    --memory "$P_MEMORY" --memory-swap "$P_MEMORY" --pids-limit "$P_PIDS" \
+    --tmpfs /home/pi:rw,mode=1777,size=256m \
+    -e "AGENTPLANE_MODEL=$P_MODEL" "${claude[@]}" \
+    -v "$dir/workspace:/workspace" \
+    -v "$dir/state:/home/pi/.pi/agent" \
+    -v "$dir/models.json$CFG_SUFFIX:/home/pi/.pi/agent/models.json:ro" \
+    "$@"
+}
+
+# claude_token: print the operator's Claude Code token (ADR 0017), checked for shape. Minted once with
+# `claude setup-token` (Anthropic's sign-in flow) and shared by every Claude-enabled agent.
+CLAUDE_TOKEN_FILE=$SECRETS/claude/operator.oauth_token
+claude_token() {
+  local t
+  [[ -r "$CLAUDE_TOKEN_FILE" ]] || die "no Claude token: $CLAUDE_TOKEN_FILE (see site.example/secrets.README)"
+  t=$(<"$CLAUDE_TOKEN_FILE")
+  [[ "$t" =~ ^sk-ant-oat01-[A-Za-z0-9_-]{20,300}$ ]] || die "$CLAUDE_TOKEN_FILE doesn't look like a setup-token token"
+  printf '%s' "$t"
+}
+
+# load_profile NAME: set P_KIND, P_NETWORK, P_MEMORY, P_PIDS, P_MODEL, P_CLAUDE_MODEL (declared local by
+# the caller). P_CLAUDE_MODEL is empty unless the profile enables Claude Code (ADR 0017).
+load_profile() {
+  local out k v
+  out=$(render profile "$AP_OPT/profiles/$1.yaml") || exit 1
+  while IFS='=' read -r k v; do
+    case "$k" in P_KIND|P_NETWORK|P_MEMORY|P_PIDS|P_MODEL|P_CLAUDE_MODEL) printf -v "$k" '%s' "$v" ;; esac
+  done <<<"$out"
+}
+
+reserved_name() { case "$1" in gateway|resolver) die "reserved name: $1" ;; esac; }
+
+# The helpers below are shared by spawn and recreate. They read the caller's profile (P_* from
+# load_profile) and, for agent_create, its `net`.
+
+# agent_network: check the agent's network prerequisites, and set `net` (docker flags) and `resolv` (its
+# resolv.conf), declared local by the caller. Needs load_site.
+# Docker's embedded DNS (127.0.0.11) doesn't work under runsc: inside the sandbox that address is gVisor's
+# own loopback, so every lookup fails (seen on the first spawn, 2026-12-13). Agents therefore get the
+# gateway in /etc/hosts and their own resolv.conf: web -> the resolver directly (so its log sees the
+# agent's IP; review H5), sealed -> nothing (fails at once). No search domain, so the host's (e.g. a
+# tailnet name) doesn't leak in.
+agent_network() {
+  case "$P_NETWORK" in
+    web)
+      [[ "$(docker inspect -f '{{.State.Running}}' ap-dns 2>/dev/null)" == true ]] \
+        || die "the resolver isn't running (agentctl up resolver)"
+      net=(--network ap-web --add-host "gateway:$AP_WEB_GATEWAY_IP")
+      resolv="nameserver $AP_WEB_RESOLVER_IP"$'\n'"options ndots:0 timeout:2 attempts:2" ;;
+    sealed)
+      net=(--network ap-sealed --add-host "gateway:$AP_SEALED_GATEWAY_IP")
+      resolv="nameserver 127.0.0.1"$'\n'"options timeout:1 attempts:1" ;;
+    *) die "unknown network mode: $P_NETWORK" ;;
+  esac
+}
+
+# agent_image: build the image for P_KIND if needed; pi agents also use it as the helper image.
+agent_image() {
+  case "$P_KIND" in
+    pi) ensure_pi_image; HELPER_IMAGE=$PI_IMAGE ;;
+    *)  ensure_zc_image ;;
+  esac
+}
+agent_image_tag() { case "$P_KIND" in pi) echo "$PI_IMAGE" ;; *) echo "$ZC_IMAGE" ;; esac; }
+
+# agent_config_file: the rendered config's file name in the agent directory, for P_KIND.
+agent_config_file() { case "$P_KIND" in pi) echo models.json ;; *) echo config.toml ;; esac; }
+
+# agent_render NAME PROFILE TOKEN-FILE: print the agent's rendered config (pi: models.json; zeroclaw:
+# config.toml).
+agent_render() {
+  local name=$1 profile=$2 tf=$3
+  if [[ "$P_KIND" == pi ]]; then
+    render pi-models "$AP_OPT/profiles/$profile.yaml" "$tf"
+  else
+    render agent-config "$AP_OPT/profiles/templates/$P_NETWORK.config.toml" \
+      "$AP_OPT/profiles/$profile.yaml" "$name" "$tf" "$TELEGRAM_USER_ID"
+  fi
+}
+
+# agent_check DIR: check the rendered config, offline, in the agent's real mount layout (CFG_SUFFIX
+# selects a not-yet-installed config: recreate checks config.toml.new / models.json.new).
+agent_check() {
+  local dir=$1 warn
+  if [[ "$P_KIND" == pi ]]; then
+    # pi, like ZeroClaw, only warns about a bad models.json and exits 0 (v1.10.0), so check that it lists
+    # the profile's model without warnings (offline: PI_OFFLINE=1).
+    warn=$(pi_docker run "$dir" --rm --network none --entrypoint agentplane-pi "$PI_IMAGE" \
+             --list-models "$P_MODEL" </dev/null 2>&1) \
+      || { printf '%s\n' "$warn" >&2; die "pi config check failed"; }
+    if grep -qi 'warning' <<<"$warn" || ! grep -qE "^opencode-go +$P_MODEL( |\$)" <<<"$warn"; then
+      printf '%s\n' "$warn" >&2; die "pi didn't accept the rendered models.json, or doesn't know $P_MODEL (see above)"
+    fi
+    if [[ -n "$P_CLAUDE_MODEL" ]]; then
+      warn=$(pi_docker run "$dir" --rm --network none --entrypoint agentplane-pi "$PI_IMAGE" \
+               --list-models "$P_CLAUDE_MODEL" </dev/null 2>&1) \
+        || { printf '%s\n' "$warn" >&2; die "pi config check (Claude) failed"; }
+      if grep -qi 'warning' <<<"$warn" || ! grep -qE "^claude-bridge +$P_CLAUDE_MODEL( |\$)" <<<"$warn"; then
+        printf '%s\n' "$warn" >&2; die "pi-claude-bridge doesn't offer $P_CLAUDE_MODEL (see above)"
+      fi
+    fi
+  else
+    # ZeroClaw resets a malformed config section to its defaults with only a warning, and exits 0
+    # (v0.9.0), so check its warnings.
+    warn=$(agent_docker run "$dir" --rm --network none --entrypoint zeroclaw "$ZC_IMAGE" config list 2>&1 >/dev/null) \
+      || { printf '%s\n' "$warn" >&2; die "zeroclaw config check failed"; }
+    if grep -qiE 'malformed|reset to defaults|migrat' <<<"$warn"; then
+      printf '%s\n' "$warn" >&2; die "zeroclaw didn't accept the rendered config as written (see above)"
+    fi
+  fi
+}
+
+# agent_create NAME PROFILE DIR: create (not start) the agent's container from the current profile, image,
+# secrets and the caller's `net`. Hardening comes from pi_docker/agent_docker (BASE_FLAGS, limits).
+agent_create() {
+  local name=$1 profile=$2 dir=$3
+  local create=(--name "$(agent_container "$name" "$P_KIND")" --label agentplane.role=agent
+                --label "agentplane.profile=$profile" "${net[@]}" -v "$dir/resolv.conf:/etc/resolv.conf:ro")
+  if [[ "$P_KIND" == pi ]]; then
+    pi_docker create "$dir" "${create[@]}" "$PI_IMAGE" >/dev/null
+  else
+    agent_docker create "$dir" "${create[@]}" "$ZC_IMAGE" >/dev/null
+  fi
+}
+
+agent_up_message() {
+  local name=$1 profile=$2 what=$3
+  if [[ "$P_KIND" == pi ]]; then
+    say "agent $name $what (pi, profile $profile, model ${P_CLAUDE_MODEL:-$P_MODEL}). Attach: agentctl attach $name; one-shot: agentctl run $name < task.md"
+  else
+    say "agent $name $what (profile $profile, model $P_MODEL). Logs: agentctl logs $name"
+  fi
+}

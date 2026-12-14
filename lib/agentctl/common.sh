@@ -1,0 +1,76 @@
+# shellcheck shell=bash
+# agentctl library, sourced by bin/agentctl (never run directly). Shared helpers: names, site config, image tags, systemd units.
+
+NAME_RE='^[a-z][a-z0-9-]{0,30}$'
+valid_name()    { [[ "$1" =~ $NAME_RE ]] || die "invalid name: $1"; }
+valid_profile() { valid_name "$1"; [[ -f "$AP_OPT/profiles/$1.yaml" ]] || die "no such profile: $1"; }
+container_for() {
+  case "$1" in
+    gateway)  echo ap-gateway ;;
+    resolver) echo ap-dns ;;
+    *)        agent_container "$1" "$(agent_kind "$1")" ;;
+  esac
+}
+
+
+
+load_site() {
+  [[ -r "$AP_ETC/site.env" ]] || die "$AP_ETC/site.env missing (run install.sh)"
+  # shellcheck disable=SC1091
+  source "$AP_ETC/site.env"
+}
+
+# Hardening shared by every container agentplane runs (agents add their own limits on top).
+BASE_FLAGS=(--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-privileges
+            --tmpfs /tmp --label agentplane=1)
+# Infrastructure containers run as the agentplane user's own uid/gid: they can read the group-agentplane
+# secret files they're given and write their own state and logs, and are never root.
+INFRA_USER="$(id -u):$(id -g)"
+
+# Image tags: the upstream version plus a hash of the image directory, so a change to a Dockerfile or a
+# copied file builds a new image (`up`/`spawn`), not only a version bump. Old images stay until pruned.
+image_tag() {
+  local name=$1 version=$2 hash
+  hash=$(cd "$AP_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
+         | sha256sum | cut -c1-12)
+  echo "agentplane/$name:$version-$hash"
+}
+GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION")
+DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION")
+GW_SECRETS=(opencode_go_api_key telegram_bot_token)
+ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION")
+PI_IMAGE=$(image_tag pi "$PI_VERSION")
+AGENTS_DIR=$AP_HOME/agents
+ZC_UID=10001            # the images' agent user (zc, pi); agents never run as agentplane's uid
+HELPER_IMAGE=$ZC_IMAGE  # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
+
+# render COMMAND ARGS...: profile parsing and config rendering (bin/render.py validates every value).
+render() { python3 -I "$AP_OPT/bin/render.py" "$@"; }
+
+# ensure_image TAG DIR BUILD_ARG=VALUE...: build images/DIR once per tag (versions are in the tag).
+ensure_image() {
+  local tag=$1 dir=$2 a; shift 2
+  docker image inspect "$tag" >/dev/null 2>&1 && return 0
+  local args=()
+  for a in "$@"; do args+=(--build-arg "$a"); done
+  say "building $tag"
+  docker build -q "${args[@]}" -t "$tag" "$AP_OPT/images/$dir" >/dev/null
+}
+
+# The units only supervise containers agentctl has created; agentplane may run exactly these systemctl
+# commands as root (host/sudoers.d/agentplane). Units start after the firewall (ADR 0010).
+svc_enable()  { sudo -n /usr/bin/systemctl enable --now "agentplane-$1.service"; }
+svc_disable() { sudo -n /usr/bin/systemctl disable --now "agentplane-$1.service"; }
+# svc_stop UNIT: disable and stop the unit if it is enabled or running (its ExecStop stops the container).
+svc_stop() {
+  if systemctl is-enabled --quiet "agentplane-$1.service" 2>/dev/null \
+     || systemctl is-active --quiet "agentplane-$1.service" 2>/dev/null; then
+    svc_disable "$1"
+  fi
+}
+
+down_one() {
+  local c; c=$(container_for "$1")
+  svc_stop "$1"
+  docker rm -f "$c" >/dev/null 2>&1 || true
+}

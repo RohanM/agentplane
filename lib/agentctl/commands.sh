@@ -1,0 +1,98 @@
+# shellcheck shell=bash
+# agentctl library, sourced by bin/agentctl (never run directly). Stack-wide commands: up, down, status, ps (ADR 0014), logs.
+
+# ---------------------------------------------------------------- commands
+not_yet() { die "'$1' not implemented yet (roadmap: docs/architecture.md §5)"; }
+
+infra_targets() {
+  case "${1:-}" in
+    "")               echo resolver gateway ;;
+    gateway|resolver) echo "$1" ;;
+    *)                valid_name "$1"; not_yet "up/down <agent>" ;;
+  esac
+}
+
+cmd_up() {
+  local targets t
+  targets=$(infra_targets "${1:-}")
+  for t in $targets; do "up_$t"; done
+}
+
+cmd_down() {
+  local targets t
+  targets=$(infra_targets "${1:-}")
+  for t in $targets; do down_one "$t"; say "$t down"; done
+}
+
+cmd_status() {
+  local u
+  for u in gateway resolver; do
+    printf '%-10s unit %s\n' "$u" "$(systemctl is-active "agentplane-$u.service" 2>/dev/null || true)"
+  done
+  local t k
+  for t in "$AGENTS_DIR"/*/token; do
+    [[ -e "$t" ]] || continue
+    u=$(basename "$(dirname "$t")")
+    k=$(agent_kind "$u")
+    printf '%-10s unit %s (%s agent)\n' "$u" "$(systemctl is-active "agentplane-$(agent_unit "$u" "$k").service" 2>/dev/null || true)" "$k"
+  done
+  echo
+  docker ps -a --filter label=agentplane=1 \
+    --format 'table {{.Names}}\t{{.Status}}\t{{.Label "agentplane.role"}}{{.Label "agentplane.profile"}}'
+  echo
+  # Never call `docker stats` with an empty list: that shows every container on the host.
+  local ids
+  mapfile -t ids < <(docker ps -q --filter label=agentplane=1)
+  if (( ${#ids[@]} == 0 )); then
+    echo "no running agentplane containers"
+    return
+  fi
+  # A container can stop between `ps` and `stats`; that's not an error here.
+  docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${ids[@]}" 2>/dev/null || true
+}
+
+# ps: one row per agent (ADR 0014). Read-only. bash gathers docker's view, the gateway's budget status
+# and today's access log; render.py ps joins and prints them. Today = since 00:00 UTC, when the gateway's
+# budget windows reset. The admin API listens on localhost inside the gateway container only, so it is
+# asked from in there, with a fixed command; a gateway image without curl falls back to the log.
+cmd_ps() {
+  [[ $# -eq 0 ]] || die "usage: agentctl ps"
+  local tmp t name kind c prof running
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064  # expand $tmp now
+  trap "rm -rf '$tmp'" EXIT
+  : >"$tmp/agents"
+  for t in "$AGENTS_DIR"/*/token; do
+    [[ -e "$t" ]] || continue
+    name=$(basename "$(dirname "$t")")
+    kind=$(agent_kind "$name"); c=$(agent_container "$name" "$kind")
+    prof=$(cat "$AGENTS_DIR/$name/profile" 2>/dev/null || echo -)
+    running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || echo false)
+    printf '%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$running" >>"$tmp/agents"
+  done
+  # Never call `docker stats` with an empty list: that shows every container on the host.
+  local ids
+  mapfile -t ids < <(docker ps -q --filter label=agentplane.role=agent)
+  : >"$tmp/stats"
+  if (( ${#ids[@]} )); then
+    docker stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' "${ids[@]}" >"$tmp/stats" 2>/dev/null || true
+  fi
+  : >"$tmp/budgets"
+  if gateway_running; then
+    docker exec ap-gateway curl -fsS -m 5 'http://[::1]:15000/api/budgets/status' >"$tmp/budgets" 2>/dev/null \
+      || : >"$tmp/budgets"
+  fi
+  local midnight started
+  midnight=$(date -u +%Y-%m-%dT00:00:00Z)
+  started=$(docker inspect -f '{{.State.StartedAt}}' ap-gateway 2>/dev/null || echo -)
+  { docker logs --since "$midnight" ap-gateway 2>&1 || true; } \
+    | render ps "$tmp/agents" "$tmp/stats" "$tmp/budgets" "$AP_OPT/profiles" "$midnight" "$started"
+}
+
+cmd_logs() {
+  [[ $# -ge 1 ]] || die "logs needs a target"
+  valid_name "$1"
+  local follow=()
+  [[ "${2:-}" == -f ]] && follow=(-f)
+  docker logs --tail 200 "${follow[@]}" "$(container_for "$1")"
+}
