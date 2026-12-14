@@ -2,7 +2,7 @@
 # Test stub for script(1), as bin/claude-token runs it (script -q -e -c CMD FILE): writes the recorded
 # typescript $STUB_TYPESCRIPT to FILE instead of running CMD.
 # shellcheck source=SCRIPTDIR/_log.sh
-source "$(dirname "$0")/_log.sh"
+source "${0%/*}/_log.sh"   # not $(dirname): no process per call
 stub_log script "$@"
 cp "${STUB_TYPESCRIPT:?}" "${!#}"
 exit "${STUB_SCRIPT_RC:-0}"

@@ -5,7 +5,7 @@
 # Flag fail-enable-once-UNIT (a file in $STUB_STATE): the next enable of UNIT fails.
 # With STUB_AGENTCTL set, agentctl calls run that fake instead (below).
 # shellcheck source=SCRIPTDIR/_log.sh
-source "$(dirname "$0")/_log.sh"
+source "${0%/*}/_log.sh"   # not $(dirname): no process per call
 stub_log sudo "$@"
 args=("$@")
 [[ "${args[0]:-}" == -n ]] && args=("${args[@]:1}")
@@ -13,7 +13,7 @@ args=("$@")
 if [[ -n "${STUB_AGENTCTL:-}" && "${args[*]:0:3}" == "-u agentplane agentctl" ]]; then
   exec "$STUB_AGENTCTL" "${args[@]:3}"
 fi
-mkdir -p "$STUB_STATE/units"
+[[ -d "$STUB_STATE/units" ]] || mkdir -p "$STUB_STATE/units"
 case "${args[0]:-}" in
   /usr/bin/systemctl)
     case "${args[1]:-}" in

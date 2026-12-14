@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
-#   tests/run.sh [--offline] [-v] [PATTERN...]
+#   tests/run.sh [--offline] [-v] [-j N] [PATTERN...]
 #     --offline   don't download the pinned agentgateway and bd binaries (their tests are skipped unless cached)
 #     -v          more output from the unit tests
+#     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
 #     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
-# Steps: shellcheck on every shell script; the unittest suites in tests/test_*.py (render.py, agentctl under
+# Steps: shellcheck on every shell script (in the background, reported last); the unittest suites in tests/test_*.py (render.py, agentctl under
 # stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only) and
 # orchestration/tests/test_*.py (orchestrate and the tracker scripts, ADR 0028).
 # Exits non-zero if anything failed.
@@ -20,7 +21,7 @@ args=()
 for a in "$@"; do
   case "$a" in
     --offline) OFFLINE=1 ;;
-    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
     *) args+=("$a") ;;
   esac
 done
@@ -36,7 +37,9 @@ python3 -c 'import yaml' 2>/dev/null || { echo "tests/run.sh: PyYAML is missing 
 
 # ---------------------------------------------------------------- temporary files
 # Several tests run stub scripts they copy into TMPDIR. Where that's mounted noexec (/tmp in an agent's
-# container: Docker's --tmpfs default), use tmp/scratch in the repo (gitignored) instead.
+# container: Docker's --tmpfs default), use tmp/scratch in the repo (gitignored) instead, and keep the old
+# TMPDIR (a tmpfs there: much faster) for the directories nothing is run from (AP_TEST_DATA_TMPDIR,
+# tests/support.py).
 can_exec_in() {
   local probe ok=1
   probe=$(mktemp "$1/ap-exec.XXXXXX" 2>/dev/null) || return 1
@@ -46,7 +49,8 @@ can_exec_in() {
   return "$ok"
 }
 if ! can_exec_in "${TMPDIR:-/tmp}"; then
-  note "can't run scripts from ${TMPDIR:-/tmp} (noexec?): using tmp/scratch for temporary files"
+  note "can't run scripts from ${TMPDIR:-/tmp} (noexec?): using tmp/scratch for the files that are run"
+  export AP_TEST_DATA_TMPDIR=${TMPDIR:-/tmp}
   export TMPDIR=$REPO/tmp/scratch
   mkdir -p "$TMPDIR"
 fi
@@ -64,22 +68,47 @@ list_files() {
 # Archived Phase 0 records (docs/phase0/): kept as written, with paths from a spike directory that no
 # longer exists; not installed code.
 EXCLUDE_RE='^docs/phase0/'
+SHEBANG_RE='^#!.*[/ ](ba|da)?sh( |$)'
 scripts=() libs=()
 while IFS= read -r -d '' f; do
   [[ -f "$f" && ! "$f" =~ $EXCLUDE_RE ]] || continue
-  if [[ "$f" == *.sh ]] || head -n1 "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba|da)?sh( |$)'; then
+  first=""
+  [[ "$f" == *.sh ]] || { IFS= read -r -n 256 first <"$f" || true; } 2>/dev/null   # a builtin: no process per file
+  if [[ "$f" == *.sh || "$first" =~ $SHEBANG_RE ]]; then
     if [[ "$f" == lib/agentctl/* ]]; then libs+=("$f"); else scripts+=("$f"); fi
   fi
 done < <(list_files | sort -z)
 
-bold "shellcheck (${#scripts[@]} scripts, ${#libs[@]} agentctl library files)"
-if shellcheck -x "${scripts[@]}"; then note "ok"; else failed+=(shellcheck); fi
-# agentctl's library files set variables that other files use (SC2034 can't see across them); shellcheck -x
-# on bin/agentctl doesn't report problems inside sourced files, so each is checked on its own too.
-if shellcheck -x -e SC2034 "${libs[@]}"; then note "ok (library files, SC2034 off)"; else failed+=(shellcheck-lib); fi
+# The two shellcheck runs go in the background, alongside the unit tests (it needs several seconds of one CPU), and
+# reports at the end. Its exit status goes to a file of its own, next to its output.
+SC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ap-shellcheck.XXXXXX")
+sc_pid=""
+cleanup() {
+  [[ -z "$sc_pid" ]] || kill "$sc_pid" 2>/dev/null || true
+  rm -rf "$SC_DIR"
+}
+trap cleanup EXIT
+(
+  # agentctl's library files set variables that other files use (SC2034 can't see across them); shellcheck -x
+  # on bin/agentctl doesn't report problems inside sourced files, so each is checked on its own too.
+  shellcheck -x "${scripts[@]}" >"$SC_DIR/scripts.out" 2>&1; echo $? >"$SC_DIR/scripts.rc"
+  shellcheck -x -e SC2034 "${libs[@]}" >"$SC_DIR/libs.out" 2>&1; echo $? >"$SC_DIR/libs.rc"
+) &
+sc_pid=$!
+report_shellcheck() {
+  wait "$sc_pid" || true
+  sc_pid=""
+  bold "shellcheck (${#scripts[@]} scripts, ${#libs[@]} agentctl library files)"
+  cat "$SC_DIR/scripts.out"
+  if [[ "$(cat "$SC_DIR/scripts.rc" 2>/dev/null)" == 0 ]]; then note "ok"; else failed+=(shellcheck); fi
+  cat "$SC_DIR/libs.out"
+  if [[ "$(cat "$SC_DIR/libs.rc" 2>/dev/null)" == 0 ]]; then note "ok (library files, SC2034 off)"; else failed+=(shellcheck-lib); fi
+}
+bold "agentctl library files sourced"
 for f in "${libs[@]}"; do
   grep -qF "source \"\$AP_OPT/$f\"" bin/agentctl || { echo "  $f isn't sourced by bin/agentctl"; failed+=(lib-sourced); }
 done
+(( ${#failed[@]} )) || note "ok (${#libs[@]} files)"
 
 # ---------------------------------------------------------------- the pinned agentgateway binary
 # For test_gateway_validate.py: $AGENTGATEWAY_BIN, else agentgateway on PATH, else the cache, else a
@@ -156,6 +185,8 @@ fi
 # ---------------------------------------------------------------- unit tests
 bold "unit tests (tests/test_*.py, orchestration/tests/test_*.py)"
 if python3 tests/runner.py "${args[@]}"; then :; else failed+=(unit-tests); fi
+
+report_shellcheck
 
 echo
 if (( ${#failed[@]} )); then

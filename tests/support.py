@@ -19,6 +19,17 @@ PROFILES = REPO / "profiles"
 # A PATH with the stubs first and only the system directories after them, so a real docker, sudo or claude
 # elsewhere on the caller's PATH can never be reached.
 STUB_PATH = f"{STUBS}:/usr/bin:/bin"
+# Scratch space for files nothing is run from: AP_TEST_DATA_TMPDIR, else TMPDIR. In an agent's container
+# /tmp is a noexec tmpfs, so tests/run.sh points TMPDIR at tmp/scratch on the (slower) workspace disk and
+# leaves /tmp here: the busiest directories (agentctl's state and the stub call logs, the tracker's
+# database, which fsyncs) go to memory, while copies of scripts that get run stay in TMPDIR. Never put a
+# script or hook in a data directory, also not one a test checks is NOT run: noexec would make that pass.
+DATA_TMPDIR = os.environ.get("AP_TEST_DATA_TMPDIR") or None
+
+
+def data_mkdtemp(prefix):
+    """A new temporary directory for data only: don't run anything from it (it may be mounted noexec)."""
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=DATA_TMPDIR))
 
 
 def load_render():
@@ -163,11 +174,13 @@ class Call:
 
 class AgentctlEnv:
     """A private copy of the tree with agentctl's paths pointed into a temporary directory, run with stub
-    docker, systemctl, sudo, id and sleep on PATH. Nothing outside the temporary directory is touched."""
+    docker, systemctl, sudo, id and sleep on PATH. Nothing outside its two temporary directories is touched."""
 
     def __init__(self):
-        self.root = Path(tempfile.mkdtemp(prefix="ap-agentctl-"))
-        self.opt, self.home = self.root / "opt", self.root / "home"
+        # The tree that runs (opt) in TMPDIR, everything else in the data directory (see DATA_TMPDIR).
+        self.root = data_mkdtemp("ap-agentctl-")
+        self.opt_root = Path(tempfile.mkdtemp(prefix="ap-agentctl-opt-"))
+        self.opt, self.home = self.opt_root / "opt", self.root / "home"
         self.etc, self.log, self.state = self.root / "etc", self.root / "log", self.root / "stub"
         shutil.copytree(REPO, self.opt, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", "tmp", "site", "tests", "docs", "__pycache__"))
@@ -193,6 +206,7 @@ class AgentctlEnv:
 
     def cleanup(self):
         shutil.rmtree(self.root, ignore_errors=True)
+        shutil.rmtree(self.opt_root, ignore_errors=True)
 
     @property
     def gw_dir(self):

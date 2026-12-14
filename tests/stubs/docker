@@ -7,10 +7,10 @@
 # validated), notify-fails (agentctl notify's request is refused). Unknown verbs exit 99, so a new docker
 # usage in agentctl shows up in the tests.
 # shellcheck source=SCRIPTDIR/_log.sh
-source "$(dirname "$0")/_log.sh"
+source "${0%/*}/_log.sh"   # not $(dirname): no process per call
 stub_log docker "$@"
 S=$STUB_STATE
-mkdir -p "$S/containers"
+[[ -d "$S/containers" ]] || mkdir -p "$S/containers"
 has() { local x a=$1; shift; for x in "$@"; do [[ "$x" == "$a" ]] && return 0; done; return 1; }
 last=${!#}
 case "${1:-}" in
@@ -20,7 +20,7 @@ case "${1:-}" in
   inspect)
     [[ -e "$S/containers/$last" ]] || { echo "Error: No such object: $last" >&2; exit 1; }
     case "$3" in
-      *State.Running*)   cat "$S/containers/$last" ;;
+      *State.Running*)   read -r st <"$S/containers/$last" || true; echo "$st" ;;
       *State.StartedAt*) echo 2026-12-14T00:00:01.123456789Z ;;
       *) echo "docker stub: inspect format $3" >&2; exit 99 ;;
     esac ;;
@@ -86,7 +86,8 @@ case "${1:-}" in
     for f in "$S"/containers/*; do
       [[ -e "$f" ]] || continue
       n=${f##*/}
-      (( all )) || [[ "$(cat "$f")" == true ]] || continue
+      read -r st <"$f" || true
+      (( all )) || [[ "$st" == true ]] || continue
       case "$filter" in
         label=agentplane.role=agent) [[ "$n" =~ ^(zc|pi)- ]] || continue ;;
         'name=^ap-gateway$')         [[ "$n" == ap-gateway ]] || continue ;;

@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from support import REPO, STUB_PATH  # noqa: E402
+from support import REPO, STUB_PATH, data_mkdtemp  # noqa: E402
 
 FAKE_AGENTCTL = Path(__file__).resolve().parent / "agentctl-fake"
 
@@ -204,7 +204,13 @@ class Orchestrate(OrchestrateBase):
         # (per version of the setup scripts and bd) in tmp/test-cache/ and reused, without its backup
         # destination; the copy gets its own, as tasks-setup would register it.
         tpl = template_tracker(self.env)
-        shutil.copytree(tpl / "tasks", self.tmp / "tasks", symlinks=True)
+        # The tracker (bd writes and fsyncs its database on every call) lives in a data directory (a tmpfs in
+        # an agent's container, tests/support.py), linked from here. Nothing in it is run but bd, through
+        # the symlink in its bin/ to the binary in tmp/test-cache.
+        data = data_mkdtemp("ap-orch-tasks-")
+        self.addCleanup(shutil.rmtree, data, True)
+        shutil.copytree(tpl / "tasks", data / "tasks", symlinks=True)
+        (self.tmp / "tasks").symlink_to(data / "tasks")
         shutil.copytree(tpl / "home" / ".config", self.tmp / ".config")
         (self.tmp / "tasks" / "backup" / "dolt").mkdir(parents=True)
         self.tasks("backup", "init", str(self.tmp / "tasks" / "backup" / "dolt"))
