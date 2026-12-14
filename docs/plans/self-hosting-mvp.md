@@ -1,6 +1,6 @@
 # Plan: self-hosting MVP
 
-Date: 2026-12-14 · Status: steps 0–6 built (not yet run on the host); next: [next-session.md](next-session.md)
+Date: 2026-12-14 · Status: steps 0–6 built (not yet run on the host); operator quiz done ([answers](next-session.md#answers))
 
 **Goal:** agents on agentplane can develop agentplane. A task is picked from the tracker. An agent gets
 a checkout, does the work and runs the tests. The change comes back as git commits for review, and the
@@ -8,8 +8,8 @@ operator merges and deploys. Deploying stays a human step: it needs sudo, and th
 Docker or gVisor.
 
 **Out of scope for the MVP:**
-- **Workflows and pipelines** (e.g. [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec)).
-  They may well live outside agentplane and be built on top of it. Don't design them in yet.
+- **General workflows** (e.g. [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec)).
+  Don't design them in yet. The one pipeline in scope is step 7, on the orchestration side of the boundary.
 - **Agents spawning agents** (Phase 7).
 - **GitHub pull requests** (later, Phase 7). Git bundles come first.
 
@@ -20,6 +20,11 @@ Docker or gVisor.
   as their prompt. Later, agents reach it through the gateway (`beads-mcp`).
 - **The orchestrator runs as the operator**, calling `sudo -u agentplane agentctl`. That needs no new
   privileges.
+- **Boundary:** agentplane runs sandboxed agents (agentctl, gateway, profiles, bundles, kill switch).
+  Orchestration decides what they work on (tracker, orchestrate, review states, pipelines), uses only
+  `agentctl` and `agent-fetch`, and agentplane knows nothing about issues or tasks. Same repo for now.
+- **Reviewed work merges into `main` without waiting for the operator** (step 7). Accepted risk, to be
+  tightened later: Opus is the only gate before agent-written code runs on the host.
 - **`agentctl` is split** into `lib/agentctl/*.sh` (done, 0df51ea), so parallel work conflicts less.
 
 ## Steps
@@ -76,8 +81,51 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [ ] Flaky test: `test_agentctl.KillAll.test_kill_all_and_resume` fails ~1 run in 3 under parallel load
 - [h] First real task (commands in ADR 0026)
 
-### 7. Two-stage pipeline (after 6)
-- [ ] Implementer agent, then the reviewer agent on the result, then the operator
+### 6a. Draw the boundary (before 7)
+- [ ] ADR 0028: the agentplane / orchestration boundary and its contract
+- [ ] Move orchestration into its own directory: `bin/orchestrate`, `bin/tasks`, `bin/tasks-setup`,
+  `lib/tasks/seed.json`, their tests; update `tests/run.sh`, README, architecture doc, ADR 0025/0026 paths
+- [ ] `agentctl status --json` (`lib/agentctl/commands.sh`); orchestrate stops parsing the text output
+- [ ] Move the project-specific settings (repo name, prompt, check commands) into an orchestration config;
+  orchestrate stops reading `profiles/` and copying agentctl's name rule where `agentctl` can answer
+
+### 7. Review and merge (ADR 0030; after 6a)
+- [ ] `agentctl notify` (ADR 0029): generic text from stdin, sent through the gateway to the operator's
+  chat. Design needed: only ZeroClaw agent keys may use the Telegram route now (ADR 0024), and the chat ID
+  comes from the site config. Touches `bin/agentctl`, `lib/agentctl/`, `bin/render.py`,
+  `gateway/config.template.yaml`, tests
+- [ ] Reviewer: a second sandboxed agent on Opus (`pi-claude`) gets the implementer's branch, reviews it,
+  commits fixes, runs the checks, and returns a verdict. The implementer's summary is passed as untrusted
+- [ ] Merge: approved and checks pass → fast-forward the operator's `main` (only if the tree is clean and it
+  is a fast-forward), close the issue, notify with issue id, outcome and commit range only. Otherwise
+  hold for the operator and notify. No push (assumed)
+- [ ] Notes: the reviewer may return a short note for a next run; orchestrate appends it to the issue's
+  notes, never through argv (TODO: check `bd` takes notes from a file). Implementer output never goes there
+- [ ] Unchanged: failure reopens with `failed`; no commits goes to the operator; a failed destroy warns
+- [ ] Decide at design time: orchestrate, agent-fetch and `bin/tasks` run from the operator's clone, so
+  merged changes to them run on the host at the next run, with no deploy step. Recommended: run them from a
+  checkout the operator updates by hand
+
+### Follow-ups from the quiz
+- [ ] `install.sh`: exclude `/tests` from the rsync to `/opt/agentplane` (check that its profile check and
+  nothing else needs them)
+- [ ] ADR 0025: results are comments, not `--append-notes`; notes are only for the reviewer's note
+- [ ] ADR 0027: record F14 (output left unfiltered), F10 (token stays in env), F5 (Debian packages not
+  pinned until Phase 6)
+- [ ] Resource limits on helper containers (open question 17)
+- [ ] Before the repo goes public: check the tree and history for personal or site-specific details
+- [ ] Check `bin/claude-token` for a truncated token on first real use (open question 16)
+
+Unchanged by the quiz: one Telegram agent; tracker backups stay local until Phase 6; agents stay stopped
+after `resume`; pi-dev keeps $5 / 200M tokens a day (check `agentctl ps` after the first task).
+
+## Order of work (proposed)
+1. **Deploy what's on main** (operator; [steps](next-session.md#part-b-deploying-to-the-host-the-operator-runs-these-offer-this-as-the-first-next-step)),
+   including one orchestrated task with today's behaviour. Nothing since ADR 0016 has run on the host.
+2. **Fix the flaky test** `test_agentctl.KillAll.test_kill_all_and_resume`: step 7 merges on passing tests.
+3. **6a**, the boundary.
+4. **7**, notify first, then the reviewer and the merge.
+5. Host smoke tests (`tests/smoke.sh`) and the follow-ups, as they fit.
 
 ## Parallel work
 Branches from wave 1 are built by subagents, each in its own worktree. Each one is merged after review.

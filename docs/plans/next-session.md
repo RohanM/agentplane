@@ -192,3 +192,6 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
 - **A7:** (a), for now. Agents stay stopped after `resume`; SIGKILL with no grace period.
 - **A8:** (a). Keep pi-dev's $5 / 200M tokens a day; check `agentctl ps` after the first orchestrated task.
 - **A9:** (a). Don't pin Debian packages yet; revisit with the Phase 6 update process.
+- **A10:** all confirmed "for now", except 15: `install.sh` shouldn't copy `tests/` to `/opt/agentplane`
+  (it rsyncs the whole repo; exclude `/tests`).
+- **A11:** FYIs passed on with the plan.

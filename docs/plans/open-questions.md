@@ -3,6 +3,8 @@
 Collected while building the self-hosting MVP ([plan](self-hosting-mvp.md)). Each item says which branch
 or step it blocks, and what is assumed meanwhile.
 
+**Answered 2026-12-14:** see [next-session.md](next-session.md#answers); the tasks are in the plan.
+
 ## Dev image (step 2, merged)
 1. **pi-dev's budget** is the same as pi-web's: $5 and 200M tokens a day. Real dev tasks may need more.
    Assumed: keep it, and watch `agentctl ps` during the first task.
