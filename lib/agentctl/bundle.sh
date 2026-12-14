@@ -13,6 +13,7 @@
 # tags and working tree are never touched. Anything else at that path is refused.
 # The bundle is spooled to a file in /workspace (disk; /tmp is a tmpfs that counts against the agent's
 # memory) and removed afterwards: git fetch and bundle verify take a bundle file.
+# shellcheck disable=SC2016  # a fixed script for sh -c: its $variables expand inside the container
 BUNDLE_IN_SH='set -eu
 agent=$2 dest=/workspace/$1 created=
 tmp=$(mktemp /workspace/.agentplane-bundle-in.XXXXXX)
@@ -53,6 +54,7 @@ git -C "$dest" for-each-ref --format="  %(refname:short) %(objectname:short)" re
 
 # bundle-out: every local branch of /workspace/<repo> (`--branches`: no HEAD, tags or remote refs), as one
 # complete bundle on stdout. Untrusted agent output (ADR 0020): fetch it with bin/agent-fetch.
+# shellcheck disable=SC2016  # a fixed script for sh -c: its $variables expand inside the container
 BUNDLE_OUT_SH='set -eu
 dest=/workspace/$1
 if [ ! -d "$dest" ] || [ "$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null)" != "$dest" ]; then
