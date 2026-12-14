@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# tasks: run the pinned bd against the operator's tracker (ADR 0025). Every argument goes to bd unchanged:
+#   bin/tasks ready                 bin/tasks create "Title" -t task -p 2
+#   bin/tasks update ap-xyz --claim bin/tasks close ap-xyz --reason "…"
+#   bin/tasks backup sync           bin/tasks export -o ~/.local/share/agentplane/tasks/backup/issues.jsonl
+# Run as yourself. Set it up first with bin/tasks-setup.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=SCRIPTDIR/../lib/tasks/common.sh
+source "$REPO_DIR/lib/tasks/common.sh"
+
+[[ $EUID -ne 0 ]] || { echo "tasks: run this as yourself, not root" >&2; exit 1; }
+[[ -x "$BD_BIN" && -d "$BEADS_DIR" ]] \
+  || { echo "tasks: bd $BD_VERSION or the tracker isn't set up in $TASKS_HOME; run bin/tasks-setup" >&2; exit 1; }
+exec "$BD_BIN" "$@"

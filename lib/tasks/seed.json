@@ -1,0 +1,644 @@
+{
+ "commit_message": "seed: self-hosting MVP plan, architecture.md section 8, review 2026-12-13",
+ "nodes": [
+  {
+   "key": "mvp",
+   "title": "Self-hosting MVP: agents develop agentplane",
+   "type": "epic",
+   "priority": 1,
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:mvp",
+   "description": "A task is picked from the tracker, an agent gets a checkout, does the work and runs the tests, and the change comes back as git commits for review. The operator merges and deploys. See docs/plans/self-hosting-mvp.md."
+  },
+  {
+   "key": "deploy",
+   "title": "Deploy what's on main",
+   "type": "task",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan",
+    "operator"
+   ],
+   "external_ref": "plan:0-deploy",
+   "description": "Run as the operator (needs sudo): install.sh; bin/claude-token; agentctl spawn pi-claude; run; recreate pi and recreate assistant (ADR 0017, 0019 checks). Also covers the architecture.md section 8 item 'agentctl recreate assistant'. Plan step 0."
+  },
+  {
+   "key": "s1",
+   "title": "Git in and out of agents (ADR 0020)",
+   "type": "epic",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:1",
+   "description": "Plan step 1, branch git-bundles. docs/plans/self-hosting-mvp.md."
+  },
+  {
+   "key": "s1-in",
+   "title": "Send a repo into an agent's workspace with its history",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "s1",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:1-send",
+   "description": "A git bundle, cloned inside the container.",
+   "status": "in_progress",
+   "notes": "In progress on branch git-bundles.",
+   "metadata": {
+    "branch": "git-bundles"
+   }
+  },
+  {
+   "key": "s1-out",
+   "title": "Fetch an agent's commits back as a bundle into refs/agents/<agent>/*",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "s1",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:1-fetch",
+   "description": "Into a quarantine ref on the host, never touching the agent's .git.",
+   "status": "in_progress",
+   "notes": "In progress on branch git-bundles.",
+   "metadata": {
+    "branch": "git-bundles"
+   }
+  },
+  {
+   "key": "s2",
+   "title": "A dev profile that can test agentplane (ADR 0021)",
+   "type": "epic",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:2",
+   "description": "Plan step 2, branch dev-image. docs/plans/self-hosting-mvp.md."
+  },
+  {
+   "key": "s2-image",
+   "title": "Dev image/profile with shellcheck, python3-yaml and the pinned agentgateway",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "s2",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:2-image",
+   "description": "agentgateway is there for --validate-only.",
+   "status": "in_progress",
+   "notes": "In progress on branch dev-image.",
+   "metadata": {
+    "branch": "dev-image"
+   }
+  },
+  {
+   "key": "s2-docs",
+   "title": "Agent-facing instructions: how to run the test suite in the sandbox",
+   "type": "task",
+   "priority": 2,
+   "parent_key": "s2",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:2-docs",
+   "status": "in_progress",
+   "notes": "In progress on branch dev-image.",
+   "metadata": {
+    "branch": "dev-image"
+   }
+  },
+  {
+   "key": "s3",
+   "title": "Tests (ADR 0022)",
+   "type": "epic",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:3",
+   "description": "Plan step 3, branch tests. docs/plans/self-hosting-mvp.md."
+  },
+  {
+   "key": "s3-review",
+   "title": "Review the codebase for test coverage",
+   "type": "task",
+   "priority": 2,
+   "parent_key": "s3",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:3-review",
+   "status": "in_progress",
+   "notes": "In progress on branch tests.",
+   "metadata": {
+    "branch": "tests"
+   }
+  },
+  {
+   "key": "s3-run",
+   "title": "tests/run.sh: one entry point for all tests",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "s3",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:3-run",
+   "description": "shellcheck, render.py unit tests (stdlib unittest), agentctl tests with stubbed docker/systemctl/sudo, gateway config validation.",
+   "status": "in_progress",
+   "notes": "In progress on branch tests.",
+   "metadata": {
+    "branch": "tests"
+   }
+  },
+  {
+   "key": "s3-wire",
+   "title": "Wire the dev profile to run tests/run.sh",
+   "type": "task",
+   "priority": 1,
+   "parent_key": "s3",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:3-wire"
+  },
+  {
+   "key": "s4",
+   "title": "Safety before unattended work",
+   "type": "epic",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:4",
+   "description": "Plan step 4: kill-all and the review findings F1-F15 (docs/reviews/2026-12-13-pi-reviewer.md). Several of F4-F15 touch the same files as kill-all."
+  },
+  {
+   "key": "s4-killall",
+   "title": "agentctl kill-all: stop all agents, gateway to deny-all until resumed (ADR 0023)",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "s4",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:4-kill-all",
+   "status": "in_progress",
+   "notes": "In progress on branch kill-all.",
+   "metadata": {
+    "branch": "kill-all"
+   }
+  },
+  {
+   "key": "f1",
+   "title": "F1: Agent and gateway units fail open if the firewall fails",
+   "type": "bug",
+   "priority": 0,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F1",
+   "description": "Review finding F1 (severity critical/high). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F1.",
+   "status": "in_progress",
+   "notes": "In progress on branch review-f1-f3. ADR 0024.",
+   "metadata": {
+    "branch": "review-f1-f3"
+   }
+  },
+  {
+   "key": "f2",
+   "title": "F2: MCP per-agent tool allowlist renders as allow-everything",
+   "type": "bug",
+   "priority": 1,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F2",
+   "description": "Review finding F2 (severity high). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F2.",
+   "status": "in_progress",
+   "notes": "In progress on branch review-f1-f3. ADR 0024.",
+   "metadata": {
+    "branch": "review-f1-f3"
+   }
+  },
+  {
+   "key": "f3",
+   "title": "F3: Telegram route (:4100) has no authentication",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F3",
+   "description": "Review finding F3 (severity medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F3.",
+   "status": "in_progress",
+   "notes": "In progress on branch review-f1-f3. ADR 0024.",
+   "metadata": {
+    "branch": "review-f1-f3"
+   }
+  },
+  {
+   "key": "f4",
+   "title": "F4: install.sh never installs or checks python3-yaml (and other tools)",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F4",
+   "description": "Review finding F4 (severity medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F4."
+  },
+  {
+   "key": "f5",
+   "title": "F5: Unpinned gVisor and floating base image break the never-latest invariant",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F5",
+   "description": "Review finding F5 (severity medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F5."
+  },
+  {
+   "key": "f6",
+   "title": "F6: up gateway destroys the working gateway before the replacement exists, and leaves the unit disabled",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F6",
+   "description": "Review finding F6 (severity medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F6."
+  },
+  {
+   "key": "f7",
+   "title": "F7: destroy removes the token file before the revocation is applied",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F7",
+   "description": "Review finding F7 (severity medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F7."
+  },
+  {
+   "key": "f8",
+   "title": "F8: No locking around the gateway config read-modify-write",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F8",
+   "description": "Review finding F8 (severity medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F8."
+  },
+  {
+   "key": "f9",
+   "title": "F9: Writable state volume mounted over the agent's config directory (possible)",
+   "type": "bug",
+   "priority": 2,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F9",
+   "description": "Review finding F9 (severity medium-low). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F9."
+  },
+  {
+   "key": "f10",
+   "title": "F10: Telegram bot token baked into the gateway container's environment record",
+   "type": "bug",
+   "priority": 3,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F10",
+   "description": "Review finding F10 (severity low-medium). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F10."
+  },
+  {
+   "key": "f11",
+   "title": "F11: Documented --sysctl disable_ipv6 is never applied",
+   "type": "bug",
+   "priority": 3,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F11",
+   "description": "Review finding F11 (severity low). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F11."
+  },
+  {
+   "key": "f12",
+   "title": "F12: Unreadable or missing file in an agent directory makes render.py traceback and bricks up/destroy",
+   "type": "bug",
+   "priority": 3,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F12",
+   "description": "Review finding F12 (severity low). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F12."
+  },
+  {
+   "key": "f13",
+   "title": "F13: Cost catalog's strict rate set can't express cache-write pricing",
+   "type": "bug",
+   "priority": 3,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F13",
+   "description": "Review finding F13 (severity low). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F13."
+  },
+  {
+   "key": "f14",
+   "title": "F14: Untrusted agent output is written straight to the operator's terminal",
+   "type": "bug",
+   "priority": 3,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F14",
+   "description": "Review finding F14 (severity low). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F14."
+  },
+  {
+   "key": "f15",
+   "title": "F15: spawn's half-state message is the only cleanup; a failed reload can leave the key registered",
+   "type": "bug",
+   "priority": 3,
+   "parent_key": "s4",
+   "labels": [
+    "finding"
+   ],
+   "external_ref": "review:2026-12-13:F15",
+   "description": "Review finding F15 (severity low). Location, details and the suggested fix: docs/reviews/2026-12-13-pi-reviewer.md, F15."
+  },
+  {
+   "key": "s5",
+   "title": "Tracker on the host (ADR 0025)",
+   "type": "epic",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:5",
+   "description": "Plan step 5, branch tracker. docs/plans/self-hosting-mvp.md."
+  },
+  {
+   "key": "s5-install",
+   "title": "Beads (bd) pinned and installed for the operator; data location and backups",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "s5",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:5-install",
+   "status": "in_progress",
+   "notes": "In progress on branch tracker.",
+   "metadata": {
+    "branch": "tracker"
+   }
+  },
+  {
+   "key": "s5-seed",
+   "title": "Seed the tracker from the plan, architecture.md open items and the review",
+   "type": "task",
+   "priority": 1,
+   "parent_key": "s5",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:5-seed",
+   "status": "in_progress",
+   "notes": "In progress on branch tracker.",
+   "metadata": {
+    "branch": "tracker"
+   }
+  },
+  {
+   "key": "s6",
+   "title": "Orchestrator for one task",
+   "type": "feature",
+   "priority": 1,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:6",
+   "description": "A script run by the operator: take a ready task, spawn an agent, send the repo in, run the task, fetch the bundle back, record the result on the task, destroy the agent. Uses bd --json (ADR 0025)."
+  },
+  {
+   "key": "s7",
+   "title": "Two-stage pipeline: implementer, then reviewer, then the operator",
+   "type": "feature",
+   "priority": 2,
+   "parent_key": "mvp",
+   "labels": [
+    "plan"
+   ],
+   "external_ref": "plan:7",
+   "description": "Plan step 7, after the orchestrator."
+  },
+  {
+   "key": "arch",
+   "title": "Open items (architecture.md section 8)",
+   "type": "epic",
+   "priority": 2,
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8",
+   "description": "Unchecked items from docs/architecture.md section 8, as of 2026-12-14."
+  },
+  {
+   "key": "a-phase1",
+   "title": "Phase 1 verifications (items 10-14)",
+   "type": "task",
+   "priority": 2,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:phase1",
+   "description": "Still open per section 5: firewall after a reboot, DNS attribution in the resolver log, IPv6; agent RAM (item 12); Telegram multipart uploads (item 13); sandbox_backend=\"none\" behaviour (item 14)."
+  },
+  {
+   "key": "a-telegram-id",
+   "title": "Operator's numeric Telegram user ID (or /bind pairing)",
+   "type": "chore",
+   "priority": 3,
+   "parent_key": "arch",
+   "labels": [
+    "arch",
+    "operator"
+   ],
+   "external_ref": "arch8:telegram-id"
+  },
+  {
+   "key": "a-session-id",
+   "title": "ZeroClaw: per-conversation OpenCode session id instead of per agent",
+   "type": "task",
+   "priority": 2,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:session-id",
+   "description": "ZeroClaw sends no conversation id. Find a header or field the gateway can map (or change ZeroClaw), and compare cache hits in the gateway log before and after."
+  },
+  {
+   "key": "a-adr0009",
+   "title": "ADR 0009 verifications",
+   "type": "task",
+   "priority": 2,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:adr0009",
+   "description": "Gateway pass-through of subscription OAuth, claude_code env passthrough, token revocation, Claude Code pinning."
+  },
+  {
+   "key": "a-cc-kind",
+   "title": "Claude-Code-only agent kind: image, profile, channel",
+   "type": "feature",
+   "priority": 3,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:cc-kind"
+  },
+  {
+   "key": "a-search",
+   "title": "Search: DuckDuckGo now; Brave/Tavily via gateway MCP later?",
+   "type": "decision",
+   "priority": 3,
+   "parent_key": "arch",
+   "labels": [
+    "arch",
+    "operator"
+   ],
+   "external_ref": "arch8:search"
+  },
+  {
+   "key": "a-cli-tools",
+   "title": "Which CLI tools go in the agent image, and the matching allowed_commands",
+   "type": "decision",
+   "priority": 3,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:cli-tools"
+  },
+  {
+   "key": "a-sealed-fetch",
+   "title": "sealed fetch-domain policy",
+   "type": "decision",
+   "priority": 4,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:sealed-fetch",
+   "description": "Needed when the first sealed agent is."
+  },
+  {
+   "key": "a-keyhash",
+   "title": "Gateway agent keys as keyHash instead of plaintext",
+   "type": "task",
+   "priority": 2,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:keyhash"
+  },
+  {
+   "key": "a-pi-next",
+   "title": "pi agents: own pi package, MCP via the gateway, Go models on non-OpenAI APIs",
+   "type": "feature",
+   "priority": 3,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:pi-next",
+   "description": "Own package after nateberkopec/agent-stuff (extensions, skills, subagents). ADR 0012."
+  },
+  {
+   "key": "a-messaging",
+   "title": "Messaging between agents",
+   "type": "feature",
+   "priority": 4,
+   "parent_key": "arch",
+   "labels": [
+    "arch"
+   ],
+   "external_ref": "arch8:messaging",
+   "description": "Deferred until the basics work: pi-messenger/pi-intercom need state shared between containers."
+  }
+ ],
+ "edges": [
+  {
+   "from_key": "s3-wire",
+   "to_key": "s2-image",
+   "type": "blocks"
+  },
+  {
+   "from_key": "s3-wire",
+   "to_key": "s3-run",
+   "type": "blocks"
+  },
+  {
+   "from_key": "s6",
+   "to_key": "s1-in",
+   "type": "blocks"
+  },
+  {
+   "from_key": "s6",
+   "to_key": "s1-out",
+   "type": "blocks"
+  },
+  {
+   "from_key": "s6",
+   "to_key": "s5-install",
+   "type": "blocks"
+  },
+  {
+   "from_key": "s6",
+   "to_key": "s5-seed",
+   "type": "blocks"
+  },
+  {
+   "from_key": "s7",
+   "to_key": "s6",
+   "type": "blocks"
+  }
+ ]
+}
