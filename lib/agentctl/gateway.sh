@@ -97,6 +97,36 @@ gw_docker() {
     "$@"
 }
 
+# up gateway replaces the gateway's container without a window where a failure leaves nothing (review F6):
+# the new container is created first, as ap-gateway-next, while the old one keeps running. Only then is the
+# old one stopped (its unit disabled: the only stop sudoers allows) and removed, and the new one renamed and
+# started. If anything fails after the old one is stopped, the EXIT trap starts whichever gateway container
+# exists, so the unit isn't left disabled with no gateway.
+# Creating a second container with the gateway's fixed addresses works because Docker assigns a static IP
+# when a container starts, not when it is created. TODO: verify on the host (`agentctl up gateway` with the
+# gateway running ends with "gateway up"; if Docker refused, it fails at the create, with the old gateway
+# untouched).
+GW_NEXT=ap-gateway-next
+GW_SWAPPING=0
+up_gateway_failed() {
+  (( GW_SWAPPING )) || return 0
+  GW_SWAPPING=0
+  echo "agentctl: up gateway failed while replacing the gateway's container (see above)." >&2
+  if killed; then
+    echo "agentctl: the kill switch is set, so the gateway stays down." >&2
+    return 0
+  fi
+  if ! docker container inspect ap-gateway >/dev/null 2>&1 && docker container inspect "$GW_NEXT" >/dev/null 2>&1; then
+    docker rename "$GW_NEXT" ap-gateway >/dev/null 2>&1 || true
+  fi
+  if docker container inspect ap-gateway >/dev/null 2>&1 && svc_enable gateway >/dev/null 2>&1; then
+    echo "agentctl: started the gateway container that exists again (agentplane-gateway enabled); check" \
+         "agentctl status, then retry: agentctl up gateway" >&2
+  else
+    echo "agentctl: the gateway is DOWN and its unit may be disabled. Fix the cause, then: agentctl up gateway" >&2
+  fi
+}
+
 up_gateway() {
   refuse_if_killed "up gateway"
   load_site
@@ -109,14 +139,26 @@ up_gateway() {
   # The gateway's session key is its own state, not a provider secret: generated once, kept here.
   [[ -s "$GW_DIR/session_key" ]] || (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$GW_DIR/session_key")
   apply_gateway_config --no-reload
-  down_one gateway
-  gw_docker create --name ap-gateway --label agentplane.role=gateway --memory 256m --pids-limit 256 \
+  docker rm -f "$GW_NEXT" >/dev/null 2>&1 || true   # left by an earlier up that failed
+  gw_docker create --name "$GW_NEXT" --label agentplane.role=gateway --memory 256m --pids-limit 256 \
     --network "name=ap-egress,gw-priority=100" \
     --network "name=ap-web,ip=$AP_WEB_GATEWAY_IP,alias=gateway" \
     --network "name=ap-sealed,ip=$AP_SEALED_GATEWAY_IP,alias=gateway" \
     --network "name=ap-mcp,alias=gateway" \
-    "$GW_IMAGE" >/dev/null
+    "$GW_IMAGE" >/dev/null || die "creating the new gateway container failed; the running gateway is unchanged"
+  if killed; then
+    docker rm -f "$GW_NEXT" >/dev/null 2>&1 || true
+    refuse_if_killed "up gateway"
+  fi
+  # From here a failure leaves the gateway down unless the trap brings it back. resume_failed adds
+  # resume's own message when this runs inside agentctl resume (it does nothing otherwise).
+  GW_SWAPPING=1; trap 'up_gateway_failed; resume_failed' EXIT
+  svc_stop gateway
+  docker rm -f ap-gateway >/dev/null 2>&1 || true
+  docker rename "$GW_NEXT" ap-gateway
+  refuse_if_killed "starting the gateway"   # kill-all ran during this up
   svc_enable gateway
+  GW_SWAPPING=0
   # Agents keep running across this: their units only Want= the gateway's (ADR 0016), and the new gateway
   # has the same addresses. Calls made while it was down failed; agents retry or report the error.
   say "gateway up ($AP_WEB_GATEWAY_IP on ap-web, $AP_SEALED_GATEWAY_IP on ap-sealed)"
