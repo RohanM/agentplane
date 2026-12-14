@@ -1,6 +1,6 @@
 # Plan: self-hosting MVP
 
-Date: 2026-12-14 · Status: in progress
+Date: 2026-12-14 · Status: steps 0–6 built (not yet run on the host); next: [next-session.md](next-session.md)
 
 **Goal:** agents on agentplane can develop agentplane. A task is picked from the tracker. An agent gets
 a checkout, does the work and runs the tests. The change comes back as git commits for review, and the
@@ -60,7 +60,9 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
   starting; atomic firewall apply; MCP tools denied by default; Telegram route needs the agent's key
   (ZeroClaw only), and at most one Telegram agent for now
 - [h] Deploy and check on the host (checklist in ADR 0024); `recreate assistant` for the Telegram auth
-- [ ] Review findings F4–F15 (next wave; several touch the same files as kill-all)
+- [x] Review findings F4–F15 (ADR 0027): install checks, gVisor/base pins, gateway swap, destroy order,
+  config lock, render.py hardening, cacheWrite; F9, F10, F14 need the operator
+- [h] Deploy and check (ADR 0027's host list)
 
 ### 5. Tracker on the host (ADR 0025) — merged
 - [x] `bin/tasks-setup` (pinned `bd`, metrics off, data in `~/.local/share/agentplane/tasks`, no hooks)
@@ -71,7 +73,7 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 ### 6. Orchestrator for one task (ADR 0026) — merged
 - [x] `bin/orchestrate`: claim a ready `agent`-labelled issue, spawn `t-<id>` (pi-dev), bundle-in, `agentctl
   run --in agentplane`, agent-fetch, comment + `awaiting-review` (or reopen with `failed`), destroy
-- [ ] The suite had one flaky failure (passed on rerun) after this merge: find and fix it
+- [ ] Flaky test: `test_agentctl.KillAll.test_kill_all_and_resume` fails ~1 run in 3 under parallel load
 - [h] First real task (commands in ADR 0026)
 
 ### 7. Two-stage pipeline (after 6)
