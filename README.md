@@ -27,7 +27,7 @@ its own subscription token (ADR 0009).
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
-| `tests/` | Smoke tests (egress blocked, gateway auth). Not written yet. |
+| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022). Host smoke tests (`smoke.sh`): not written yet. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |
 
 ## What lives where
