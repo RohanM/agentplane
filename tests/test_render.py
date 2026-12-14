@@ -496,6 +496,24 @@ class Formatting(RenderCase):
             self.assertIsNone(r.parse_time(bad))
 
 
+class StatusJson(RenderCase):
+    def test_fields_and_bad_lines_skipped(self):
+        lines = ["service\tgateway\tactive", "service\tresolver\t", "service\tevil\tactive",
+                 "agent\tok\tpi\tpi-web\ttrue\tactive\tpi-ok\ttrue",
+                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent",
+                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue", "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue",
+                 "agent\tshort\tpi", "garbage"]
+        out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "-", stdin="\n".join(lines) + "\n"))
+        self.assertEqual(out["services"], {"gateway": {"unit": "active"}, "resolver": {"unit": "unknown"}})
+        self.assertEqual([a["name"] for a in out["agents"]], ["ok", "noprof"])
+        self.assertEqual(out["agents"][1], {"name": "noprof", "kind": "zeroclaw", "profile": None, "complete": False,
+                                            "unit": "unknown", "container": "zc-noprof", "state": "absent"})
+        self.assertIn("pi-dev", out["profiles"])
+        self.assertEqual((out["killed"], out["killed_since"]), (False, None))
+        out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "2026-12-14T00:00:00Z", stdin=""))
+        self.assertEqual((out["killed"], out["killed_since"], out["agents"]), (True, "2026-12-14T00:00:00Z", []))
+
+
 class Ps(RenderCase):
     def iso(self, dt):
         return dt.strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"

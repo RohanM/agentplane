@@ -1,4 +1,4 @@
-# 0026: An orchestrator for one task (`bin/orchestrate`), and `agentctl run --in <repo>`
+# 0026: An orchestrator for one task (`orchestration/bin/orchestrate`), and `agentctl run --in <repo>`
 
 Date: 2026-12-14 · Status: accepted (built and tested with stubs and a scratch tracker; not yet run on the host).
 Step 6 of the [self-hosting MVP](../plans/self-hosting-mvp.md).
@@ -13,14 +13,14 @@ pi loads `CLAUDE.md` only from its working directory and the directories above i
 `agentctl run` started pi in `/workspace`, one level above a repo sent with `bundle-in`.
 
 ## Decision
-**`bin/orchestrate`**, run by the operator as themself, from their own clone, like `bin/agent-fetch`. It
-reaches the stack only through `sudo -u agentplane agentctl`, and the tracker only through `bin/tasks` with
+**`orchestration/bin/orchestrate`**, run by the operator as themself, from their own clone, like `bin/agent-fetch`. It
+reaches the stack only through `sudo -u agentplane agentctl`, and the tracker only through `orchestration/bin/tasks` with
 `BEADS_ACTOR=orchestrator`. No new privileges, and no new agentctl command.
 
 ### The flow
 1. **Pick.** With `--issue <id>`: that issue, which must be open, labelled `agent`, and not labelled
    `operator`, `failed` or `awaiting-review`, and not an epic; it's claimed with `bd update --claim`.
-   Otherwise `bin/tasks ready --claim --label agent --exclude-type epic --exclude-label
+   Otherwise `orchestration/bin/tasks ready --claim --label agent --exclude-type epic --exclude-label
    failed,operator,awaiting-review --json` (ADR 0025, plus the exclusions). Nothing ready: exit 3.
    Before claiming, `agentctl status` must answer and show no kill switch (ADR 0023).
 2. **Spawn** `t-<id>` (lowercased; any character outside `[a-z0-9-]` becomes `-`; checked against agentctl's
@@ -37,7 +37,7 @@ reaches the stack only through `sudo -u agentplane agentctl`, and the tracker on
    prompt on stdin; stdout to `run.log`, stderr to `run.err`.
 5. **Fetch** with `bin/agent-fetch t-<id> agentplane <base commit>`: every branch lands in
    `refs/agents/t-<id>/*` after agent-fetch's checks (ADR 0020).
-6. **Record** (below), then `bin/tasks backup sync` (ADR 0025 asks for it after each task; best effort).
+6. **Record** (below), then `orchestration/bin/tasks backup sync` (ADR 0025 asks for it after each task; best effort).
 7. **Clean up:** `agentctl destroy t-<id>` (`--keep-workspace` with the flag of that name), or nothing with
    `--keep-agent`. Done in an EXIT trap, so it happens on failure and on Ctrl-C/SIGTERM too.
 
@@ -60,14 +60,14 @@ through pi-claude-bridge) then loads the repo's `CLAUDE.md` on its own. The prom
 | claimed | `in_progress` | `orchestrator` | `agent` | bd's claim (with a lease, below) |
 | done | `in_progress` | the operator (`id -un`) | + `awaiting-review` | a comment; metadata `agent`, `run_dir`, `bundle_ref` (`refs/agents/t-<id>/task/<id>`), `base` |
 | failed | `open` | none (`unclaim --if-assignee orchestrator`) | + `failed` | a comment; metadata `run_dir` |
-| you merged | `closed` | | | `bin/tasks close <id> --reason …` (yours) |
+| you merged | `closed` | | | `orchestration/bin/tasks close <id> --reason …` (yours) |
 
 - **Done** means "awaiting your review", whatever the agent did: no commits on `task/<id>` is said in the
-  comment, not treated as a failure (the summary may be the answer). Assigned to you, so `bin/tasks list
+  comment, not treated as a failure (the summary may be the answer). Assigned to you, so `orchestration/bin/tasks list
   --assignee <you>` is the review queue. There is no custom status: bd's `in_progress` plus the label.
 - **Failed** is chosen over "unclaim only": an issue that fails the same way every time would otherwise be
   taken again by the next run. `failed` keeps it out of `ready --label agent` until you remove the label
-  (`bin/tasks label remove <id> failed`); the comment says that. One exception: when the agent name is
+  (`orchestration/bin/tasks label remove <id> failed`); the comment says that. One exception: when the agent name is
   already taken (a kept agent), the issue is only unclaimed, since the task itself didn't fail.
 - Results go in a **comment**, from a file (`bd comments add -f`), not in `--append-notes`: the agent's
   text never reaches a command line, and notes are part of the next prompt while comments aren't, so one
@@ -100,7 +100,7 @@ memory (N × the profile's limit; check `agentctl ps`), the OpenCode Go allowanc
 | The prompt's instructions | Ours | fixed text; the issue can't change them, though it can try (the agent is sandboxed either way) |
 
 ## Consequences
-- One command per task: `bin/orchestrate`, then review, merge, `bin/tasks close`. Deploying stays yours.
+- One command per task: `orchestration/bin/orchestrate`, then review, merge, `orchestration/bin/tasks close`. Deploying stays yours.
 - The `pi-dev` agent has `web` egress; the issue text reaches the model as its prompt.
 - **Leases:** bd's claim sets a 5-minute lease (`lease_expires_at`). Only `bd reclaim` acts on expired
   leases, and nothing runs it, so a long run keeps its claim. Moving the done issue to you clears the
@@ -111,7 +111,7 @@ memory (N × the profile's limit; check `agentctl ps`), the OpenCode Go allowanc
   reuses it, and `bundle-in` then only updates `refs/remotes/operator/*` (ADR 0020).
 - The run's sudo calls must not prompt mid-run: `agentctl status` is called (in the foreground) before
   the claim and again before the run, so any password prompt happens there; the run itself uses `sudo -n`.
-- Tests (`tests/test_orchestrate.py`): a fake agentctl behind the sudo stub (`tests/stubs/agentctl-fake`,
+- Tests (`orchestration/tests/test_orchestrate.py`): a fake agentctl behind the sudo stub (`orchestration/tests/agentctl-fake`,
   real git) and the real pinned bd in a scratch tracker (`tests/run.sh` fetches bd into `tmp/test-cache/`
   like agentgateway; skipped without it). They cover the loop, the prompt, the issue states, dry-run,
   refusals, timeout, SIGTERM, failed spawn/run/destroy, keep flags, the kill switch, an existing agent and
@@ -119,8 +119,8 @@ memory (N × the profile's limit; check `agentctl ps`), the OpenCode Go allowanc
 
 ## Not yet run on the host
 `TODO`, after merging (verifies sudo, the real agentctl and pi, under gVisor):
-- `bin/orchestrate --dry-run` lists the expected issue and prompt.
-- A small task labelled `agent` (below): the run ends with "awaiting your review"; `bin/tasks show <id>`
+- `orchestration/bin/orchestrate --dry-run` lists the expected issue and prompt.
+- A small task labelled `agent` (below): the run ends with "awaiting your review"; `orchestration/bin/tasks show <id>`
   shows the comment, `awaiting-review`, you as assignee and the metadata; `git log
   main..refs/agents/t-<id>/task/<id>` shows the agent's commits; `agentctl status` shows no `t-<id>`.
 - `agentctl run --in agentplane` starts pi in the repo, and pi loaded `CLAUDE.md` (ask it in the task to
@@ -131,3 +131,9 @@ memory (N × the profile's limit; check `agentctl ps`), the OpenCode Go allowanc
 - With a password-protected sudo: the prompt comes before the claim, not during the run (or use NOPASSWD
   for `-u agentplane agentctl`).
 - `pi-dev`'s 2 GiB and the $5/day budget hold a real task with `tests/run.sh` (watch `agentctl ps`).
+
+## Amended by 0028
+orchestrate moved to `orchestration/bin/orchestrate` (with `tasks`, `tasks-setup`, the seed and the tests).
+It asks the stack through `agentctl status --json` (kill switch, installed profiles, existing agents, the
+name rule) instead of parsing `status` and reading `profiles/`, and takes the repo name, default profile
+and base, prompt and checks from `orchestration/project.json` and `orchestration/prompt.md`.

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # tasks-setup: install the pinned bd and create the operator's task tracker (ADR 0025). Idempotent.
-#   bin/tasks-setup --check [--seed]   show what would change, change nothing
-#   bin/tasks-setup         [--seed]   apply; --seed also loads lib/tasks/seed.json once
+#   orchestration/bin/tasks-setup --check [--seed]   show what would change, change nothing
+#   orchestration/bin/tasks-setup         [--seed]   apply; --seed also loads orchestration/seed.json once
 # Run as yourself (no sudo). Everything goes under $AGENTPLANE_TASKS_HOME, default
 # ~/.local/share/agentplane/tasks; `rm -rf` that directory and ~/.config/bd undoes it.
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-# shellcheck source=SCRIPTDIR/../lib/tasks/common.sh
-source "$REPO_DIR/lib/tasks/common.sh"
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+source "$REPO_DIR/orchestration/lib/common.sh"
 
 usage() { sed -n '2,6p' "$0"; }
 usage_err() { echo "error: $*" >&2; usage >&2; exit 2; }
@@ -25,7 +25,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-SEED_FILE="$REPO_DIR/lib/tasks/seed.json"
+SEED_FILE="$REPO_DIR/orchestration/seed.json"
 SEED_MARKER=plan:mvp      # external_ref of the seed's top epic
 BD_URL="https://github.com/gastownhall/beads/releases/download/$BD_VERSION/$BD_ASSET"
 BD_CONFIG="$HOME/.config/bd/config.yaml"   # bd's user config; it ignores XDG_CONFIG_HOME (checked with 1.4.0)
@@ -78,8 +78,8 @@ install_bd() {
 
 metrics_off() {
   log "bd usage metrics (off)"
-  # DO_NOT_TRACK=1 (common.sh) already stops them for every bin/tasks call. This also records it in bd's
-  # user config, for any other bd the operator runs.
+  # DO_NOT_TRACK=1 (common.sh) already stops them for every orchestration/bin/tasks call. This also records it in
+  # bd's user config, for any other bd the operator runs.
   if [[ -f "$BD_CONFIG" ]] && grep -A2 '^metrics:' "$BD_CONFIG" | grep -q 'disabled: *true'; then
     ok "off in $BD_CONFIG"
   else
@@ -99,7 +99,7 @@ init_tracker() {
   fi
   if (( CHECK )) && [[ ! -f "$BEADS_DIR/metadata.json" ]]; then return; fi
   # Auto-backup's default depends on whether the *working directory* has a git remote, so set it explicitly.
-  # Backups are explicit (bin/tasks backup sync), to $TASKS_BACKUP/dolt.
+  # Backups are explicit (orchestration/bin/tasks backup sync), to $TASKS_BACKUP/dolt.
   if [[ "$(bd config get backup.enabled 2>/dev/null)" == "false (config.yaml)"* ]]; then
     ok "auto-backup off (set in config.yaml)"
   else
@@ -148,5 +148,5 @@ init_tracker
 if (( CHECK )); then
   log "Done (check mode: nothing changed$( (( PENDING )) && echo '; changes pending' ))."
 else
-  log "Done. Try: bin/tasks ready --exclude-type epic"
+  log "Done. Try: orchestration/bin/tasks ready --exclude-type epic"
 fi

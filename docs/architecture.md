@@ -70,6 +70,14 @@ Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`,
 - In both modes the gateway's ports are reachable only from the agent networks. It **publishes no host ports**, except metrics/admin bound to `127.0.0.1`.
 - **The `web` firewall is the security control, not ZeroClaw's own setting.** `allow_private_hosts=false` covers only ZeroClaw's HTTP tool, not shell `curl`.
 
+### Orchestration: outside agentplane (ADR 0028)
+
+agentplane runs sandboxed agents and knows nothing of issues or tasks. What agents work on is decided in
+`orchestration/` (the tracker, `orchestrate`, later reviews and pipelines), which runs as the operator from
+their clone, is never installed, and reaches the stack only through `sudo -u agentplane agentctl`
+(`status --json` for its state) and `bin/agent-fetch`. Same repo for now; its own once a second project or
+orchestrator needs it.
+
 ## 4. ZeroClaw tools: keep, replace or disable
 
 ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect directly and deliberately ignore proxies (to pin DNS). They work in `web` mode. In `sealed` mode they would fail, so they are disabled there and replaced through the gateway.
@@ -193,7 +201,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 
 | Command | Action |
 |---|---|
-| `agentctl status` | gateway and agent containers, RAM, uptime |
+| `agentctl status [--json]` | gateway and agent containers, RAM, uptime; `--json`: the same state for scripts (kill switch, units, agents, installed profiles, the name rule; ADR 0028) |
 | `agentctl ps` | per agent, now: state, CPU, memory, context size, tokens and cost today, budget used (ADR 0014) |
 | `agentctl up [gateway\|<agent>]` / `down …` | start or stop; agents keep running across a gateway restart (ADR 0016) |
 | `agentctl reload` | re-render and hot-apply the gateway config (keys, budgets, model prices), no restart (ADR 0016) |
@@ -203,7 +211,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 | `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
 | `agentctl push <agent> < files.tgz` / `pull <agent> > files.tgz` | copy files into / out of the agent's `/workspace` as a gzipped tar; pulled archives are untrusted (ADR 0013) |
 | `agentctl bundle-in <agent> <repo> < x.bundle` / `bundle-out <agent> <repo> > x.bundle` | git into an agent (cloned to `/workspace/<repo>`) and its branches back as a bundle; fetch them with `bin/agent-fetch` into `refs/agents/<agent>/*` (ADR 0020) |
-| `bin/orchestrate [--issue ID] [--profile P] [--dry-run]` (run by you, not agentctl) | one tracker task: claim, spawn `t-<id>`, `bundle-in`, `run --in agentplane`, `agent-fetch`, record on the issue, destroy (ADR 0026) |
+| `orchestration/bin/orchestrate [--issue ID] [--profile P] [--dry-run]` (run by you, not agentctl) | one tracker task: claim, spawn `t-<id>`, `bundle-in`, `run --in agentplane`, `agent-fetch`, record on the issue, destroy (ADR 0026) |
 | `agentctl stats [--since 1d]` | tokens and calls per agent and model, from the gateway access log |
 | `agentctl kill-all` / `resume` | emergency stop: kill all agents and the gateway, gateway config deny-all, spawn/recreate/up refused until `resume` (ADR 0023) |
 

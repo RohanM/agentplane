@@ -42,7 +42,7 @@ source "$AP_OPT/lib/agentctl/killswitch.sh"
 usage() {
   cat <<'EOF'
 usage: agentctl <command> [args]
-  status                       gateway, resolver and agents: state, RAM
+  status [--json]              gateway, resolver and agents: state, RAM; --json: for scripts (ADR 0028)
   ps                           per agent, now: CPU, memory, context, tokens and cost today, budget
   up   [gateway|resolver]      build/render/(re)create and start (default: both); agents keep running
   reload                       re-render and hot-apply the gateway config (keys, budgets, prices); no restart
@@ -73,7 +73,7 @@ EOF
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
-  status)   cmd_status ;;
+  status)   cmd_status "$@" ;;
   ps)       cmd_ps "$@" ;;
   up)       cmd_up "$@" ;;
   reload)   cmd_reload "$@" ;;

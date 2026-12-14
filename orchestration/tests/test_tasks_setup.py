@@ -1,13 +1,16 @@
-"""bin/tasks-setup --check and bin/tasks, offline (ADR 0025, 0022). The real setup downloads bd: not run."""
+"""orchestration/bin/tasks-setup --check and orchestration/bin/tasks, offline (ADR 0025, 0022). The real setup
+downloads bd: not run."""
 import os
 import platform
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
-from support import REPO, STUB_PATH
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from support import REPO, STUB_PATH  # noqa: E402
 
 
 @unittest.skipUnless(platform.machine() == "x86_64", "versions.env pins bd for linux amd64")
@@ -26,8 +29,8 @@ class TasksSetup(unittest.TestCase):
                     "AGENTPLANE_TASKS_HOME": str(self.home), "STUB_STATE": str(self.tmp / "stub")}
 
     def run_(self, prog, *args):
-        return subprocess.run([str(REPO / "bin" / prog), *args], env=self.env, capture_output=True, text=True,
-                              timeout=30)
+        return subprocess.run([str(REPO / "orchestration" / "bin" / prog), *args], env=self.env, capture_output=True,
+                              text=True, timeout=30)
 
     def changed(self):
         """Files created anywhere under the temporary HOME, except the stubs' own log."""
@@ -61,7 +64,7 @@ class TasksSetup(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         p = self.run_("tasks", "ready")
         self.assertEqual(p.returncode, 1)
-        self.assertIn("run bin/tasks-setup", p.stderr)
+        self.assertIn("run orchestration/bin/tasks-setup", p.stderr)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """agentctl under stub docker/systemctl/sudo (ADR 0022): hardening flags, secrets, names, lifecycle, reload."""
+import json
 import os
 import re
 import shutil
@@ -699,6 +700,58 @@ class Workspace(AgentctlCase):
         self.assertRegex(p.stdout, r"\nws\s+pi\s+")
         self.assertIn("$0.50", p.stdout)
         self.ap.run("status", check=True)
+
+
+class Status(AgentctlCase):
+    """status --json: the machine-readable contract orchestration relies on (ADR 0028)."""
+
+    def setUp(self):
+        super().setUp()
+        self.up()
+        self.ap.run("spawn", "pi-web", "pw", check=True)
+        self.ap.run("spawn", "web", "zz", check=True)
+
+    def status(self):
+        p = self.ap.run("status", "--json", check=True)
+        return json.loads(p.stdout)
+
+    def test_json(self):
+        self.ap.set_container("zc-zz", running=False)
+        (self.ap.agents / "half").mkdir()                  # a spawn that failed early: no token, no profile
+        s = self.status()
+        self.assertEqual(s["schema"], 1)
+        self.assertIs(s["killed"], False)
+        self.assertIsNone(s["killed_since"])
+        self.assertEqual(s["services"], {"gateway": {"unit": "active"}, "resolver": {"unit": "active"}})
+        self.assertEqual(s["profiles"], sorted(p.stem for p in (REPO / "profiles").glob("*.yaml")))
+        agents = {a["name"]: a for a in s["agents"]}
+        self.assertEqual(sorted(agents), ["half", "pw", "zz"])
+        self.assertEqual(agents["pw"], {"name": "pw", "kind": "pi", "profile": "pi-web", "complete": True,
+                                        "unit": "active", "container": "pi-pw", "state": "running"})
+        self.assertEqual((agents["zz"]["kind"], agents["zz"]["state"]), ("zeroclaw", "stopped"))
+        self.assertEqual((agents["half"]["complete"], agents["half"]["profile"], agents["half"]["state"]),
+                         (False, None, "absent"))
+        # the name rule agentctl enforces, as orchestration reads it: the same as bin/agentctl's own
+        bash_re = re.search(r"^NAME_RE='(.*)'$", (REPO / "lib" / "agentctl" / "common.sh").read_text(), re.M)
+        self.assertEqual(s["name_pattern"], bash_re.group(1))
+        # read-only: nothing created, started or stopped
+        m = self.ap.mark()
+        self.status()
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo"])
+        self.assertFalse([c for c in self.ap.docker(since=m)
+                          if c.args[:1] not in (["ps"], ["inspect"]) and c.args[:2] != ["container", "inspect"]])
+
+    def test_killed_and_refusals(self):
+        (self.ap.home / "killed").write_text("killed_at=2026-12-14T01:02:03Z\nstopped=pw\n")
+        s = self.status()
+        self.assertIs(s["killed"], True)
+        self.assertEqual(s["killed_since"], "2026-12-14T01:02:03Z")
+        self.assertFalse(self.ap.run("status", "--json", check=True).stdout.startswith("***"))
+        for args in (("--json", "x"), ("--bogus",), ("x",)):
+            with self.subTest(args=args):
+                self.assertIn("usage: agentctl status [--json]", self.ap.run("status", *args, check=False).stderr)
+        self.ap.flag("ps-fails")
+        self.assertIn("docker can't be asked", self.ap.run("status", "--json", check=False).stderr)
 
 
 class Reload(AgentctlCase):

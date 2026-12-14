@@ -172,8 +172,11 @@ create_dirs() {
 
 install_files() {
   log "Repo files -> $AP_OPT (root-owned, read-only to $AP_USER)"
+  # orchestration/ isn't agentplane: it runs from the operator's clone, never from $AP_OPT (ADR 0028).
   run rsync -a --delete --chown=root:root --chmod=D755,F644 \
-    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ "$REPO_DIR/" "$AP_OPT/"
+    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ \
+    --exclude /orchestration \
+    "$REPO_DIR/" "$AP_OPT/"
   run chmod 0755 "$AP_OPT/bin/agentctl"
   if [[ -L /usr/local/sbin/agentctl ]]; then ok "agentctl symlink"; else
     run ln -sf "$AP_OPT/bin/agentctl" /usr/local/sbin/agentctl

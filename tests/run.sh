@@ -5,7 +5,8 @@
 #     -v          more output from the unit tests
 #     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
 # Steps: shellcheck on every shell script; the unittest suites in tests/test_*.py (render.py, agentctl under
-# stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only).
+# stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only) and
+# orchestration/tests/test_*.py (orchestrate and the tracker scripts, ADR 0028).
 # Exits non-zero if anything failed.
 set -euo pipefail
 
@@ -116,7 +117,7 @@ else
 fi
 
 # ---------------------------------------------------------------- the pinned bd binary
-# For test_orchestrate.py (a real tracker in a scratch directory): $BD_TEST_BIN, else the cache, else a
+# For orchestration/tests/test_orchestrate.py (a real tracker in a scratch directory): $BD_TEST_BIN, else the cache, else a
 # download of the release asset (versions.env BD_*), both checksums checked. Without it those tests skip.
 bd_ok() { [[ -f "$1" ]] && echo "$BD_BIN_SHA256  $1" | sha256sum -c --status - 2>/dev/null; }
 find_bd() {
@@ -153,7 +154,7 @@ else
 fi
 
 # ---------------------------------------------------------------- unit tests
-bold "unit tests (tests/test_*.py)"
+bold "unit tests (tests/test_*.py, orchestration/tests/test_*.py)"
 if python3 tests/runner.py "${args[@]}"; then :; else failed+=(unit-tests); fi
 
 echo
