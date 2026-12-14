@@ -33,6 +33,23 @@ need shellcheck shellcheck
 need python3 python3
 python3 -c 'import yaml' 2>/dev/null || { echo "tests/run.sh: PyYAML is missing (Debian: apt install python3-yaml)" >&2; exit 1; }
 
+# ---------------------------------------------------------------- temporary files
+# Several tests run stub scripts they copy into TMPDIR. Where that's mounted noexec (/tmp in an agent's
+# container: Docker's --tmpfs default), use tmp/scratch in the repo (gitignored) instead.
+can_exec_in() {
+  local probe ok=1
+  probe=$(mktemp "$1/ap-exec.XXXXXX" 2>/dev/null) || return 1
+  printf '#!/bin/sh\n' >"$probe"
+  chmod 0700 "$probe" && "$probe" 2>/dev/null && ok=0
+  rm -f "$probe"
+  return "$ok"
+}
+if ! can_exec_in "${TMPDIR:-/tmp}"; then
+  note "can't run scripts from ${TMPDIR:-/tmp} (noexec?): using tmp/scratch for temporary files"
+  export TMPDIR=$REPO/tmp/scratch
+  mkdir -p "$TMPDIR"
+fi
+
 # ---------------------------------------------------------------- shellcheck
 # Every shell script in the tree, found afresh each run: *.sh, and files whose first line is a sh/bash
 # shebang. Tracked and untracked files alike (not ignored ones), so a new script is checked before commit.

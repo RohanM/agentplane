@@ -21,6 +21,9 @@ From the repo root:
 tests/run.sh                 # everything below, and the tests in tests/ (ADR 0022)
 ```
 
+`/tmp` is mounted `noexec` here, so `tests/run.sh` keeps its temporary files in `tmp/scratch/`
+(gitignored) and says so. To run one test file directly, set `TMPDIR=$PWD/tmp/scratch` yourself.
+
 Single checks, while you work:
 
 ```sh
