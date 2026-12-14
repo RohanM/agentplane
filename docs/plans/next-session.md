@@ -185,3 +185,5 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
   notes when there will be a next run and it should know something (notes go into its prompt). Plan: the
   reviewer returns a delimited, size-limited note and the orchestrator appends it, never through argv
   (TODO: check `bd` can take notes from a file). The implementer's own output never goes into notes.
+- **A4:** (c). Local only until the Phase 6 host backups exist. The repo will be public in future, so
+  tracker data doesn't go into it (no Dolt remote on GitHub, no committed JSONL export).
