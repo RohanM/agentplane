@@ -4,7 +4,10 @@
 #   web-firewall.sh            apply the rules (root)
 #   web-firewall.sh --check    exit 0 only if the rules from the last apply are all still in place (root;
 #                              the ExecStartPre of the gateway, resolver and agent units, ADR 0024)
-#   web-firewall.sh --dry-run  validate site.env and print the iptables-restore input; changes nothing
+#   web-firewall.sh --dry-run [SITE_ENV]
+#                              validate site.env (default /etc/agentplane/site.env) and print the
+#                              iptables-restore input; changes nothing (install.sh runs it on the site.env
+#                              it is about to install)
 #
 # Applying is atomic (ADR 0024): our chains are rebuilt in one `iptables-restore --noflush` commit, so a
 # failure anywhere leaves the previous rules in place, and there is never a moment with an empty chain.
@@ -42,13 +45,14 @@ JUMPS=(DOCKER-USER:br-ap-web:AP-WEB-EGRESS INPUT:br-ap-web:AP-WEB-INPUT
 die() { echo "agentplane-firewall: error: $*" >&2; exit 1; }
 
 MODE=apply
+USAGE="usage: web-firewall.sh [--check|--dry-run [SITE_ENV]]"
 case "${1:-}" in
   "") ;;
   --check) MODE=check ;;
-  --dry-run) MODE=dry-run ;;
-  *) die "usage: web-firewall.sh [--check|--dry-run]" ;;
+  --dry-run) MODE=dry-run; [[ $# -lt 2 ]] || SITE_ENV=$2 ;;
+  *) die "$USAGE" ;;
 esac
-(( $# <= 1 )) || die "usage: web-firewall.sh [--check|--dry-run]"
+if [[ $MODE == dry-run ]]; then (( $# <= 2 )) || die "$USAGE"; else (( $# <= 1 )) || die "$USAGE"; fi
 
 # our_rules: `iptables -S` of our chains, in a fixed order.
 our_rules() {

@@ -38,13 +38,31 @@ ok()   { printf '    ok: %s\n' "$*"; }
 run()  { if (( CHECK )); then printf '    would: %s\n' "$*"; else printf '    doing: %s\n' "$*"; "$@"; fi; }
 die()  { echo "error: $*" >&2; exit 1; }
 
+# Commands install.sh, agentctl and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
+# but docker by default; a missing one is reported here, not half-way through an install.
+HOST_TOOLS=(docker python3 rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
+            systemctl systemd-analyze apt-get dpkg-query apt-mark sha256sum od install)
+
 preflight() {
   log "Preflight"
   [[ $EUID -eq 0 ]] || die "run as root (sudo)"
-  command -v docker >/dev/null || die "docker not installed"
+  local t missing=()
+  for t in "${HOST_TOOLS[@]}"; do command -v "$t" >/dev/null || missing+=("$t"); done
+  (( ${#missing[@]} == 0 )) || die "missing on this host: ${missing[*]} (install them first; docker: docs.docker.com)"
   [[ -e /dev/kvm ]] || echo "    note: /dev/kvm missing (only needed for future microVM runtimes)"
   [[ -n "$HUMAN_USER" ]] || die "run via sudo so the operator user (SUDO_USER) is known"
-  ok "root, docker present, operator=$HUMAN_USER"
+  ok "root, host tools present, operator=$HUMAN_USER"
+}
+
+# PyYAML: bin/render.py needs it for every profile and config agentctl renders (review F4). Ubuntu's
+# python3-yaml, from the distribution archive like python3 itself. Checked the way agentctl runs Python (-I).
+install_python_yaml() {
+  log "python3-yaml (bin/render.py)"
+  if python3 -I -c 'import yaml' 2>/dev/null; then
+    ok "python3 can import yaml"
+  else
+    run apt-get install -y python3-yaml
+  fi
 }
 
 # Sourced only after preflight has confirmed we are root via sudo. No defaults: every network value comes
@@ -196,6 +214,37 @@ install_firewall() {
   run "$AP_OPT/host/firewall/web-firewall.sh"
 }
 
+# check_config: what would break agentctl after an install (review F4), in both modes, from this clone
+# (the files about to be installed). Every profile is rendered: one that an existing agent uses must
+# render, or the gateway config can't be rendered (agentctl reload, spawn, destroy, up gateway); others
+# may be refused on purpose (e.g. sealed: mcp_tools) and are listed. And the firewall must accept
+# site.env. In --check mode without PyYAML (installed by this script) the profiles can't be read.
+check_config() {
+  log "Profiles and site config"
+  local p name used=() err bad=0
+  if [[ -d "$AP_HOME/agents" ]]; then
+    for p in "$AP_HOME"/agents/*/profile; do [[ -r "$p" ]] && used+=("$(<"$p")"); done
+  fi
+  if python3 -I -c 'import yaml' 2>/dev/null; then
+    for p in "$REPO_DIR"/profiles/*.yaml; do
+      name=$(basename "$p" .yaml)
+      err=$(python3 -I "$REPO_DIR/bin/render.py" profile "$p" 2>&1 >/dev/null) && continue
+      if [[ " ${used[*]} " == *" $name "* ]]; then
+        echo "    ERROR: profile $name, used by an agent, doesn't render: $err" >&2; bad=1
+      else
+        echo "    note: profile $name can't be spawned: $err"
+      fi
+    done
+    (( bad == 0 )) || die "fix the profiles above before installing (or destroy the agents that use them)"
+    ok "every profile in use renders (in use: ${used[*]:-none})"
+  else
+    echo "    skipped the profile check: python3-yaml isn't installed yet (this run would install it)"
+  fi
+  bash "$REPO_DIR/host/firewall/web-firewall.sh" --dry-run "$SITE_DIR/site.env" >/dev/null \
+    || die "the firewall rejects $SITE_DIR/site.env (above)"
+  ok "site.env passes the firewall's checks"
+}
+
 install_units() {
   log "systemd units"
   local unit
@@ -211,6 +260,8 @@ install_units() {
 
 preflight
 load_site
+check_config
+install_python_yaml
 install_gvisor
 create_user
 create_dirs
@@ -219,4 +270,5 @@ install_sudoers
 create_networks
 install_firewall
 install_units
+check_config
 log "Done$( (( CHECK )) && echo ' (check mode: nothing changed)')."
