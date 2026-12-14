@@ -265,6 +265,8 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 
 ## 8. Open items
 
+Current plan: [self-hosting MVP](plans/self-hosting-mvp.md) (agents developing agentplane).
+
 - [x] Phase 0 (see §5)
 - [ ] Phase 1 verifications (items 10–14)
 - [ ] Your numeric Telegram user ID (or use `/bind` pairing on first run)

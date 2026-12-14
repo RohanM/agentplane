@@ -1,0 +1,71 @@
+# Plan: self-hosting MVP
+
+Date: 2026-12-14 · Status: in progress
+
+**Goal:** agents on agentplane can develop agentplane. A task is picked from the tracker. An agent gets
+a checkout, does the work and runs the tests. The change comes back as git commits for review, and the
+operator merges and deploys. Deploying stays a human step: it needs sudo, and the sandbox can't run
+Docker or gVisor.
+
+**Out of scope for the MVP:**
+- **Workflows and pipelines** (e.g. [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec)).
+  They may well live outside agentplane and be built on top of it. Don't design them in yet.
+- **Agents spawning agents** (Phase 7).
+- **GitHub pull requests** (later, Phase 7). Git bundles come first.
+
+## Decisions (2026-12-14)
+- Work comes back as **git bundles**, fetched into a quarantine ref. No `.git` directory from an agent
+  is ever used.
+- **The tracker lives on the host** first, used by the operator and the orchestrator. Agents get one task
+  as their prompt. Later, agents reach it through the gateway (`beads-mcp`).
+- **The orchestrator runs as the operator**, calling `sudo -u agentplane agentctl`. That needs no new
+  privileges.
+- **`agentctl` is split** into `lib/agentctl/*.sh` (done, 0df51ea), so parallel work conflicts less.
+
+## Steps
+Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h]` needs the operator.
+
+### 0. Groundwork
+- [x] Split `bin/agentctl` into `lib/agentctl/` (0df51ea)
+- [h] Deploy what's on main: `install.sh`; `bin/claude-token`; `spawn pi-claude`; `run`; `recreate pi`
+  and `recreate assistant` (ADR 0017, 0019 checks)
+
+### 1. Git in and out of agents (ADR 0020) — branch `git-bundles`
+- [~] Send a repo into an agent's workspace with its history (a bundle, cloned inside the container)
+- [~] Fetch the agent's commits back as a bundle, into `refs/agents/<agent>/*` on the host, never
+  touching the agent's `.git`
+
+### 2. A dev profile that can test agentplane (ADR 0021) — branch `dev-image`
+- [~] pi image or profile with `shellcheck`, `python3-yaml` and the pinned `agentgateway` binary (for
+  `--validate-only`)
+- [~] Agent-facing instructions: how to run the test suite in the sandbox
+
+### 3. Tests (ADR 0022) — branch `tests`
+- [~] Review the codebase for test coverage
+- [~] One entry point (`tests/run.sh`): shellcheck, `render.py` unit tests (stdlib `unittest`, no new
+  deps), `agentctl` tests with stubbed `docker`/`systemctl`/`sudo`, and gateway config validation
+- [ ] Wire the dev profile (step 2) to run it
+
+### 4. Safety before unattended work
+- [~] `agentctl kill-all`: stop all agents, gateway to deny-all until explicitly resumed (ADR 0023) —
+  branch `kill-all`
+- [~] Review findings F1 (units fail open without the firewall), F2 (MCP allowlist renders as allow-all)
+  and F3 (Telegram route without auth) (ADR 0024) — branch `review-f1-f3`
+- [ ] Review findings F4–F15 (next wave; several touch the same files as kill-all)
+
+### 5. Tracker on the host (ADR 0025) — branch `tracker`
+- [~] Beads (`bd`), pinned, installed for the operator; where its data lives and how it's backed up
+- [~] Seed it from this plan and `docs/architecture.md`'s open items
+
+### 6. Orchestrator for one task (next wave; needs 1 and 5)
+- [ ] A script run by the operator: take a ready task, spawn an agent, send the repo in, run the task,
+  fetch the bundle back, record the result on the task, destroy the agent
+
+### 7. Two-stage pipeline (after 6)
+- [ ] Implementer agent, then the reviewer agent on the result, then the operator
+
+## Parallel work
+Branches from wave 1 are built by subagents, each in its own worktree. Each one is merged after review.
+A branch with a design choice that needs the operator is held, and its questions go in
+[open-questions.md](open-questions.md). ADR numbers are assigned per branch to avoid collisions:
+0020 bundles, 0021 dev image, 0022 tests, 0023 kill-all, 0024 F1–F3, 0025 tracker.
