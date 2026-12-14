@@ -83,7 +83,8 @@ class OrchestrateBase(unittest.TestCase):
                     "AGENTPLANE_TASKS_HOME": str(self.tmp / "tasks"), "AGENTPLANE_RUNS_HOME": str(self.runs)}
         # The operator's clone: a scratch repo with the scripts orchestrate uses (it works on the repo it's in).
         self.op = self.tmp / "op"
-        for rel in ("orchestration", "bin/agent-fetch", "versions.env", "profiles"):
+        # No profiles/: orchestrate asks agentctl which profiles exist (ADR 0028).
+        for rel in ("orchestration", "bin/agent-fetch", "versions.env"):
             src, dst = REPO / rel, self.op / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
@@ -124,6 +125,24 @@ class OrchestrateBase(unittest.TestCase):
     def set(self, name, value=""):
         (self.stub / name).write_text(value)
 
+    def config(self, template=None, **fields):
+        """A project config of our own (ORCHESTRATE_CONFIG): the default one with FIELDS changed (None drops
+        one), and the prompt template TEMPLATE (default: the real one); returns the env to run orchestrate with."""
+        d = self.tmp / "conf"
+        d.mkdir(exist_ok=True)
+        conf = json.loads((REPO / "orchestration" / "project.json").read_text())
+        for k, v in fields.items():
+            if v is None:
+                conf.pop(k, None)
+            else:
+                conf[k] = v
+        (d / "project.json").write_text(json.dumps(conf))
+        if template is not None:
+            (d / conf.get("prompt", "prompt.md")).write_text(template)
+        else:
+            shutil.copy2(REPO / "orchestration" / "prompt.md", d / conf.get("prompt", "prompt.md"))
+        return {"ORCHESTRATE_CONFIG": str(d / "project.json")}
+
 
 class Arguments(OrchestrateBase):
     """Refused before anything is read or run: no tracker needed."""
@@ -131,7 +150,7 @@ class Arguments(OrchestrateBase):
     def test_refusals(self):
         for args, msg in ((["--issue", "-x"], "invalid issue id"), (["--issue", "a;b"], "invalid issue id"),
                           (["--issue", "a b"], "invalid issue id"), (["--profile", "../x"], "invalid profile"),
-                          (["--profile", "nosuch"], "no such profile"), (["--timeout", "1d"], "invalid --timeout"),
+                          (["--timeout", "1d"], "invalid --timeout"),
                           (["--timeout", "-5"], "invalid --timeout"), (["--base", "-x"], "invalid base"),
                           (["--base", "a..b"], "invalid base"), (["--base", "nosuch"], "no branch nosuch"),
                           (["--keep-agent", "--keep-workspace"], "give one of them"),
@@ -142,6 +161,37 @@ class Arguments(OrchestrateBase):
                 self.assertIn(msg, p.stderr)
         self.assertEqual(self.sudo_calls(), [])
         self.assertFalse(self.runs.exists())
+
+    def test_config_refusals(self):
+        for fields, msg in (({"checks": None}, '"checks" is missing or not a string'),
+                            ({"repo": 7}, '"repo" is missing or not a string'),
+                            ({"repo": "../x"}, "invalid repo name: ../x"),
+                            ({"prompt": "nosuch.md"}, "no prompt template"),
+                            ({"_prompt": "Hi {{ID}} {{NOPE}}\n"}, "unknown placeholder {{NOPE}}")):
+            with self.subTest(msg=msg):
+                template = fields.pop("_prompt", None)
+                env = self.config(template=template, **fields)
+                if "prompt" in fields:
+                    (self.tmp / "conf" / fields["prompt"]).unlink()
+                p = self.orch(env=env)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertIn(msg, p.stderr)
+        p = self.orch(env={"ORCHESTRATE_CONFIG": str(self.tmp / "nosuch.json")})
+        self.assertIn("no orchestration config", p.stderr)
+        (self.tmp / "conf" / "project.json").write_text("{not json")
+        p = self.orch(env={"ORCHESTRATE_CONFIG": str(self.tmp / "conf" / "project.json")})
+        self.assertIn('"repo" is missing', p.stderr)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_agentctl_decides_profiles_and_names(self):
+        """The profile and the repo name are checked against agentctl status --json, before the tracker."""
+        p = self.orch("--profile", "nosuch")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("no such profile: nosuch (installed: pi-claude pi-dev pi-web)", p.stderr)
+        p = self.orch(env=self.config(repo="Agent_Plane"))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("repo name Agent_Plane isn't a name agentctl takes", p.stderr)
+        self.assertEqual(self.agentctl_calls(), [["status", "--json"]] * 2)
 
 
 @unittest.skipUnless(BD_BIN, "no verified bd binary (tests/run.sh fetches it; offline or --offline: skipped)")
@@ -208,7 +258,7 @@ class Orchestrate(OrchestrateBase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         agent = f"t-{i}"
         self.assertEqual(self.agentctl_calls(), [
-            ["status"], ["spawn", "pi-dev", agent], ["bundle-in", agent, "agentplane"], ["status"],
+            ["status", "--json"], ["spawn", "pi-dev", agent], ["bundle-in", agent, "agentplane"], ["status"],
             ["run", agent, "--in", "agentplane"], ["bundle-out", agent, "agentplane"], ["destroy", agent]])
         self.assertIn(["-n", "-u", "agentplane", "agentctl", "run", agent, "--in", "agentplane"], self.sudo_calls())
         self.assert_no_issue_text_in_argv()
@@ -264,6 +314,28 @@ class Orchestrate(OrchestrateBase):
         self.assertTrue((self.stub / "kept" / f"t-{i}" / "agentplane").is_dir())
         self.assertIn("`dev`", (self.stub / "prompt.received").read_text())
 
+    def test_project_config(self):
+        """Another project: its repo name, profile, base, checks and prompt come from the config."""
+        i = self.new()
+        self.git("branch", "dev")
+        env = self.config(repo="proj", profile="pi-claude", base="dev", checks="make check && make lint",
+                          template="You are an agent working on one task from agentplane's tracker: issue {{ID}}.\n"
+                                   "Repo /workspace/{{REPO}} at {{BASE}} ({{BASE_SHA}}), branch {{BRANCH}}.\n"
+                                   "Checks: {{CHECKS}}.\n")
+        p = self.orch(env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        agent = f"t-{i}"
+        self.assertEqual(self.agentctl_calls(), [
+            ["status", "--json"], ["spawn", "pi-claude", agent], ["bundle-in", agent, "proj"], ["status"],
+            ["run", agent, "--in", "proj"], ["bundle-out", agent, "proj"], ["destroy", agent]])
+        prompt = (self.stub / "prompt.received").read_text()
+        self.assertTrue(prompt.startswith(
+            f"You are an agent working on one task from agentplane's tracker: issue {i}.\n"
+            f"Repo /workspace/proj at dev ({self.base}), branch task/{i}.\n"
+            "Checks: make check && make lint.\n\n"
+            f"===== BEGIN ISSUE {i} =====\n"), prompt)
+        self.assertIn("awaiting-review", self.show(i)["labels"])
+
     def test_dry_run_changes_nothing(self):
         i = self.new()
         before = self.show(i)
@@ -286,7 +358,7 @@ class Orchestrate(OrchestrateBase):
             p = self.orch(*args)
             self.assertEqual(p.returncode, 3, p.stderr)
             self.assertIn("nothing ready", p.stderr)
-        self.assertEqual(self.agentctl_calls(), [["status"]])
+        self.assertEqual(self.agentctl_calls(), [["status", "--json"]])
 
     def test_issue_refusals(self):
         plain = self.new(labels=())
@@ -301,7 +373,7 @@ class Orchestrate(OrchestrateBase):
                 self.assertEqual(p.returncode, 1)
                 self.assertIn(msg, p.stderr)
                 self.assertNotIn("FAILED at step", p.stderr)
-        self.assertEqual([c for c in self.agentctl_calls() if c != ["status"]], [])
+        self.assertEqual([c for c in self.agentctl_calls() if c[0] != "status"], [])
         self.assertFalse(self.show(plain).get("assignee"))
 
     def test_no_commits_still_goes_to_review(self):
@@ -385,7 +457,7 @@ class Orchestrate(OrchestrateBase):
         self.assertEqual(p.returncode, 1)
         self.assertIn("kill switch", p.stderr)
         self.assertEqual(self.show(i)["status"], "open")
-        self.assertEqual(self.agentctl_calls(), [["status"]])
+        self.assertEqual(self.agentctl_calls(), [["status", "--json"]])
 
     def test_existing_agent_is_left_alone(self):
         i = self.new()

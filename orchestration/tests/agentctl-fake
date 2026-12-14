@@ -6,7 +6,9 @@
 #   fake-run      what `run` does: ok (default: commits on task/<id> and on another branch, prints a
 #                 summary with terminal escapes), nocommit, fail (exit 5), sleep (sleeps 300 s), big (20 kB)
 #   fake-fail     a subcommand that fails: spawn (after creating the agent, like a half-made spawn) or destroy
-#   fake-killed   status shows the kill switch banner (ADR 0023)
+#   fake-killed   status shows the kill switch banner (ADR 0023), status --json says killed
+# `status --json` gives the fields orchestrate reads (schema 1, ADR 0028; test_agentctl.Status checks the
+# real one): installed profiles pi-claude, pi-dev, pi-web; every agent directory as an agent.
 # The prompt `run` got is saved to $STUB_STATE/prompt.received.
 set -euo pipefail
 NAME_RE='^[a-z][a-z0-9-]{0,30}$'
@@ -19,6 +21,17 @@ flag() { [[ -e "$S/$1" ]] && cat "$S/$1"; }
 cmd=${1:-}; shift || true
 case "$cmd" in
   status)
+    if [[ "${1:-}" == --json ]]; then
+      killed=false; [[ -z "$(flag fake-killed || true)" ]] || killed=true
+      for d in "$A"/*/; do if [[ -d "$d" ]]; then basename "$d"; fi; done \
+        | jq -R '{name: ., kind: "pi", profile: "pi-dev", complete: true, unit: "active", container: ("pi-" + .),
+                  state: "running"}' \
+        | jq -s --argjson killed "$killed" --arg re "$NAME_RE" \
+            '{schema: 1, killed: $killed, killed_since: (if $killed then "2026-12-14T00:00:00Z" else null end),
+              name_pattern: $re, profiles: ["pi-claude", "pi-dev", "pi-web"],
+              services: {gateway: {unit: "active"}, resolver: {unit: "active"}}, agents: .}'
+      exit 0
+    fi
     [[ -z "$(flag fake-killed || true)" ]] || echo "*** KILLED since 2026-12-14T00:00:00Z: agentctl resume"
     printf '%-10s unit %s\n' gateway active resolver active
     for d in "$A"/*/; do [[ -d "$d" ]] || continue; printf '%-10s unit active (pi agent)\n' "$(basename "$d")"; done ;;
