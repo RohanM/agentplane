@@ -2,7 +2,9 @@
 # Test stub for docker: logs its argv, keeps a little container state under $STUB_STATE, runs nothing.
 # State: containers/<name> holds "true" or "false" (running). Flags (files in $STUB_STATE): no-images
 # (image inspect fails), ps-fails, kill-ignored, kill-on-create, bad-models (pi lists no models), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a
-# reload), gateway-log (extra `docker logs ap-gateway` output). Unknown verbs exit 99, so a new docker
+# reload), gateway-log (extra `docker logs ap-gateway` output), fail-create-NAME (creating container NAME
+# fails), fail-rename (rename fails), validate-sets-kill (kill-all runs while the gateway config is being
+# validated). Unknown verbs exit 99, so a new docker
 # usage in agentctl shows up in the tests.
 # shellcheck source=SCRIPTDIR/_log.sh
 source "$(dirname "$0")/_log.sh"
@@ -26,6 +28,8 @@ case "${1:-}" in
     name=""; prev=""
     for a in "$@"; do [[ "$prev" == --name ]] && name=$a; prev=$a; done
     [[ -n "$name" ]] || { echo "docker stub: create without --name" >&2; exit 99; }
+    [[ ! -e "$S/containers/$name" ]] || { echo "Error: Conflict. The container name \"/$name\" is already in use" >&2; exit 1; }
+    [[ ! -e "$S/fail-create-$name" ]] || { echo "Error: stub: creating $name fails" >&2; exit 1; }
     echo true >"$S/containers/$name"
     # flag kill-on-create: kill-all runs while an agent's container is being created (sets agentctl's kill
     # switch, $AP_HOME/killed, next to the gateway directory)
@@ -33,11 +37,20 @@ case "${1:-}" in
       echo killed_at=2026-12-14T00:00:00Z >"$(dirname "${STUB_GW_DIR:?}")/killed"
     fi
     echo "stub-id-$name" ;;
+  rename)
+    [[ ! -e "$S/fail-rename" ]] || { echo "Error: stub: rename fails" >&2; exit 1; }
+    [[ -e "$S/containers/$2" ]] || { echo "Error: No such container: $2" >&2; exit 1; }
+    [[ ! -e "$S/containers/$3" ]] || { echo "Error: Conflict: $3 is in use" >&2; exit 1; }
+    mv "$S/containers/$2" "$S/containers/$3" ;;
   rm)
     shift
     for a in "$@"; do [[ "$a" == -f ]] || rm -f "$S/containers/$a"; done ;;
   run)
-    if has --validate-only "$@"; then [[ ! -e "$S/fail-validate" ]]
+    if has --validate-only "$@"; then
+      if [[ -e "$S/validate-sets-kill" ]]; then
+        echo killed_at=2026-12-14T00:00:00Z >"$(dirname "${STUB_GW_DIR:?}")/killed"
+      fi
+      [[ ! -e "$S/fail-validate" ]]
     elif has --list-models "$@"; then
       [[ ! -e "$S/bad-models" ]] || exit 0
       printf 'provider       model\nopencode-go    %s    128K\nclaude-bridge  %s    200K\n' "$last" "$last"

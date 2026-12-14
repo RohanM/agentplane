@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -110,7 +111,9 @@ class AgentctlCase(unittest.TestCase):
         return self.ap.run(*args, check=True)
 
     def creates(self, name, since=0):
-        return [c for c in self.ap.docker("create", since) if opt(c.argv, "--name") == [name]]
+        # The gateway's container is created as ap-gateway-next, then renamed (review F6).
+        want = "ap-gateway-next" if name == "ap-gateway" else name
+        return [c for c in self.ap.docker("create", since) if opt(c.argv, "--name") == [want]]
 
     def gateway_keys(self):
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
@@ -122,6 +125,9 @@ class Up(AgentctlCase):
         self.up()
         gw, dns = self.creates("ap-gateway"), self.creates("ap-dns")
         self.assertEqual((len(gw), len(dns)), (1, 1))
+        self.assertEqual([c.args for c in self.ap.docker("rename")], [["rename", "ap-gateway-next", "ap-gateway"]])
+        self.assertEqual(self.ap.containers().get("ap-gateway"), "true")
+        self.assertNotIn("ap-gateway-next", self.ap.containers())
         g = gw[0]
         self.assertEqual(opt(g.argv, "--memory"), ["256m"])
         self.assertEqual(opt(g.argv, "--pids-limit"), ["256"])
@@ -149,6 +155,38 @@ class Up(AgentctlCase):
         p = self.ap.run("up", "gateway", check=False)
         self.assertIn("failed validation", p.stderr)
         self.assertEqual(self.creates("ap-gateway"), [])
+
+    def test_up_gateway_failed_create_keeps_running_gateway(self):
+        # Review F6: the new container is created before the old one is touched.
+        self.up()
+        self.ap.flag("fail-create-ap-gateway-next")
+        m = self.ap.mark()
+        p = self.ap.run("up", "gateway", check=False)
+        self.assertIn("the running gateway is unchanged", p.stderr)
+        self.assertEqual(self.ap.containers().get("ap-gateway"), "true")
+        self.assertIn("agentplane-gateway.service", self.ap.units())
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo"])     # the unit wasn't touched
+        self.assertFalse([c for c in self.ap.docker("rm", m) if "ap-gateway" in c.args])
+
+    def test_up_gateway_failure_after_stop_restarts_a_gateway(self):
+        # The swap fails at the start: the trap starts the container that exists (the new one) again.
+        self.up()
+        self.ap.flag("fail-enable-once-agentplane-gateway.service")
+        p = self.ap.run("up", "gateway", check=False)
+        self.assertIn("up gateway failed while replacing", p.stderr)
+        self.assertIn("started the gateway container that exists again", p.stderr)
+        self.assertIn("agentplane-gateway.service", self.ap.units())
+        self.assertIn("ap-gateway", self.ap.containers())
+        # the rename fails: the old container is gone and the new one can't take its name
+        self.ap.flag("fail-rename")
+        p = self.ap.run("up", "gateway", check=False)
+        self.assertIn("the gateway is DOWN and its unit may be disabled", p.stderr)
+        self.assertNotIn("agentplane-gateway.service", self.ap.units())
+        self.ap.flag("fail-rename", False)
+        self.ap.run("up", "gateway", check=True)                       # a rerun recovers
+        self.assertEqual(self.ap.containers().get("ap-gateway"), "true")
+        self.assertNotIn("ap-gateway-next", self.ap.containers())
+        self.assertIn("agentplane-gateway.service", self.ap.units())
 
     def test_down(self):
         self.up()
@@ -269,9 +307,22 @@ class Spawn(AgentctlCase):
         self.assertNotIn("x", self.gateway_keys())
         self.assertEqual(self.ap.docker("create", m), [])
         self.assertFalse((self.ap.agents / "x" / "token").exists())
+        self.assertNotIn("gateway key may be registered", p.stderr)   # the token was never in place
         self.ap.flag("bad-models", False)
         self.ap.run("destroy", "x", check=True)
         self.assertFalse((self.ap.agents / "x").exists())
+
+    def test_failed_apply_says_the_key_may_be_registered(self):
+        # Review F15: the token is in place when the gateway apply fails; destroy revokes it.
+        self.ap.flag("no-reload")
+        p = self.ap.run("spawn", "pi-web", "y", check=False)
+        self.assertIn("didn't reload its config", p.stderr)
+        self.assertIn("clean up with: agentctl destroy y. Its gateway key may be registered; destroy revokes it.",
+                      p.stderr)
+        self.assertTrue((self.ap.agents / "y" / "token").exists())
+        self.ap.flag("no-reload", False)
+        self.assertIn("gateway key for y revoked", self.ap.run("destroy", "y", check=True).stdout)
+        self.assertNotIn("y", self.gateway_keys())
 
 
 class Recreate(AgentctlCase):
@@ -363,11 +414,127 @@ class Destroy(AgentctlCase):
         p = self.ap.run("spawn", "pi-web", "kw", check=True)
         self.assertIn("reusing the kept workspace", p.stdout)
 
+    def test_destroy_keeps_token_until_revocation_is_confirmed(self):
+        # Review F7: if the gateway config can't be applied, the token is kept (so a rerun revokes the
+        # key) and destroy says the key may still be live; nothing else is removed.
+        self.ap.run("spawn", "pi-web", "dk", check=True)
+        d = self.ap.agents / "dk"
+        tok = (d / "token").read_text()
+        for flag, why in (("fail-validate", "validation"), ("no-reload", "reload")):
+            with self.subTest(failure=why):
+                self.ap.flag(flag)
+                p = self.ap.run("destroy", "dk", check=False)
+                self.ap.flag(flag, False)
+                self.assertIn("before its gateway key was confirmed revoked", p.stderr)
+                self.assertNotIn("revoked\n", p.stdout)
+                self.assertEqual((d / "token").read_text(), tok)
+                self.assertFalse((d / "token.revoking").exists())
+                self.assertTrue((d / "profile").exists() and (d / "workspace").is_dir())
+                if flag == "fail-validate":       # nothing was installed: the gateway still has the key
+                    self.assertIn("dk", self.gateway_keys())
+        p = self.ap.run("destroy", "dk", check=True)
+        self.assertIn("gateway key for dk revoked", p.stdout)
+        self.assertNotIn("dk", self.gateway_keys())
+        self.assertFalse(d.exists())
+
+    def test_destroy_restores_a_token_set_aside(self):
+        # A destroy killed mid-revocation leaves token.revoking: the next destroy puts it back and revokes.
+        self.ap.run("spawn", "pi-web", "dr", check=True)
+        d = self.ap.agents / "dr"
+        (d / "token").rename(d / "token.revoking")
+        p = self.ap.run("destroy", "dr", check=True)
+        self.assertIn("gateway key for dr revoked", p.stdout)
+        self.assertFalse(d.exists())
+
     def test_destroy_refusals(self):
         for args, msg in ((("destroy", "ghost"), "no such agent"), (("destroy", "x", "--force"), "unknown option"),
                           (("destroy",), "usage")):
             with self.subTest(args=args):
                 self.assertIn(msg, self.ap.run(*args, check=False).stderr)
+
+
+class GatewayLock(AgentctlCase):
+    """Review F8: every command that renders or applies the gateway config holds $AP_HOME/gateway.lock;
+    kill-all never waits for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.up()
+        self.lock = self.ap.home / "gateway.lock"
+
+    def hold_lock(self, seconds):
+        """Hold the lock from another process for SECONDS; returns the Popen."""
+        p = subprocess.Popen(["flock", "-o", str(self.lock), "/bin/sleep", str(seconds)])   # -o: only flock holds it
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        for _ in range(100):   # wait until it is really held
+            if subprocess.run(["flock", "-n", str(self.lock), "true"]).returncode == 1:
+                return p
+            time.sleep(0.02)
+        self.fail("couldn't take the lock")
+
+    def test_commands_wait_for_the_lock(self):
+        self.ap.run("spawn", "pi-web", "lk", check=True)
+        for args in (("reload",), ("spawn", "pi-web", "lk2"), ("recreate", "lk"), ("destroy", "lk2"),
+                     ("up", "gateway")):
+            with self.subTest(args=args):
+                holder = self.hold_lock(60)
+                p = subprocess.Popen([str(self.ap.opt / "bin" / "agentctl"), *args], env=self.ap.env(),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True)
+                first = p.stdout.readline()     # agentctl blocks on the lock right after saying so
+                self.assertIn("waiting for another agentctl command to finish with the gateway config", first)
+                time.sleep(0.3)
+                self.assertIsNone(p.poll())     # still waiting while the lock is held
+                holder.kill()
+                out, err = p.communicate(timeout=60)
+                self.ap._collect_tokens()
+                self.assertEqual(p.returncode, 0, out + err)
+
+    def test_kill_all_and_resume_with_the_lock(self):
+        self.hold_lock(30)
+        t0 = time.monotonic()
+        p = self.ap.run("kill-all", check=True)                      # never waits
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertNotIn("waiting", p.stdout)
+        self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(), (REPO / "gateway" / "deny-all.yaml").read_text())
+
+    def test_kill_switch_set_during_an_apply_wins(self):
+        # kill-all doesn't take the lock, so it can set the switch after a command rendered the normal
+        # config; that command puts deny-all back after installing.
+        self.ap.run("spawn", "pi-web", "kw", check=True)
+        for running in (True, False):
+            with self.subTest(gateway_running=running):
+                (self.ap.home / "killed").unlink(missing_ok=True)
+                self.ap.set_container("ap-gateway", running=running)
+                (self.ap.gw_dir / "config.yaml").write_text("old\n")
+                self.ap.flag("validate-sets-kill")
+                p = self.ap.run("reload", check=False)
+                self.ap.flag("validate-sets-kill", False)
+                self.assertIn("kill-all ran meanwhile", p.stderr)
+                self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(),
+                                 (REPO / "gateway" / "deny-all.yaml").read_text())
+
+
+class ImageTags(AgentctlCase):
+    def test_base_image_digest_is_in_the_tags(self):
+        # Review F5: a new BASE_IMAGE builds new gateway, resolver and ZeroClaw images.
+        def tags():
+            return {a for c in self.ap.docker("image") for a in c.args if a.startswith("agentplane/")}
+        self.up()
+        self.ap.run("spawn", "web", "zt", check=True)
+        before = tags()
+        self.assertEqual(len(before), 3)
+        v = self.ap.opt / "versions.env"
+        text = v.read_text()
+        self.assertRegex(text, r"(?m)^BASE_IMAGE=debian:bookworm-slim@sha256:[0-9a-f]{64}$")
+        v.write_text(re.sub(r"(?m)^BASE_IMAGE=.*$", "BASE_IMAGE=debian:bookworm-slim@sha256:" + "0" * 64, text))
+        m = self.ap.mark()
+        self.up()
+        self.ap.run("recreate", "zt", check=True)
+        after = {a for c in self.ap.docker("image", m) for a in c.args if a.startswith("agentplane/")}
+        self.assertEqual(len(after), 3)
+        self.assertFalse(before & after, (before, after))
 
 
 class Names(AgentctlCase):

@@ -1,6 +1,9 @@
 """bin/render.py: profile validation, config rendering, the model catalog and `ps` (ADR 0022)."""
 import base64
+import contextlib
+import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -112,6 +115,33 @@ class Profiles(RenderCase):
             self.assertEqual(p["usd_per_day"], usd)
         p = self.render.load_profile(self.profile(variant(budget={"usd_per_day": 1, "tokens_per_day": 10**10})))
         self.assertEqual(p["tokens_per_day"], 10**10)
+
+    def test_claude_enabled_must_be_a_boolean(self):
+        # "false" (a quoted string) is truthy in Python and used to enable Claude Code.
+        for v in ("false", "true", "no", 0, 1, [], {}):
+            with self.subTest(enabled=v):
+                self.dies(self.render.load_profile,
+                          self.profile(variant(claude_code={"enabled": v, "model": "claude-opus-5-5"})),
+                          match=r"^render: p\.yaml: claude_code\.enabled must be true or false")
+        p = self.render.load_profile(self.profile(variant(claude_code={"enabled": False, "model": "claude-opus-5-5"})))
+        self.assertEqual((p["claude"], p["claude_model"]), (False, ""))
+        p = self.render.load_profile(self.profile(variant(claude_code={"model": "claude-opus-5-5"})))
+        self.assertFalse(p["claude"])                                  # absent: disabled
+        p = self.render.load_profile(self.profile(variant(claude_code={"enabled": True, "model": "claude-opus-5-5"})))
+        self.assertEqual((p["claude"], p["claude_model"]), (True, "claude-opus-5-5"))
+
+    def test_sections_must_be_mappings(self):
+        for key in ("budget", "models", "claude_code"):
+            for v in ([1, 2], "x", 5, True):
+                with self.subTest(key=key, value=v):
+                    self.dies(self.render.load_profile, self.profile(variant(**{key: v})),
+                              match=rf"^render: p\.yaml: {key} must be a mapping, not {type(v).__name__}")
+        # null is an empty section, as an absent one
+        self.load_ok = self.render.load_profile(self.profile(variant(claude_code=None)))
+        for v in ("Read", 5, {"Read": 1}):
+            with self.subTest(allowed_tools=v):
+                self.dies(self.render.load_profile, self.profile(variant(claude_code={"allowed_tools": v})),
+                          match=r"^render: p\.yaml: claude_code\.allowed_tools must be a list")
 
     def test_claude_code_only_for_pi(self):
         cc = {"enabled": True, "model": "claude-opus-5-5"}
@@ -304,18 +334,56 @@ class Gateway(RenderCase):
             if not line.lstrip().startswith("#"):
                 self.assertNotRegex(line, r"@[A-Z_]+@")
 
-    def test_bad_agents_fail_closed(self):
-        cases = [("Bad", "web", None, "agent directory name"),
-                 ("ok", "../web", None, "profile in"),
-                 ("ok", "sealed", None, "mcp_tools"),
-                 ("ok", "nosuch", None, r"nosuch\.yaml"),
-                 ("ok", "web", "A" * 64, "token")]
+    def test_bad_profile_yaml_dies(self):
+        # A profile that exists but doesn't validate is the repo's error: the whole render stops.
+        self.agent("ok", "sealed")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, match="mcp_tools")
+
+    def gateway_warnings(self):
+        """Render the gateway config; return (config, stderr)."""
+        (self.tmp / "agents").mkdir(exist_ok=True)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", PROFILES)
+        return yaml.safe_load(out.getvalue()), err.getvalue()
+
+    def test_unusable_agent_dirs_fail_closed_per_agent(self):
+        # Review F12: an agent directory whose own files can't be used is skipped with a warning and its
+        # key left off the gateway (fail closed for that agent); the other agents' keys still render.
+        cases = [("Bad", "web", None, "not a valid agent name"),
+                 ("ok", "../web", None, "invalid profile name"),
+                 ("ok", "nosuch", None, "profile nosuch no longer exists"),
+                 ("ok", "web", "A" * 64, "doesn't hold a valid token"),
+                 ("ok", None, None, "No such file or directory")]
         for name, prof, tok, match in cases:
             with self.subTest(name=name, profile=prof):
                 shutil.rmtree(self.tmp / "agents", ignore_errors=True)
-                self.agent(name, prof, tok)
-                (self.tmp / "agents").mkdir(exist_ok=True)
-                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, match=match)
+                good = token(7)
+                self.agent("good", "pi-web", good)
+                bad_tok = tok or token(8)
+                d = self.agent(name, prof or "web", bad_tok)
+                if prof is None:
+                    (d / "profile").unlink()
+                cfg, err = self.gateway_warnings()
+                self.assertRegex(err, r"^render: warning: skipping .*" + match)
+                self.assertIn("left off the gateway", err)
+                for section in (cfg["llm"]["policies"]["apiKey"]["keys"], cfg["mcp"]["policies"]["apiKey"]["keys"]):
+                    self.assertEqual([k["key"] for k in section], [good])
+                self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["keys"], [])
+                self.assertNotIn(bad_tok, yaml.safe_dump(cfg))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_unreadable_token_skipped(self):
+        d = self.agent("ok", "web", token(9))
+        (d / "token").chmod(0)
+        self.addCleanup((d / "token").chmod, 0o600)
+        cfg, err = self.gateway_warnings()
+        self.assertRegex(err, r"render: warning: skipping agent ok: .*Permission denied")
+        self.assertEqual(cfg["llm"]["policies"]["apiKey"]["keys"], [])
+
+    def test_unreadable_agents_dir_dies(self):
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "nonexistent", PROFILES,
+                  match=r"nonexistent: .*No such file")
 
     def test_second_telegram_agent_refused(self):
         self.agent("one", "web")
@@ -371,6 +439,13 @@ class Catalog(RenderCase):
         self.catalog(self.cat(rates={"input": "0", "cacheRead": "1234.123456", "output": "9999"}))
         self.render.load_catalog()
 
+    def test_cache_write_rate_allowed(self):
+        # Review F13: cacheWrite is an optional rate (agentgateway v1.8.1 prices cache writes with it).
+        rates = {"input": "3", "cacheRead": "0.3", "output": "15", "cacheWrite": "3.75"}
+        self.catalog(self.cat(rates=rates))
+        self.assertEqual(self.render.load_catalog()["providers"]["openai"]["models"]["deepseek-v4.1-flash"]["rates"],
+                         rates)
+
     def test_bad(self):
         r = {"input": "0.15", "cacheRead": "0.003", "output": "0.6"}
         cases = [
@@ -383,7 +458,9 @@ class Catalog(RenderCase):
             ("bad model id", self.cat(model="../x")),
             ("extra model key", self.cat(extra_model={"tiers": []})),
             ("missing rate", self.cat(rates={"input": "1", "output": "1"})),
-            ("extra rate", self.cat(rates={**r, "cacheWrite": "1"})),
+            ("extra rate", self.cat(rates={**r, "cacheWriteDetails": "1"})),
+            ("unknown rate", self.cat(rates={**r, "cachewrite": "1"})),
+            ("cacheWrite not a decimal string", self.cat(rates={**r, "cacheWrite": 1})),
             ("number not string", self.cat(rates={**r, "input": 0.15})),
             ("exponent", self.cat(rates={**r, "input": "1e3"})),
             ("negative", self.cat(rates={**r, "input": "-1"})),
