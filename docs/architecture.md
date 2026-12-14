@@ -201,7 +201,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 | `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
 | `agentctl push <agent> < files.tgz` / `pull <agent> > files.tgz` | copy files into / out of the agent's `/workspace` as a gzipped tar; pulled archives are untrusted (ADR 0013) |
 | `agentctl stats [--since 1d]` | tokens and calls per agent and model, from the gateway access log |
-| `agentctl kill-all` | emergency stop: stop all agents and switch the gateway to deny-all |
+| `agentctl kill-all` / `resume` | emergency stop: kill all agents and the gateway, gateway config deny-all, spawn/recreate/up refused until `resume` (ADR 0023) |
 
 Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode (`web`/`sealed`), the model(s), budget, ZeroClaw tool selection, MCP tool allowlist, memory limit and channel.
 

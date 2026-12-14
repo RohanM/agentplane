@@ -8,6 +8,7 @@ cmd_spawn() {
   [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl spawn <profile> [name]"
   local profile=$1 name=${2:-$1}
   valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
+  refuse_if_killed spawn
   load_site
   local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
   load_profile "$profile"
@@ -39,6 +40,7 @@ cmd_spawn() {
   apply_gateway_config
   sleep 2   # the gateway's file watcher picks up the new key
   agent_create "$name" "$profile" "$dir"
+  refuse_if_killed "starting $name"   # kill-all ran during this spawn
   svc_enable "$(agent_unit "$name" "$P_KIND")"
   SPAWNING=""
   agent_up_message "$name" "$profile" up
@@ -64,6 +66,7 @@ cmd_recreate() {
   [[ $# -eq 1 ]] || die "usage: agentctl recreate <agent>"
   local name=$1
   valid_name "$name"; reserved_name "$name"
+  refuse_if_killed recreate
   local dir=$AGENTS_DIR/$name profile
   [[ -e "$dir/token" ]] || die "no such agent: $name (create it with agentctl spawn)"
   local s
@@ -103,6 +106,7 @@ cmd_recreate() {
   mv "$dir/resolv.conf.new" "$dir/resolv.conf"
   docker rm -f "$(agent_container "$name" "$P_KIND")" >/dev/null 2>&1 || true
   agent_create "$name" "$profile" "$dir"
+  refuse_if_killed "starting $name"   # kill-all ran during this recreate
   svc_enable "$unit"
   RECREATING=""
   agent_up_message "$name" "$profile" "recreated, image $(agent_image_tag)"
