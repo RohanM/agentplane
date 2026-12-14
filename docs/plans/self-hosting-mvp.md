@@ -68,9 +68,11 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [x] Seed: `lib/tasks/seed.json`, 46 issues with dependencies (merged steps seeded as closed)
 - [h] `bin/tasks-setup --seed`, then `bin/tasks ready --exclude-type epic`
 
-### 6. Orchestrator for one task (next wave; needs 1 and 5)
-- [ ] A script run by the operator: take a ready task, spawn an agent, send the repo in, run the task,
-  fetch the bundle back, record the result on the task, destroy the agent
+### 6. Orchestrator for one task (ADR 0026) — merged
+- [x] `bin/orchestrate`: claim a ready `agent`-labelled issue, spawn `t-<id>` (pi-dev), bundle-in, `agentctl
+  run --in agentplane`, agent-fetch, comment + `awaiting-review` (or reopen with `failed`), destroy
+- [ ] The suite had one flaky failure (passed on rerun) after this merge: find and fix it
+- [h] First real task (commands in ADR 0026)
 
 ### 7. Two-stage pipeline (after 6)
 - [ ] Implementer agent, then the reviewer agent on the result, then the operator

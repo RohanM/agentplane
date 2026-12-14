@@ -56,3 +56,12 @@ or step it blocks, and what is assumed meanwhile.
 17. **Helper containers** (one-shot chown/wipe, config validation) have no memory or pids limits. They
     have the base hardening and `--network none`, and the invariant covers agent containers only.
     Assumed: add limits anyway when convenient.
+
+## Orchestrator (step 6, merged)
+18. **Review state:** `in_progress` + label `awaiting-review`, assigned to you (no custom bd status).
+19. **Failure policy:** reopen with label `failed`, so a failing task isn't retried in a loop; you remove
+    the label to retry.
+20. **Results go in comments, not notes:** notes become part of the next agent's prompt, so one run's
+    untrusted output would feed the next agent. (Departs from ADR 0025's `--append-notes`.)
+21. **No commits** still goes to review, not failed.
+22. **A failed destroy after successful work** exits 0 with a loud warning.
