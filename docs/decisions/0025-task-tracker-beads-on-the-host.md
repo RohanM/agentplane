@@ -36,7 +36,7 @@ v1.4.0 tag and its release (2026-12-10):
 - **Pinned release binary**, not brew/npm/the install script (those float). `versions.env` has
   `BD_VERSION`, `BD_ASSET` (linux amd64), `BD_SHA256` (the asset, from `checksums.txt`, recomputed on
   download) and `BD_BIN_SHA256` (the extracted binary, computed by us from the verified asset).
-- **`bin/tasks-setup`**, run by the operator as themself (no sudo), idempotent, with `--check`:
+- **`orchestration/bin/tasks-setup`**, run by the operator as themself (no sudo), idempotent, with `--check`:
   1. downloads the asset into a fresh temp dir, checks both checksums, installs
      `~/.local/share/agentplane/tasks/bin/bd-1.4.0`. Not on `PATH`, so no other `bd` is shadowed;
   2. `bd metrics off` (and every call through our scripts sets `DO_NOT_TRACK=1`);
@@ -44,9 +44,9 @@ v1.4.0 tag and its release (2026-12-10):
      prefix `ap`, with `bd init --stealth --skip-agents --skip-hooks`, run from that directory;
   4. sets `backup.enabled=false` (its default depends on whether the *working directory* has a git
      remote) and registers `…/tasks/backup/dolt` as the `bd backup` destination;
-  5. with `--seed`, loads `lib/tasks/seed.json` once (below).
+  5. with `--seed`, loads `orchestration/seed.json` once (below).
   `$AGENTPLANE_TASKS_HOME` overrides the location.
-- **`bin/tasks`** runs the pinned bd with `BEADS_DIR`, `DO_NOT_TRACK=1` and `BEADS_ACTOR` (default: your
+- **`orchestration/bin/tasks`** runs the pinned bd with `BEADS_DIR`, `DO_NOT_TRACK=1` and `BEADS_ACTOR` (default: your
   login) set, and the migrate variables unset. Every argument goes to bd unchanged. It's the operator's
   tool, not an `agentctl` path, and never runs as `agentplane`.
 - **Data outside the checkout.** Not in `.beads/` in the repo: a tracker there is found by walking up from
@@ -56,8 +56,8 @@ v1.4.0 tag and its release (2026-12-10):
   behaviour in this repo (and AGENTS.md is read by every agent we send the repo to). `--stealth` because
   bd has no business running git: it would otherwise save the repo's GitHub `origin` as its sync remote.
   To use bd from Claude Code later, run `bd setup claude` deliberately, after reading what it installs.
-- **Backups, by default local only:** `bin/tasks backup sync` (a full Dolt backup, restorable with
-  `bd backup restore`) and `bin/tasks export -o …/tasks/backup/issues.jsonl` (JSONL, readable and
+- **Backups, by default local only:** `orchestration/bin/tasks backup sync` (a full Dolt backup, restorable with
+  `bd backup restore`) and `orchestration/bin/tasks export -o …/tasks/backup/issues.jsonl` (JSONL, readable and
   diffable). Both are on the same disk, which protects against mistakes, not disk loss. No Dolt remote
   is added: off-host copies are the operator's choice (open question below). The orchestrator should run
   `backup sync` after each task.
@@ -71,25 +71,25 @@ v1.4.0 tag and its release (2026-12-10):
 
 ## Daily use
 ```sh
-bin/tasks ready --exclude-type epic          # what can be worked on now (no open blockers)
-bin/tasks create "Title" -t task -p 2 -d "…" --parent ap-xyz --deps ap-abc   # ap-abc blocks the new one
-bin/tasks update ap-xyz --claim              # assign to you, in_progress
-bin/tasks close ap-xyz --reason "merged in 1a2b3c4"
-bin/tasks show ap-xyz; bin/tasks blocked; bin/tasks list --status in_progress
-bin/tasks label add ap-xyz agent             # let the orchestrator take it (below)
-bin/tasks backup sync                        # after a session
+orchestration/bin/tasks ready --exclude-type epic          # what can be worked on now (no open blockers)
+orchestration/bin/tasks create "Title" -t task -p 2 -d "…" --parent ap-xyz --deps ap-abc   # ap-abc blocks the new one
+orchestration/bin/tasks update ap-xyz --claim              # assign to you, in_progress
+orchestration/bin/tasks close ap-xyz --reason "merged in 1a2b3c4"
+orchestration/bin/tasks show ap-xyz; orchestration/bin/tasks blocked; orchestration/bin/tasks list --status in_progress
+orchestration/bin/tasks label add ap-xyz agent             # let the orchestrator take it (below)
+orchestration/bin/tasks backup sync                        # after a session
 ```
 
 ## Orchestrator (plan step 6)
-Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `bin/tasks … --json`:
-- **Take work:** `bin/tasks ready --claim --label agent --exclude-type epic --json` claims the first ready
+Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `orchestration/bin/tasks … --json`:
+- **Take work:** `orchestration/bin/tasks ready --claim --label agent --exclude-type epic --json` claims the first ready
   issue atomically and prints a JSON array (empty: nothing to do). Agent work is opt-in: only issues the
   operator labelled `agent`; never `operator` ones. Issue fields: `id`, `title`, `description`,
   `priority`, `labels`, `metadata`, `dependencies` (`bd schema` prints the JSON Schema).
-- **Record the result:** `bin/tasks update <id> --set-metadata agent=<name> --set-metadata
+- **Record the result:** `orchestration/bin/tasks update <id> --set-metadata agent=<name> --set-metadata
   bundle_ref=refs/agents/<name>/… --append-notes "…" --add-label awaiting-review --json`. It doesn't
   close the issue: the operator closes it after merging.
-- **On failure:** `bin/tasks unclaim <id>` (back to open) and a note, or leave it claimed for a look.
+- **On failure:** `orchestration/bin/tasks unclaim <id>` (back to open) and a note, or leave it claimed for a look.
 - **Single writer:** every bd call is a short process holding the file lock; concurrent calls waited for
   each other in testing (4 parallel `create`s all succeeded). No long-lived bd process.
 
@@ -99,7 +99,7 @@ Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `bin/task
 - The tracker is per host and per operator account. A tracker for agents (`beads-mcp` behind the gateway)
   needs its own ADR: bd's server modes, who writes, and what an agent may change.
 - Upgrades are deliberate: read the release notes, `backup sync`, bump all four pins, rerun
-  `bin/tasks-setup` (it never migrates). The old binary stays next to the new one.
+  `orchestration/bin/tasks-setup` (it never migrates). The old binary stays next to the new one.
 - Verified off-host (2026-12-14, scratch HOME): download and checksums, setup and `--check` (second run
   all `ok`), seeding, `ready`/`blocked`/claim/unclaim/close/metadata, backup sync + restore into a fresh
   tracker, export, no network connections from init or seeding (`strace -e connect`), nothing written

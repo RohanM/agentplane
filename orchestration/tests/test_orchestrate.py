@@ -1,4 +1,5 @@
-"""bin/orchestrate (ADR 0026) with the stub sudo running a fake agentctl (tests/stubs/agentctl-fake), real git,
+"""orchestration/bin/orchestrate (ADR 0026, 0028) with the stub sudo running a fake agentctl (agentctl-fake,
+next to this file), real git,
 and the real pinned bd in a scratch tracker. The tracker tests skip without a verified bd (tests/run.sh
 fetches it into tmp/test-cache/, or set BD_TEST_BIN)."""
 import fcntl
@@ -9,10 +10,14 @@ import shutil
 import subprocess
 import tempfile
 import time
+import sys
 import unittest
 from pathlib import Path
 
-from support import REPO, STUB_PATH, STUBS
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from support import REPO, STUB_PATH  # noqa: E402
+
+FAKE_AGENTCTL = Path(__file__).resolve().parent / "agentctl-fake"
 
 BD_BIN = os.environ.get("BD_TEST_BIN", "")
 BD_VERSION = next(l.split("=", 1)[1] for l in (REPO / "versions.env").read_text().splitlines()
@@ -23,7 +28,8 @@ EVIL = "$(touch pwned) `id` \x1b[31mred\x1b[0m"
 def template_tracker(env):
     """The cached empty tracker: tmp/test-cache/orch-tracker-<hash>/{tasks,home}. Built under a lock."""
     h = hashlib.sha256()
-    for rel in ("bin/tasks-setup", "bin/tasks", "lib/tasks/common.sh", "versions.env"):
+    for rel in ("orchestration/bin/tasks-setup", "orchestration/bin/tasks", "orchestration/lib/common.sh",
+                "versions.env"):
         h.update((REPO / rel).read_bytes())
     h.update(BD_BIN.encode())
     cache = REPO / "tmp" / "test-cache"
@@ -42,14 +48,14 @@ def template_tracker(env):
             (work / "stub").mkdir()
             e = {**env, "HOME": str(work / "home"), "AGENTPLANE_TASKS_HOME": str(work / "tasks"),
                  "STUB_STATE": str(work / "stub")}
-            p = subprocess.run([str(REPO / "bin" / "tasks-setup")], env=e, capture_output=True, text=True,
-                               timeout=300, cwd=work)
+            p = subprocess.run([str(REPO / "orchestration" / "bin" / "tasks-setup")], env=e, capture_output=True,
+                               text=True, timeout=300, cwd=work)
             if p.returncode != 0:
                 raise AssertionError("tasks-setup failed:\n" + p.stdout + p.stderr)
             # the backup destination is an absolute path inside the Dolt database: drop it here, and each copy
             # registers its own (setUp)
-            p = subprocess.run([str(REPO / "bin" / "tasks"), "backup", "remove"], env=e, capture_output=True,
-                               text=True, timeout=60, cwd=work)
+            p = subprocess.run([str(REPO / "orchestration" / "bin" / "tasks"), "backup", "remove"], env=e,
+                               capture_output=True, text=True, timeout=60, cwd=work)
             if p.returncode != 0:
                 raise AssertionError("bd backup remove failed:\n" + p.stdout + p.stderr)
             shutil.rmtree(work / "stub")
@@ -73,15 +79,17 @@ class OrchestrateBase(unittest.TestCase):
                     "GIT_AUTHOR_NAME": "op", "GIT_AUTHOR_EMAIL": "op@example.invalid",
                     "GIT_COMMITTER_NAME": "op", "GIT_COMMITTER_EMAIL": "op@example.invalid",
                     "STUB_STATE": str(self.stub), "STUB_USER": "operator", "DO_NOT_TRACK": "1",
-                    "STUB_AGENTCTL": str(STUBS / "agentctl-fake"),
+                    "STUB_AGENTCTL": str(FAKE_AGENTCTL),
                     "AGENTPLANE_TASKS_HOME": str(self.tmp / "tasks"), "AGENTPLANE_RUNS_HOME": str(self.runs)}
         # The operator's clone: a scratch repo with the scripts orchestrate uses (it works on the repo it's in).
         self.op = self.tmp / "op"
-        for rel in ("bin/orchestrate", "bin/tasks", "bin/tasks-setup", "bin/agent-fetch", "lib/tasks",
-                    "versions.env", "profiles"):
+        for rel in ("orchestration", "bin/agent-fetch", "versions.env", "profiles"):
             src, dst = REPO / rel, self.op / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+            if src.is_dir():
+                shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(src, dst)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "base")
@@ -92,8 +100,8 @@ class OrchestrateBase(unittest.TestCase):
                               check=check)
 
     def orch(self, *args, timeout=60, env=None):
-        return subprocess.run([str(self.op / "bin" / "orchestrate"), *args], env={**self.env, **(env or {})},
-                              capture_output=True, text=True, timeout=timeout)
+        return subprocess.run([str(self.op / "orchestration" / "bin" / "orchestrate"), *args],
+                              env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=timeout)
 
     def sudo_calls(self):
         d = self.stub / "calls"
@@ -150,8 +158,8 @@ class Orchestrate(OrchestrateBase):
         self.tasks("backup", "init", str(self.tmp / "tasks" / "backup" / "dolt"))
 
     def tasks(self, *args, actor="operator"):
-        p = subprocess.run([str(self.op / "bin" / "tasks"), *args], env={**self.env, "BEADS_ACTOR": actor},
-                           capture_output=True, text=True, timeout=60)
+        p = subprocess.run([str(self.op / "orchestration" / "bin" / "tasks"), *args],
+                           env={**self.env, "BEADS_ACTOR": actor}, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return p.stdout
 
@@ -408,8 +416,8 @@ class Orchestrate(OrchestrateBase):
     def test_terminated_mid_run(self):
         self.set("fake-run", "sleep")
         i = self.new()
-        proc = subprocess.Popen([str(self.op / "bin" / "orchestrate")], env=self.env, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen([str(self.op / "orchestration" / "bin" / "orchestrate")], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         for _ in range(300):
             if (self.stub / "prompt.received").exists():
                 break

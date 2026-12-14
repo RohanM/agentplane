@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test fake of agentctl for bin/orchestrate's tests (ADR 0026), run by the sudo stub when STUB_AGENTCTL
+# Test fake of agentctl for orchestrate's tests (ADR 0026, 0028), run by the sudo stub when STUB_AGENTCTL
 # points here. Not a stub of docker: it plays the subcommands orchestrate uses, with real git, an agent
 # being a directory $STUB_STATE/agents/<name>/ with its "workspace". Names are checked with agentctl's regex.
 # Behaviour, from files in $STUB_STATE:

@@ -20,17 +20,16 @@ its own subscription token (ADR 0009).
 | `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume` (`stats`, `backup`, `restore` not yet). |
 | `lib/agentctl/` | agentctl's code by area (common, gateway, resolver, agents, lifecycle, workspace, bundle, killswitch, commands), sourced from the installed copy. `shellcheck -x bin/agentctl` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`agentctl bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
-| `bin/orchestrate` | Run by you: one task from the tracker through a fresh agent (`t-<id>`, `pi-dev`) and back as `refs/agents/t-<id>/*` for review; `--dry-run` shows the plan (ADR 0026). |
 | `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for Claude-enabled agents (ADR 0017). |
-| `bin/tasks`, `bin/tasks-setup` | Run by you: the task tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`). Seed data in `lib/tasks/seed.json` (ADR 0025). |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
 | `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, tools. `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing agentplane (ADR 0021, `docs/sandbox-dev.md`). |
+| `orchestration/` | **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`) and back as `refs/agents/t-<id>/*` for review (ADR 0026); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`; seed in `seed.json`, ADR 0025). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
-| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022). Host smoke tests (`smoke.sh`): not written yet. |
+| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. Host smoke tests (`smoke.sh`): not written yet. |
 | `docs/` | Architecture and decision records (`docs/decisions/`). |
 
 ## What lives where

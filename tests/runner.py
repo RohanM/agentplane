@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the unittest suites in tests/test_*.py in parallel, one test per job (ADR 0022).
+"""Run the unittest suites in tests/test_*.py and orchestration/tests/test_*.py in parallel, one test per job (ADR 0022).
 
   python3 tests/runner.py [-v] [PATTERN...]   PATTERN: substring of a test id, e.g. agentctl.Spawn
 
@@ -14,7 +14,10 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS))
+# agentplane's tests, then orchestration's (ADR 0028), which use the same support module and stubs.
+TEST_DIRS = [TESTS, TESTS.parent / "orchestration" / "tests"]
+for d in reversed(TEST_DIRS):
+    sys.path.insert(0, str(d))
 
 
 def test_ids():
@@ -28,7 +31,7 @@ def test_ids():
                 walk(t)
             else:
                 out.append((f"{type(t).__module__}.{type(t).__qualname__}", t.id()))
-    for f in sorted(TESTS.glob("test_*.py")):
+    for f in [f for d in TEST_DIRS for f in sorted(d.glob("test_*.py"))]:
         walk(loader.loadTestsFromName(f.stem))
     return out
 

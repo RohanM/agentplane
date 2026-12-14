@@ -2,7 +2,7 @@
 # orchestrate: take one task from the tracker through an agent, and back to you for review (ADR 0026).
 # Run by the human, as yourself, from your own clone (not as root, not as agentplane):
 #
-#   bin/orchestrate [--issue ID] [--profile NAME] [--base BRANCH] [--timeout DURATION]
+#   orchestration/bin/orchestrate [--issue ID] [--profile NAME] [--base BRANCH] [--timeout DURATION]
 #                   [--keep-workspace] [--keep-agent] [--dry-run]
 #
 #   --issue ID        this issue (open, labelled `agent`); default: claim the next ready `agent` issue
@@ -27,8 +27,8 @@
 set -euo pipefail
 umask 077   # run directories hold the agent's output and the issue: yours only
 
-REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-TASKS=$REPO_DIR/bin/tasks
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+TASKS=$REPO_DIR/orchestration/bin/tasks
 FETCH=$REPO_DIR/bin/agent-fetch
 RUNS_HOME="${AGENTPLANE_RUNS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/agentplane/runs}"
 export BEADS_ACTOR=orchestrator   # ADR 0025: the orchestrator's claims and comments are its own
@@ -75,7 +75,7 @@ fi
 for c in jq git flock timeout sudo; do command -v "$c" >/dev/null || die "$c isn't installed"; done
 git -C "$REPO_DIR" show-ref -q --verify "refs/heads/$BASE" || die "no branch $BASE in $REPO_DIR"
 
-# bd, through bin/tasks (pinned binary, BEADS_DIR, no metrics). JSON output to a file, for jq.
+# bd, through orchestration/bin/tasks (pinned binary, BEADS_DIR, no metrics). JSON output to a file, for jq.
 tasks()      { "$TASKS" "$@"; }
 tasks_json() { local out=$1; shift; "$TASKS" "$@" --json >"$out"; }
 agentctl()   { sudo -u agentplane agentctl "$@"; }
@@ -124,14 +124,14 @@ EOF
 # not operator/failed/awaiting-review, not an epic (the same filters as the claim of the next ready one).
 show_issue() {
   local id=$1 l
-  tasks_json "$work/issue.json" show "$id" || die "bin/tasks show $id failed"
+  tasks_json "$work/issue.json" show "$id" || die "orchestration/bin/tasks show $id failed"
   [[ "$(jq 'length' "$work/issue.json")" -eq 1 ]] || die "no issue $id"
   jq -e '.[0] | .status == "open"' "$work/issue.json" >/dev/null || die "$id isn't open"
   jq -e '.[0].labels // [] | index("agent")' "$work/issue.json" >/dev/null \
-    || die "$id isn't labelled agent (bin/tasks label add $id agent)"
+    || die "$id isn't labelled agent (orchestration/bin/tasks label add $id agent)"
   for l in operator failed awaiting-review; do
     if jq -e --arg l "$l" '.[0].labels // [] | index($l)' "$work/issue.json" >/dev/null; then
-      [[ $l != failed ]] || die "$id is labelled failed (to retry: bin/tasks label remove $id failed)"
+      [[ $l != failed ]] || die "$id is labelled failed (to retry: orchestration/bin/tasks label remove $id failed)"
       die "$id is labelled $l"
     fi
   done
@@ -148,7 +148,7 @@ if (( DRY )); then
     how="--issue (would claim it)"
   else
     tasks_json "$work/issue.json" ready --label agent --exclude-type epic \
-      --exclude-label failed,operator,awaiting-review -n 1 || die "bin/tasks ready failed"
+      --exclude-label failed,operator,awaiting-review -n 1 || die "orchestration/bin/tasks ready failed"
     how="next ready (the one bd ready lists first; claimed only in a real run)"
   fi
   [[ "$(jq 'length' "$work/issue.json")" -gt 0 ]] || { echo "orchestrate: nothing ready to take" >&2; exit 3; }
@@ -252,7 +252,7 @@ finish() {
 Review it (the commits are the agent's, untrusted), then merge and close:
   git log -p ${BASE_SHA:0:12}..refs/agents/$AGENT/task/$ID
   git merge --ff-only refs/agents/$AGENT/task/$ID      (or cherry-pick)
-  bin/tasks close $ID --reason "merged in <commit>"
+  orchestration/bin/tasks close $ID --reason "merged in <commit>"
   git for-each-ref --format='delete %(refname)' refs/agents/$AGENT/ | git update-ref --stdin
 EOF
   elif (( CLAIMED )); then
@@ -264,7 +264,7 @@ EOF
       echo "agent: $AGENT${PROFILE:+ (profile $PROFILE)}, $AGENT_STATE"
       if (( FAIL_LABEL )); then
         echo "The issue is open again, labelled failed: the orchestrator won't take it until you"
-        echo "remove the label (bin/tasks label remove $ID failed)."
+        echo "remove the label (orchestration/bin/tasks label remove $ID failed)."
       else
         echo "The issue is open again."
       fi
@@ -281,13 +281,13 @@ EOF
         || log "WARNING: labelling $ID failed failed"
     fi
     tasks unclaim "$ID" --if-assignee orchestrator >/dev/null \
-      || log "WARNING: unclaiming $ID failed (bin/tasks show $ID)"
+      || log "WARNING: unclaiming $ID failed (orchestration/bin/tasks show $ID)"
     echo failed >"$RUN_DIR/status"
     log "FAILED at $failed_at; logs in $RUN_DIR"
     clean <"$note" >&2
   fi
   if (( CLAIMED )); then
-    tasks backup sync >/dev/null 2>&1 || log "note: bin/tasks backup sync failed (run it yourself)"
+    tasks backup sync >/dev/null 2>&1 || log "note: orchestration/bin/tasks backup sync failed (run it yourself)"
   fi
   [[ -z "$RUN_DIR" ]] || rm -f "$RUN_DIR/in.bundle"
   rm -rf "$work"
@@ -304,14 +304,15 @@ if [[ -n "$ISSUE" ]]; then
   tasks_json "$work/issue.json" update "$ISSUE" --claim || die "claiming $ISSUE failed"
 else
   tasks_json "$work/issue.json" ready --claim --label agent --exclude-type epic \
-    --exclude-label failed,operator,awaiting-review || die "bin/tasks ready --claim failed"
+    --exclude-label failed,operator,awaiting-review || die "orchestration/bin/tasks ready --claim failed"
   [[ "$(jq 'length' "$work/issue.json")" -gt 0 ]] || { echo "orchestrate: nothing ready to take" >&2; exit 3; }
 fi
 ID=$(jq -r '.[0].id' "$work/issue.json")
-[[ "$ID" =~ $ID_RE ]] || die "bd returned an unexpected issue id; check bin/tasks list --assignee orchestrator"
+[[ "$ID" =~ $ID_RE ]] \
+  || die "bd returned an unexpected issue id; check orchestration/bin/tasks list --assignee orchestrator"
 [[ -z "$ISSUE" || "$ID" == "$ISSUE" ]] || die "bd claimed $ID, not $ISSUE"
 jq -e '.[0] | .status == "in_progress" and .assignee == "orchestrator"' "$work/issue.json" >/dev/null \
-  || die "$ID wasn't claimed by orchestrator; check bin/tasks show $ID"
+  || die "$ID wasn't claimed by orchestrator; check orchestration/bin/tasks show $ID"
 CLAIMED=1
 
 RUN_DIR=$RUNS_HOME/$ID-$STAMP
