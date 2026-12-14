@@ -115,6 +115,9 @@ The [auth docs](https://code.claude.com/docs/en/authentication):
     `CLAUDE_CONFIG_DIR=/home/pi/.pi/agent/claude` (state volume), `DISABLE_AUTOUPDATER=1` and
     `AGENTPLANE_CLAUDE_MODEL`.
   - `agentplane-pi` then loads the bridge with `-e` and starts on `claude-bridge/<model>`.
+- **`bin/claude-token`** (run by the human, as themselves): runs `claude setup-token` under `script(1)`,
+  picks the token out of its output (or asks for a paste), checks its shape, and writes it with
+  `sudo tee` (never in a command line). `--stdin` stores a token minted elsewhere.
 - **Not done:** no `claude-bridge.json` is rendered; the bridge's defaults are what we want
   (`strictMcpConfig`, no auto-memory, the bundled binary). No `sealed` Claude profile yet.
 

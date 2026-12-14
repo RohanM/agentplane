@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# claude-token: mint the operator's Claude Code token and store it for Claude-enabled agents (ADR 0017).
+# Run by the human, as yourself: `claude setup-token` signs in through your browser, and storing the token
+# takes sudo. Not part of agentctl, which runs as agentplane and can't do either.
+#
+#   bin/claude-token           run `claude setup-token`, capture the token it prints, store it
+#   bin/claude-token --stdin   store a token minted elsewhere (paste it, then Enter)
+#
+# The token never appears in a command line (it's piped into sudo tee). What `claude setup-token` prints is
+# recorded in a private temporary directory, removed on exit. Agents read the token when agentctl creates
+# their containers, so running agents keep the old one until respawned.
+set -euo pipefail
+
+DEST=/etc/agentplane/secrets/claude/operator.oauth_token
+TOKEN_RE='sk-ant-oat01-[A-Za-z0-9_-]{20,300}'
+
+die() { echo "claude-token: $*" >&2; exit 1; }
+say() { echo "claude-token: $*" >&2; }
+
+[[ $EUID -ne 0 ]] || die "run this as yourself, not root: claude setup-token signs in through your browser"
+[[ $# -le 1 ]] || die "usage: claude-token [--stdin]"
+
+work=$(mktemp -d)   # mode 0700
+trap 'rm -rf "$work"' EXIT
+
+ask_paste() {
+  local t
+  [[ -t 0 ]] || { IFS= read -r t || true; printf '%s' "$t"; return; }
+  IFS= read -rs -p "Paste the token (sk-ant-oat01-…), then Enter: " t; echo >&2
+  printf '%s' "$t"
+}
+
+case "${1:-}" in
+  --stdin)
+    token=$(ask_paste | tr -d '[:space:]') ;;
+  "")
+    command -v claude >/dev/null || die "claude isn't on PATH; install Claude Code, or mint the token elsewhere and use --stdin"
+    [[ -t 0 && -t 1 ]] || die "needs a terminal (claude setup-token is interactive); or use --stdin"
+    say "running claude setup-token: approve in the browser it opens"
+    # script(1) keeps claude on a real terminal and records what it prints.
+    script -q -e -c "claude setup-token" "$work/out" || die "claude setup-token failed"
+    mapfile -t found < <(sed 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\x1b\][^\a]*\a//g' "$work/out" \
+                           | grep -oE "$TOKEN_RE" | sort -u)
+    if (( ${#found[@]} == 1 )); then
+      token=${found[0]}
+      say "captured the token (…${token: -4})"
+    else
+      say "couldn't pick the token out of the output (found ${#found[@]}); copy it from above"
+      token=$(ask_paste | tr -d '[:space:]')
+    fi ;;
+  *) die "usage: claude-token [--stdin]" ;;
+esac
+
+[[ "$token" =~ ^${TOKEN_RE}$ ]] || die "that doesn't look like a setup-token token (sk-ant-oat01-…); nothing stored"
+
+say "storing it in $DEST (sudo)"
+sudo install -d -m 0750 -o root -g agentplane "$(dirname "$DEST")"
+sudo install -m 0640 -o root -g agentplane /dev/null "$DEST.new"
+printf '%s' "$token" | sudo tee "$DEST.new" >/dev/null
+sudo mv -f "$DEST.new" "$DEST"
+say "stored (…${token: -4}). New Claude agents get it at spawn; running ones keep the old token until respawned."
