@@ -1,0 +1,781 @@
+"""agentctl under stub docker/systemctl/sudo (ADR 0022): hardening flags, secrets, names, lifecycle, reload."""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+from support import REPO, STUB_PATH, AgentctlEnv, run_pty
+
+HARDENING = [["--runtime=runsc"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"]]
+LIMITS = ("--user", "--memory", "--pids-limit")
+AGENT_UID = "10001:10001"
+PROFILE_LIMITS = {"pi-web": ("1g", "512"), "pi-sealed": ("1g", "512"), "pi-claude": ("2g", "1024"),
+                  "web": ("1g", "256")}
+
+
+def has_seq(argv, seq):
+    return any(argv[i:i + len(seq)] == seq for i in range(len(argv)))
+
+
+def opt(argv, name):
+    """Values of every `name VALUE` pair in argv."""
+    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == name]
+
+
+def parse_sudoers():
+    """The commands host/sudoers.d/agentplane lets agentplane run as root: (exact argv strings, regexes)."""
+    text = (REPO / "host" / "sudoers.d" / "agentplane").read_text().replace("\\\n", " ")
+    exact, regexes = set(), []
+    for line in text.splitlines():
+        if not line.startswith("agentplane ALL=(root) NOPASSWD:"):
+            continue
+        for cmd in line.split("NOPASSWD:", 1)[1].split(","):
+            cmd = " ".join(cmd.split())
+            prog, _, args = cmd.partition(" ")
+            if args.startswith("^"):
+                regexes.append((prog, re.compile(args)))
+            else:
+                exact.add(cmd)
+    return exact, regexes
+
+
+class AgentctlCase(unittest.TestCase):
+    def setUp(self):
+        self.ap = AgentctlEnv()
+        self.addCleanup(self.ap.cleanup)
+        self.sudoers = parse_sudoers()
+
+    def tearDown(self):
+        # Checked after every test, whatever it did.
+        self.assert_invariants()
+
+    # ------------------------------------------------------------ invariants over every recorded call
+    def assert_invariants(self):
+        secrets = self.ap.secret_values()
+        self.assertTrue(len(secrets) >= 3)
+        for c in self.ap.calls():
+            joined = "\0".join(c.argv)
+            for s in secrets:
+                self.assertNotIn(s, joined, f"a secret value appears in the argv of {c.prog} (call {c.seq})")
+            if c.prog == "sudo":
+                self.assert_sudo_allowed(c)
+            if c.prog != "docker":
+                continue
+            self.assertNotIn("docker.sock", joined, c)
+            self.assertNotIn("--privileged", c.argv, c)
+            for bad in ("--cap-add", "--security-opt", "--device", "--pid", "--ipc", "--userns", "--net", "--network"):
+                for v in opt(c.argv, bad):
+                    if bad == "--cap-add":
+                        self.assertEqual(v, "CHOWN", c)       # only agent_chown's helper
+                    elif bad == "--security-opt":
+                        self.assertEqual(v, "no-new-privileges", c)
+                    elif bad in ("--network", "--net"):
+                        self.assertNotIn(v, ("host",), c)
+                        self.assertFalse(v.startswith("container:"), c)
+                    else:
+                        self.fail(f"unexpected {bad} in {c}")
+            if c.args[:1] in (["create"], ["run"]):
+                for flag in HARDENING:
+                    self.assertTrue(has_seq(c.argv, flag), f"{flag} missing from {c}")
+                self.assertTrue(opt(c.argv, "--user"), f"--user missing from {c}")
+            if c.args[:1] == ["create"]:
+                for flag in LIMITS:
+                    self.assertTrue(opt(c.argv, flag), f"{flag} missing from {c}")
+                self.assertNotIn("0", [u.split(":")[0] for u in opt(c.argv, "--user")], c)
+                self.assertNotIn("root", opt(c.argv, "--user"), c)
+            if c.args[:1] == ["run"]:
+                self.assertIn("--rm", c.argv, c)
+                self.assertEqual(opt(c.argv, "--network"), ["none"], c)
+
+    def assert_sudo_allowed(self, c):
+        args = c.args
+        self.assertEqual(args[:1], ["-n"], f"sudo without -n: {c}")
+        cmd = " ".join(args[1:])
+        exact, regexes = self.sudoers
+        ok = cmd in exact or any(cmd.startswith(prog + " ") and rx.fullmatch(cmd[len(prog) + 1:])
+                                 for prog, rx in regexes)
+        self.assertTrue(ok, f"sudo command not allowed by host/sudoers.d/agentplane: {cmd}")
+
+    # ------------------------------------------------------------ helpers
+    def up(self):
+        self.ap.run("up", check=True)
+
+    def spawn(self, profile, name=None):
+        args = ["spawn", profile] + ([name] if name else [])
+        return self.ap.run(*args, check=True)
+
+    def creates(self, name, since=0):
+        return [c for c in self.ap.docker("create", since) if opt(c.argv, "--name") == [name]]
+
+    def gateway_keys(self):
+        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        return {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
+
+
+class Up(AgentctlCase):
+    def test_up_creates_hardened_infra(self):
+        self.up()
+        gw, dns = self.creates("ap-gateway"), self.creates("ap-dns")
+        self.assertEqual((len(gw), len(dns)), (1, 1))
+        g = gw[0]
+        self.assertEqual(opt(g.argv, "--memory"), ["256m"])
+        self.assertEqual(opt(g.argv, "--pids-limit"), ["256"])
+        # secrets reach docker by name from the environment, never as values
+        self.assertIn("SESSION_KEY", opt(g.argv, "-e"))
+        self.assertIn("TELEGRAM_BOT_TOKEN", opt(g.argv, "-e"))
+        self.assertEqual(g.env["TELEGRAM_BOT_TOKEN"], self.ap.secrets["telegram_bot_token"])
+        self.assertEqual(g.env["SESSION_KEY"], (self.ap.gw_dir / "session_key").read_text())
+        mounts = opt(g.argv, "-v")
+        self.assertTrue(any(m.endswith(":/run/secrets/opencode_go_api_key:ro") for m in mounts), mounts)
+        self.assertFalse(any("secrets/claude" in m for m in mounts), mounts)
+        self.assertEqual(self.ap.units(), {"agentplane-gateway.service", "agentplane-resolver.service"})
+        self.assertEqual(self.gateway_keys(), {})
+        # the validation run used the rendered file
+        self.assertTrue([c for c in self.ap.docker("run") if "--validate-only" in c.argv])
+
+    def test_up_refuses_missing_gateway_secrets(self):
+        (self.ap.etc / "secrets" / "telegram_bot_token").write_text("")
+        p = self.ap.run("up", "gateway", check=False)
+        self.assertIn("missing in", p.stderr)
+        self.assertEqual(self.creates("ap-gateway"), [])
+
+    def test_up_refuses_invalid_gateway_config(self):
+        self.ap.flag("fail-validate")
+        p = self.ap.run("up", "gateway", check=False)
+        self.assertIn("failed validation", p.stderr)
+        self.assertEqual(self.creates("ap-gateway"), [])
+
+    def test_down(self):
+        self.up()
+        self.ap.run("down", check=True)
+        self.assertEqual(self.ap.units(), set())
+        self.assertEqual(self.ap.containers(), {})
+
+
+class Spawn(AgentctlCase):
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def check_agent(self, profile, name, kind):
+        prefix = "pi-" if kind == "pi" else "zc-"
+        cs = self.creates(prefix + name)
+        self.assertEqual(len(cs), 1)
+        c = cs[0]
+        mem, pids = PROFILE_LIMITS[profile]
+        self.assertEqual(opt(c.argv, "--user"), [AGENT_UID])
+        self.assertEqual(opt(c.argv, "--memory"), [mem])
+        self.assertEqual(opt(c.argv, "--memory-swap"), [mem])
+        self.assertEqual(opt(c.argv, "--pids-limit"), [pids])
+        self.assertIn("agentplane.role=agent", opt(c.argv, "--label"))
+        self.assertIn(f"agentplane.profile={profile}", opt(c.argv, "--label"))
+        net = yaml.safe_load((REPO / "profiles" / f"{profile}.yaml").read_text())["network"]
+        self.assertEqual(opt(c.argv, "--network"), [f"ap-{net}"])
+        unit = f"agentplane-{'pi' if kind == 'pi' else 'agent'}@{name}.service"
+        self.assertIn(unit, self.ap.units())
+        d = self.ap.agents / name
+        tok = (d / "token").read_text().strip()
+        self.assertRegex(tok, r"^[0-9a-f]{64}$")
+        self.assertFalse((d / "token.new").exists())
+        self.assertEqual(self.gateway_keys()[name]["key"], tok)
+        cfg = d / ("models.json" if kind == "pi" else "config.toml")
+        self.assertIn(tok, cfg.read_text())
+        self.assertEqual((d / "profile").read_text().strip(), profile)
+        resolv = (d / "resolv.conf").read_text()
+        self.assertIn("172.30.10.3" if net == "web" else "127.0.0.1", resolv)
+        return c
+
+    def test_spawn_pi_sealed(self):
+        self.spawn("pi-sealed", "quiet")
+        self.check_agent("pi-sealed", "quiet", "pi")
+
+    def test_spawn_pi_claude(self):
+        self.spawn("pi-claude", "claudy")
+        c = self.check_agent("pi-claude", "claudy", "pi")
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
+        self.assertIn("ANTHROPIC_CUSTOM_HEADERS", opt(c.argv, "-e"))
+        self.assertIn("AGENTPLANE_CLAUDE_MODEL=claude-opus-5-5", opt(c.argv, "-e"))
+        self.assertEqual(c.env["CLAUDE_CODE_OAUTH_TOKEN"], self.ap.claude)
+        tok = (self.ap.agents / "claudy" / "token").read_text().strip()
+        self.assertEqual(c.env["ANTHROPIC_CUSTOM_HEADERS"], f"x-agentplane-token: {tok}")
+        self.assertEqual(self.gateway_keys()["claudy"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
+
+    def test_spawn_zeroclaw(self):
+        self.spawn("web", "assistant")
+        c = self.check_agent("web", "assistant", "zeroclaw")
+        self.assertEqual(c.env, {})
+        self.assertIn("[agents.assistant]", (self.ap.agents / "assistant" / "config.toml").read_text())
+
+    def test_spawn_pi_web(self):
+        self.spawn("pi-web")                                # the name defaults to the profile's
+        c = self.check_agent("pi-web", "pi-web", "pi")
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
+        self.assertEqual(c.env, {})
+
+    def test_spawn_refusals(self):
+        self.spawn("pi-web", "one")
+        cases = [
+            (("spawn", "pi-web", "one"), "already exists"),
+            (("spawn", "sealed", "zc"), "mcp_tools"),          # a profile that doesn't validate
+            (("spawn", "nosuch"), "no such profile"),
+            (("spawn", "../profiles/web"), "invalid name"),
+            (("spawn",), "usage"),
+            (("spawn", "web", "a", "b"), "usage"),
+        ]
+        for args, msg in cases:
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                p = self.ap.run(*args, check=False)
+                self.assertIn(msg, p.stderr)
+                self.assertEqual(self.ap.docker("create", m), [])
+
+    def test_spawn_claude_token_problems(self):
+        tf = self.ap.etc / "secrets" / "claude" / "operator.oauth_token"
+        for content, msg in (("sk-ant-api03-" + "x" * 40, "doesn't look like"), ("", "doesn't look like"),
+                             ("sk-ant-oat01-short", "doesn't look like"), (None, "no Claude token")):
+            with self.subTest(content=content):
+                if content is None:
+                    tf.unlink()
+                else:
+                    tf.write_text(content)
+                m = self.ap.mark()
+                p = self.ap.run("spawn", "pi-claude", "c", check=False)
+                self.assertIn(msg, p.stderr)
+                self.assertEqual(self.ap.docker("create", m), [])
+                self.assertFalse((self.ap.agents / "c").exists())
+
+    def test_spawn_needs_gateway_and_resolver(self):
+        self.ap.set_container("ap-gateway", running=False)
+        p = self.ap.run("spawn", "pi-sealed", "a", check=False)
+        self.assertIn("gateway isn't running", p.stderr)
+        self.ap.set_container("ap-gateway", running=True)
+        self.ap.set_container("ap-dns", running=False)
+        p = self.ap.run("spawn", "pi-web", "b", check=False)
+        self.assertIn("resolver isn't running", p.stderr)
+        self.assertEqual(self.creates("pi-a") + self.creates("pi-b"), [])
+
+    def test_failed_check_leaves_no_gateway_key(self):
+        # pi doesn't list the profile's model: the config check fails before the token is registered.
+        self.ap.flag("bad-models")
+        m = self.ap.mark()
+        p = self.ap.run("spawn", "pi-web", "x", check=False)
+        self.assertIn("doesn't know deepseek-v4.1-flash", p.stderr)
+        self.assertIn("failed part-way; clean up with: agentctl destroy x", p.stderr)
+        self.assertNotIn("x", self.gateway_keys())
+        self.assertEqual(self.ap.docker("create", m), [])
+        self.assertFalse((self.ap.agents / "x" / "token").exists())
+        self.ap.flag("bad-models", False)
+        self.ap.run("destroy", "x", check=True)
+        self.assertFalse((self.ap.agents / "x").exists())
+
+
+class Recreate(AgentctlCase):
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def test_recreate_keeps_token_and_takes_new_claude_token(self):
+        self.ap.run("spawn", "pi-claude", "cc", check=True)
+        tok = (self.ap.agents / "cc" / "token").read_text()
+        new = "sk-ant-oat01-" + "N" * 50
+        self.ap.set_claude_token(new)
+        self.ap.claude = new
+        m = self.ap.mark()
+        p = self.ap.run("recreate", "cc", check=True)
+        self.assertIn("recreated", p.stdout)
+        self.assertEqual((self.ap.agents / "cc" / "token").read_text(), tok)
+        cs = self.creates("pi-cc", m)
+        self.assertEqual(len(cs), 1)
+        self.assertEqual(cs[0].env["CLAUDE_CODE_OAUTH_TOKEN"], new)
+        self.assertEqual(opt(cs[0].argv, "--memory"), ["2g"])
+        # the gateway config didn't change, so it wasn't re-applied
+        self.assertFalse([c for c in self.ap.docker("exec", m) if "ap-gateway" in c.argv])
+        self.assertEqual(sorted(p.name for p in (self.ap.agents / "cc").glob("*.new")), [])
+
+    def test_recreate_reapplies_changed_budget(self):
+        self.ap.run("spawn", "pi-web", "pw", check=True)
+        prof = self.ap.opt / "profiles" / "pi-web.yaml"
+        prof.write_text(prof.read_text().replace("usd_per_day: 5 ", "usd_per_day: 7 "))
+        m = self.ap.mark()
+        p = self.ap.run("recreate", "pw", check=True)
+        self.assertIn("gateway config re-applied", p.stdout)
+        self.assertTrue([c for c in self.ap.docker("exec", m) if "ap-gateway" in c.argv])
+        self.assertEqual(self.gateway_keys()["pw"]["budgets"][0]["limit"]["amount"], 7)
+
+    def test_bad_profile_leaves_agent_running(self):
+        self.ap.run("spawn", "web", "zz", check=True)
+        before = (self.ap.agents / "zz" / "config.toml").read_text()
+        prof = self.ap.opt / "profiles" / "web.yaml"
+        prof.write_text(prof.read_text().replace("model: deepseek-v4.1-flash", "model: unpriced-model"))
+        m = self.ap.mark()
+        p = self.ap.run("recreate", "zz", check=False)
+        self.assertIn("no price", p.stderr)
+        later = self.ap.calls(m)
+        self.assertFalse([c for c in later if c.prog == "sudo"], later)
+        self.assertFalse([c for c in later if c.args[:1] in (["rm"], ["create"])], later)
+        self.assertEqual((self.ap.agents / "zz" / "config.toml").read_text(), before)
+        self.assertEqual(list((self.ap.agents / "zz").glob("*.new")), [])
+        self.assertIn("agentplane-agent@zz.service", self.ap.units())
+
+    def test_recreate_refusals(self):
+        self.ap.run("spawn", "web", "zz", check=True)
+        (self.ap.agents / "zz" / "profile").write_text("pi-web\n")   # the kind changed
+        p = self.ap.run("recreate", "zz", check=False)
+        self.assertIn("destroy and spawn", p.stderr)
+        for args, msg in ((("recreate", "nobody"), "no such agent"), (("recreate",), "usage"),
+                          (("recreate", "a", "b"), "usage")):
+            with self.subTest(args=args):
+                self.assertIn(msg, self.ap.run(*args, check=False).stderr)
+        self.assertEqual(len(self.creates("zc-zz")), 1)
+
+
+class Destroy(AgentctlCase):
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def test_destroy(self):
+        for profile, name, cname, unit in (("pi-claude", "a1", "pi-a1", "agentplane-pi@a1.service"),
+                                           ("web", "a2", "zc-a2", "agentplane-agent@a2.service")):
+            with self.subTest(profile=profile):
+                self.ap.run("spawn", profile, name, check=True)
+                p = self.ap.run("destroy", name, check=True)
+                self.assertIn("revoked", p.stdout)
+                self.assertNotIn(name, self.gateway_keys())
+                self.assertNotIn(cname, self.ap.containers())
+                self.assertNotIn(unit, self.ap.units())
+                self.assertFalse((self.ap.agents / name).exists())
+
+    def test_destroy_keep_workspace(self):
+        self.ap.run("spawn", "pi-web", "kw", check=True)
+        (self.ap.agents / "kw" / "workspace" / "file").write_text("keep me")
+        self.ap.run("destroy", "kw", "--keep-workspace", check=True)
+        d = self.ap.agents / "kw"
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["workspace"])
+        self.assertEqual((d / "workspace" / "file").read_text(), "keep me")
+        self.assertNotIn("kw", self.gateway_keys())
+        # spawning again reuses it, with a new token
+        p = self.ap.run("spawn", "pi-web", "kw", check=True)
+        self.assertIn("reusing the kept workspace", p.stdout)
+
+    def test_destroy_refusals(self):
+        for args, msg in ((("destroy", "ghost"), "no such agent"), (("destroy", "x", "--force"), "unknown option"),
+                          (("destroy",), "usage")):
+            with self.subTest(args=args):
+                self.assertIn(msg, self.ap.run(*args, check=False).stderr)
+
+
+class Names(AgentctlCase):
+    # Every command validates names with the same check; a few kinds of bad name per command is enough
+    # (render.py's tests and NAME_RE cover the pattern). An empty name means "the default" (spawn: the
+    # profile's name; up/down: both), so it isn't here.
+    BAD = ["Bad", "-x", "../x", "a" * 32, "x;id", "a\nb"]
+
+    # one test per command (generated below the class), so they run in parallel
+    NAME_CMDS = {"spawn_name": ("spawn", "pi-web", "{}"), "spawn_profile": ("spawn", "{}"), "destroy": ("destroy", "{}"),
+                 "recreate": ("recreate", "{}"), "logs": ("logs", "{}"), "diag": ("diag", "{}"),
+                 "attach": ("attach", "{}"), "run": ("run", "{}"), "push": ("push", "{}"), "pull": ("pull", "{}"),
+                 "up": ("up", "{}"), "down": ("down", "{}"),
+                 "bundle_in_agent": ("bundle-in", "{}", "repo"), "bundle_in_repo": ("bundle-in", "ws", "{}"),
+                 "bundle_out_agent": ("bundle-out", "{}", "repo"), "bundle_out_repo": ("bundle-out", "ws", "{}")}
+
+    def check_invalid_names(self, cmd):
+        for name in self.BAD:
+            args = [a.replace("{}", name) for a in cmd]
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                p = self.ap.run(*args, check=False)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertRegex(p.stderr, r"invalid name|usage|no such profile")
+                self.assertEqual(self.ap.calls(m), [], "a refused name still reached a stub")
+
+    def test_reserved_names(self):
+        for args in (("spawn", "pi-web", "gateway"), ("spawn", "web", "resolver"), ("destroy", "gateway"),
+                     ("recreate", "resolver"), ("diag", "gateway"), ("attach", "gateway"), ("run", "resolver"),
+                     ("push", "gateway"), ("pull", "resolver"), ("bundle-in", "gateway", "repo"),
+                     ("bundle-out", "resolver", "repo")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                p = self.ap.run(*args, check=False)
+                self.assertIn("reserved name", p.stderr)
+                self.assertEqual(self.ap.calls(m), [])
+
+    def test_unknown_subcommands(self):
+        for args in (("frobnicate",), ("--docker", "ps"), ("SPAWN", "web"), ("spawn-all",), ("exec", "x", "sh")):
+            with self.subTest(args=args):
+                p = self.ap.run(*args, check=False)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("usage: agentctl", p.stderr)
+        for cmd in ("stats", "backup", "restore"):
+            with self.subTest(cmd=cmd):
+                p = self.ap.run(cmd, check=False)
+                self.assertIn("not implemented", p.stderr)
+        for args in (("ps", "x"), ("reload", "x"), ("diag",), ("logs",), ("push",), ("run", "a", "--bogus"),
+                     ("kill-all", "now"), ("resume", "x"), ("bundle-in", "a"), ("bundle-out", "a", "b", "c")):
+            with self.subTest(args=args):
+                self.ap.run(*args, check=False)
+        self.assertEqual(self.ap.calls(), [])
+        self.assertEqual(self.ap.run("--help", check=True).stdout.split()[0], "usage:")
+
+    def test_only_agentplane(self):
+        p = self.ap.run("status", user="rohan", check=False)
+        self.assertIn("run as agentplane", p.stderr)
+        self.assertEqual(self.ap.calls(), [])
+
+
+
+for _key, _cmd in Names.NAME_CMDS.items():
+    setattr(Names, f"test_invalid_names_{_key}", lambda self, c=_cmd: self.check_invalid_names(c))
+
+class Workspace(AgentctlCase):
+    def setUp(self):
+        super().setUp()
+        self.up()
+        self.ap.run("spawn", "pi-web", "ws", check=True)
+        self.ctl = str(self.ap.opt / "bin" / "agentctl")
+
+    def test_push_pull_run_refuse_a_terminal(self):
+        for args, stdin_tty, stdout_tty, msg in ((["push", "ws"], True, False, "give the archive on stdin"),
+                                                 (["pull", "ws"], False, True, "redirect the archive"),
+                                                 (["run", "ws"], True, False, "give the task on stdin"),
+                                                 (["bundle-in", "ws", "repo"], True, False, "give the bundle on stdin"),
+                                                 (["bundle-out", "ws", "repo"], False, True, "redirect the bundle")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                rc, out, err = run_pty([self.ctl, *args], self.ap.env(), stdin_tty=stdin_tty, stdout_tty=stdout_tty)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(msg, err)
+                self.assertFalse(self.ap.docker("exec", m))
+
+    def test_bundle_fixed_args(self):
+        # The bundle travels on stdin/stdout only; the fixed script and the validated names are the only
+        # arguments (ADR 0020).
+        secret_bundle = b"BUNDLE-CONTENT-" + bytes(range(65, 91))
+        m = self.ap.mark()
+        self.ap.run("bundle-in", "ws", "repo", stdin=secret_bundle, check=True)
+        p = self.ap.run("bundle-out", "ws", "repo", check=True)
+        self.assertIn("untrusted agent output", p.stderr)
+        ins, outs = self.ap.docker("exec", m)
+        script_in, script_out = (self.bundle_script(v) for v in ("BUNDLE_IN_SH", "BUNDLE_OUT_SH"))
+        self.assertEqual(ins.args, ["exec", "-i", "pi-ws", "sh", "-c", script_in, "sh", "repo", "ws"])
+        self.assertEqual(outs.args, ["exec", "pi-ws", "sh", "-c", script_out, "sh", "repo"])
+        for c in self.ap.calls(m):
+            self.assertNotIn("BUNDLE-CONTENT", "\0".join(c.argv))
+        self.ap.set_container("pi-ws", running=False)
+        self.assertIn("isn't running", self.ap.run("bundle-in", "ws", "repo", stdin=b"x", check=False).stderr)
+
+    @staticmethod
+    def bundle_script(var):
+        return subprocess.run(["bash", "-c", f'source "$1"; printf %s "${var}"', "bash",
+                               str(REPO / "lib" / "agentctl" / "bundle.sh")],
+                              capture_output=True, text=True, check=True).stdout
+
+    def test_push_pull_fixed_args(self):
+        m = self.ap.mark()
+        self.ap.run("push", "ws", stdin=b"not really a tgz", check=True)
+        self.ap.run("pull", "ws", check=True)
+        ex = [c.args for c in self.ap.docker("exec", m)]
+        self.assertEqual(ex, [["exec", "-i", "pi-ws", "tar", "-xzf", "-", "--no-same-owner",
+                               "--no-same-permissions", "-C", "/workspace"],
+                              ["exec", "pi-ws", "tar", "-czf", "-", "-C", "/workspace", "."]])
+
+    def test_run_and_attach(self):
+        m = self.ap.mark()
+        self.ap.run("run", "ws", "--json", stdin=b"do a thing", check=True)
+        self.assertEqual(self.ap.docker("exec", m)[-1].args,
+                         ["exec", "-i", "pi-ws", "agentplane-pi", "--mode", "json"])
+        self.ap.run("spawn", "web", "zc", check=True)
+        self.assertIn("only for pi agents", self.ap.run("run", "zc", stdin=b"x", check=False).stderr)
+        self.assertIn("needs a terminal", self.ap.run("attach", "ws", check=False).stderr)
+
+    def test_push_to_stopped_agent(self):
+        self.ap.set_container("pi-ws", running=False)
+        self.assertIn("isn't running", self.ap.run("push", "ws", stdin=b"x", check=False).stderr)
+
+    def test_status_and_ps(self):
+        log = '{"time":"2099-01-01T00:00:00Z","agentgateway.user":"ws","gen_ai.operation.name":"chat",' \
+              '"http.status":200,"gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":5,' \
+              '"agw.ai.usage.cost.total":0.5}\n'
+        (self.ap.state / "gateway-log").write_text(log)
+        p = self.ap.run("ps", check=True)
+        self.assertRegex(p.stdout, r"\nws\s+pi\s+")
+        self.assertIn("$0.50", p.stdout)
+        self.ap.run("status", check=True)
+
+
+class Reload(AgentctlCase):
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def test_reload_unchanged(self):
+        m = self.ap.mark()
+        p = self.ap.run("reload", check=True)
+        self.assertIn("reloaded", p.stdout)
+        self.assertNotIn("config: section changed", p.stdout)
+        self.assertTrue([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "ap-gateway"]])
+
+    def test_reload_reports_config_section_change(self):
+        cfg = self.ap.gw_dir / "config.yaml"
+        cfg.write_text(cfg.read_text().replace("format: json", "format: text"))
+        p = self.ap.run("reload", check=True)
+        self.assertIn("config: section changed", p.stdout)
+        self.assertIn("format: json", cfg.read_text())
+
+    def test_reload_ignores_model_catalog_changes(self):
+        cfg = self.ap.gw_dir / "config.yaml"
+        cfg.write_text(re.sub(r"(?m)^  modelCatalog: .*$", "  modelCatalog: []", cfg.read_text()))
+        p = self.ap.run("reload", check=True)
+        self.assertNotIn("config: section changed", p.stdout)
+
+    def test_reload_gateway_down(self):
+        self.ap.set_container("ap-gateway", running=False)
+        (self.ap.gw_dir / "config.yaml").unlink()
+        m = self.ap.mark()
+        p = self.ap.run("reload", check=True)
+        self.assertIn("isn't running", p.stdout)
+        self.assertTrue((self.ap.gw_dir / "config.yaml").exists())
+        self.assertFalse(self.ap.docker("exec", m))
+
+    def test_reload_failures(self):
+        cfg = self.ap.gw_dir / "config.yaml"
+        before = cfg.read_text()
+        self.ap.flag("fail-validate")
+        p = self.ap.run("reload", check=False)
+        self.assertIn("failed validation", p.stderr)
+        self.assertEqual(cfg.read_text(), before)
+        self.ap.flag("fail-validate", False)
+        self.ap.flag("no-reload")
+        p = self.ap.run("reload", check=False)
+        self.assertIn("didn't reload its config", p.stderr)
+        self.assertEqual(self.ap.run("reload", "now", check=False).returncode, 1)
+
+
+class KillAll(AgentctlCase):
+    """kill-all and resume (ADR 0023)."""
+
+    def setUp(self):
+        super().setUp()
+        self.up()
+        self.ap.run("spawn", "pi-web", "pw", check=True)
+        self.ap.run("spawn", "web", "zz", check=True)
+        self.marker = self.ap.home / "killed"
+
+    def running(self):
+        return {n for n, r in self.ap.containers().items() if r == "true"}
+
+    def test_kill_all_and_resume(self):
+        self.assertEqual(self.running(), {"ap-gateway", "ap-dns", "pi-pw", "zc-zz"})
+        p = self.ap.run("kill-all", check=True)
+        self.assertIn("KILLED", p.stdout)
+        marker = self.marker.read_text().splitlines()
+        self.assertRegex(marker[0], r"^killed_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(sorted(marker[1:]), ["stopped=pw", "stopped=zz"])
+        self.assertEqual(self.running(), {"ap-dns"})          # every agent and the gateway, not the resolver
+        self.assertEqual(self.ap.units(), {"agentplane-resolver.service"})
+        self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(),
+                         (REPO / "gateway" / "deny-all.yaml").read_text())
+        kills = [c.args for c in self.ap.docker("kill")]
+        self.assertEqual(sorted(kills[0][1:]), ["ap-gateway", "pi-pw", "zc-zz"])
+
+        # while killed
+        for args, what in ((("spawn", "pi-web", "new"), "spawn"), (("recreate", "pw"), "recreate"),
+                           (("up", "gateway"), "up gateway"), (("up",), "up gateway")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                p = self.ap.run(*args, check=False)
+                self.assertIn(f"the kill switch is set (agentctl kill-all, since", p.stderr)
+                self.assertIn(f"{what} refused until: agentctl resume", p.stderr)
+                self.assertFalse(self.ap.docker("create", m))
+                self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo"])
+        self.ap.run("up", "resolver", check=True)              # the resolver isn't part of the kill
+        p = self.ap.run("reload", check=True)
+        self.assertIn("deny-all", p.stdout)
+        self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(),
+                         (REPO / "gateway" / "deny-all.yaml").read_text())
+        for cmd in ("status", "ps"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.ap.run(cmd, check=True).stdout.startswith("*** KILLED since 20"))
+        p = self.ap.run("kill-all", check=True)                # rerun: safe, keeps the first time
+        self.assertIn("already set", p.stdout)
+        self.assertEqual(self.marker.read_text().splitlines()[0], marker[0])
+
+        # resume: the gateway comes back with the normal config; agents stay stopped
+        m = self.ap.mark()
+        p = self.ap.run("resume", check=True)
+        self.assertFalse(self.marker.exists())
+        self.assertIn("agentctl recreate pw", p.stdout)
+        self.assertIn("agentctl recreate zz", p.stdout)
+        self.assertEqual(len(self.creates("ap-gateway", m)), 1)
+        self.assertEqual(self.running(), {"ap-gateway", "ap-dns"})
+        self.assertEqual(sorted(self.gateway_keys()), ["pw", "zz"])
+        self.assertFalse(self.ap.run("status", check=True).stdout.startswith("***"))
+        self.ap.run("recreate", "pw", check=True)
+        self.assertIn("nothing to resume", self.ap.run("resume", check=True).stdout)
+
+    def test_resume_refuses_when_config_does_not_render(self):
+        self.ap.run("kill-all", check=True)
+        (self.ap.agents / "zz" / "profile").write_text("nosuch\n")
+        p = self.ap.run("resume", check=False)
+        self.assertIn("still killed", p.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_kill_all_reports_what_it_could_not_stop(self):
+        self.ap.flag("kill-ignored")
+        p = self.ap.run("kill-all", check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("NOT everything is confirmed stopped", p.stderr)
+        self.assertIn("container pi-pw is still running", p.stderr)
+        self.assertTrue(self.marker.exists())
+        self.ap.flag("kill-ignored", False)
+        self.ap.flag("ps-fails")
+        p = self.ap.run("kill-all", check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("listing containers (is docker up?)", p.stderr)
+        # the units are still stopped, found from the agent directories
+        self.assertEqual(self.ap.units(), {"agentplane-resolver.service"})
+
+    def test_kill_switch_set_during_spawn_or_recreate(self):
+        # kill-all lands after the container is created: its unit is never started
+        self.ap.flag("kill-on-create")
+        for args, unit, what in ((("spawn", "pi-web", "late"), "agentplane-pi@late.service", "starting late"),
+                                 (("recreate", "zz"), "agentplane-agent@zz.service", "starting zz")):
+            with self.subTest(args=args):
+                if self.marker.exists():
+                    self.marker.unlink()
+                p = self.ap.run(*args, check=False)
+                self.assertIn(f"{what} refused until: agentctl resume", p.stderr)
+                self.assertNotIn(unit, self.ap.units())
+
+
+class BundleScripts(unittest.TestCase):
+    """The fixed scripts bundle-in and bundle-out run in the agent's container, run here with real git on
+    a scratch directory standing in for /workspace (ADR 0020)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ap-bundle-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ws = self.tmp / "workspace"
+        self.ws.mkdir()
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp), "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "op", "GIT_AUTHOR_EMAIL": "op@example.invalid",
+                    "GIT_COMMITTER_NAME": "op", "GIT_COMMITTER_EMAIL": "op@example.invalid"}
+        self.op = self.tmp / "op"
+        self.git(None, "init", "-q", "-b", "main", str(self.op))
+        self.commit(self.op, "one")
+        self.git(self.op, "branch", "dev")
+        self.git(self.op, "tag", "v1")
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", *([] if cwd is None else ["-C", str(cwd)]), *args], env=self.env,
+                              capture_output=True, text=True, check=True).stdout
+
+    def commit(self, repo, msg):
+        (repo / "f").write_text(msg)
+        self.git(repo, "add", "f")
+        self.git(repo, "commit", "-q", "-m", msg)
+
+    def script(self, var):
+        text = Workspace.bundle_script(var)
+        self.assertIn("/workspace", text)
+        return text.replace("/workspace", str(self.ws))
+
+    def bundle_in(self, data, repo="repo"):
+        return subprocess.run(["sh", "-c", self.script("BUNDLE_IN_SH"), "sh", repo, "dev1"], input=data,
+                              env=self.env, capture_output=True, cwd=self.tmp)
+
+    def op_bundle(self):
+        return subprocess.run(["git", "-C", str(self.op), "bundle", "create", "-q", "-", "--all"],
+                              env=self.env, capture_output=True, check=True).stdout
+
+    def heads(self, repo, prefix):
+        out = self.git(repo, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
+        return dict(l.split() for l in out.splitlines())
+
+    def test_clone_then_update_only_operator_refs(self):
+        p = self.bundle_in(self.op_bundle())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = self.ws / "repo"
+        self.assertEqual(self.git(r, "symbolic-ref", "HEAD").strip(), "refs/heads/main")
+        self.assertEqual(sorted(self.heads(r, "refs/heads")), ["refs/heads/dev", "refs/heads/main"])
+        self.assertEqual(sorted(self.heads(r, "refs/remotes/operator")),
+                         ["refs/remotes/operator/dev", "refs/remotes/operator/main"])
+        self.assertIn("refs/tags/v1", self.heads(r, "refs/tags"))
+        self.assertEqual(self.git(r, "config", "user.name").strip(), "dev1")
+        self.assertEqual((r / "f").read_text(), "one")
+        # the agent commits; the operator sends a newer main: only refs/remotes/operator/* move
+        self.git(r, "-c", "user.name=dev1", "commit", "-q", "--allow-empty", "-m", "agent")
+        agent_main = self.heads(r, "refs/heads")["refs/heads/main"]
+        self.commit(self.op, "two")
+        p = self.bundle_in(self.op_bundle())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(b"local branches and working tree untouched", p.stdout)
+        self.assertEqual(self.heads(r, "refs/heads")["refs/heads/main"], agent_main)
+        self.assertEqual(self.heads(r, "refs/remotes/operator")["refs/remotes/operator/main"],
+                         self.heads(self.op, "refs/heads")["refs/heads/main"])
+        self.assertEqual((r / "f").read_text(), "one")
+        self.assertEqual([x.name for x in self.ws.iterdir()], ["repo"])     # no spooled bundle left
+
+        # bundle-out: the agent's branches only (no tags, no remote refs), complete
+        out = subprocess.run(["sh", "-c", self.script("BUNDLE_OUT_SH"), "sh", "repo"], env=self.env,
+                             capture_output=True, check=True).stdout
+        b = self.tmp / "out.bundle"
+        b.write_bytes(out)
+        refs = sorted(l.split()[1] for l in self.git(self.op, "bundle", "list-heads", str(b)).splitlines())
+        self.assertEqual(refs, ["refs/heads/dev", "refs/heads/main"])
+        self.git(self.op, "bundle", "verify", "-q", str(b))
+
+    def test_refusals(self):
+        (self.ws / "plain").mkdir()
+        (self.ws / "plain" / "keep").write_text("x")
+        p = self.bundle_in(self.op_bundle(), "plain")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn(b"is not a git repository: refusing", p.stderr)
+        self.assertTrue((self.ws / "plain" / "keep").exists())
+        os.symlink(self.op, self.ws / "link")
+        self.assertEqual(self.bundle_in(self.op_bundle(), "link").returncode, 3)
+        p = self.bundle_in(b"")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn(b"empty bundle", p.stderr)
+        p = self.bundle_in(b"garbage\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertFalse((self.ws / "repo").exists())        # a failed first bundle-in leaves nothing
+        self.assertEqual(sorted(x.name for x in self.ws.iterdir()), ["link", "plain"])
+        p = subprocess.run(["sh", "-c", self.script("BUNDLE_OUT_SH"), "sh", "plain"], env=self.env,
+                           capture_output=True)
+        self.assertEqual(p.returncode, 3)
+
+
+class ConfigSection(unittest.TestCase):
+    """config_section, called directly from lib/agentctl/gateway.sh."""
+
+    def section(self, text):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+            f.write(text)
+            f.flush()
+            p = subprocess.run(["bash", "-c", 'source "$1"; config_section "$2"', "bash",
+                                str(REPO / "lib" / "agentctl" / "gateway.sh"), f.name],
+                               capture_output=True, text=True, check=True, env={"PATH": STUB_PATH})
+        return p.stdout
+
+    def test_config_section(self):
+        text = ("# top comment\nconfig:\n  database:\n    url: x\n\n  # a comment\n  modelCatalog: [{inline: 1}]\n"
+                "  logging:\n    format: json\nllm:\n  port: 4000\n")
+        self.assertEqual(self.section(text), "  database:\n    url: x\n  logging:\n    format: json\n")
+        self.assertEqual(self.section("llm:\n  port: 1\n"), "")
+        self.assertEqual(self.section(text.replace("[{inline: 1}]", "[{inline: 2}]")), self.section(text))
+
+    def test_missing_file(self):
+        p = subprocess.run(["bash", "-c", 'source "$1"; config_section /nonexistent; echo rc=$?', "bash",
+                            str(REPO / "lib" / "agentctl" / "gateway.sh")], capture_output=True, text=True)
+        self.assertEqual(p.stdout, "rc=0\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -43,18 +43,23 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [x] Agent-facing instructions: `docs/sandbox-dev.md` (not an AGENTS.md, which would hide CLAUDE.md from pi)
 - [h] Build and try it: `spawn pi-dev dev`, then the checks in `docs/sandbox-dev.md`
 
-### 3. Tests (ADR 0022) — branch `tests`
-- [~] Review the codebase for test coverage
-- [~] One entry point (`tests/run.sh`): shellcheck, `render.py` unit tests (stdlib `unittest`, no new
-  deps), `agentctl` tests with stubbed `docker`/`systemctl`/`sudo`, and gateway config validation
-- [ ] Wire the dev profile (step 2) to run it
+### 3. Tests (ADR 0022) — merged
+- [x] Coverage review (table in ADR 0022)
+- [x] `tests/run.sh`: 117 tests, ~25 s, offline-capable. shellcheck on every script; `render.py` unit
+  tests; `agentctl` with stub docker/systemctl/sudo, asserting after every test that no secret reaches
+  argv, hardening flags are present, and sudo calls match the sudoers file; bundles, agent-fetch,
+  kill-all, claude-token, tasks-setup; gateway configs validated with the pinned binary
+- [ ] Host smoke tests (`tests/smoke.sh`): what needs root, docker or gVisor
+- [h] Wire the dev profile to run it: try `tests/run.sh` inside a `pi-dev` agent
 
 ### 4. Safety before unattended work
 - [x] `agentctl kill-all` / `resume` (ADR 0023): kill file, SIGKILL agents and gateway, units disabled,
   fixed deny-all gateway config; spawn/recreate/up refused until `resume`
 - [h] Try it on the host (checklist in ADR 0023)
-- [~] Review findings F1 (units fail open without the firewall), F2 (MCP allowlist renders as allow-all)
-  and F3 (Telegram route without auth) (ADR 0024) — branch `review-f1-f3`
+- [x] Review findings F1–F3 (ADR 0024): units `Requires=` the firewall and check its rules before
+  starting; atomic firewall apply; MCP tools denied by default; Telegram route needs the agent's key
+  (ZeroClaw only), and at most one Telegram agent for now
+- [h] Deploy and check on the host (checklist in ADR 0024); `recreate assistant` for the Telegram auth
 - [ ] Review findings F4–F15 (next wave; several touch the same files as kill-all)
 
 ### 5. Tracker on the host (ADR 0025) — merged
