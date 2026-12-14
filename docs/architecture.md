@@ -197,6 +197,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 | `agentctl reload` | re-render and hot-apply the gateway config (keys, budgets, model prices), no restart (ADR 0016) |
 | `agentctl logs <agent\|gateway> [-f]` | tail logs |
 | `agentctl spawn <profile> [name]` | new agent: generate a token, register it with the gateway (key + budget + tool allowlist), render the config, start the container |
+| `agentctl recreate <agent>` | rebuild the agent's container from its current profile, image and secrets (new Claude token, rebuilt image, memory/pids/model); keeps workspace, state and gateway token (ADR 0019) |
 | `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
 | `agentctl push <agent> < files.tgz` / `pull <agent> > files.tgz` | copy files into / out of the agent's `/workspace` as a gzipped tar; pulled archives are untrusted (ADR 0013) |
 | `agentctl stats [--since 1d]` | tokens and calls per agent and model, from the gateway access log |
@@ -221,7 +222,7 @@ Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode
 
 ### Phase 6: operations
 
-- **Updates:** pin versions and digests. To update, bump the pin, read the release notes, rebuild, then `agentctl` restart. (LiteLLM's March 2026 PyPI compromise is a reminder of why pinning matters.)
+- **Updates:** pin versions and digests. To update, bump the pin, read the release notes, rebuild, then `agentctl up gateway|resolver` or `agentctl recreate <agent>` (ADR 0019). (LiteLLM's March 2026 PyPI compromise is a reminder of why pinning matters.)
 - **Backups:** `/var/lib/agentplane/agents/*/workspace` and `state`, plus `/opt/agentplane` configs. Secrets are backed up separately, if at all.
 - **Key rotation:** provider keys are changed only in `/etc/agentplane/secrets`, followed by a gateway restart. Agent tokens rotate through `destroy`/`spawn`, or with a future `agentctl rotate`.
 - **Monitoring:** a daily `agentctl stats` summary sent to Telegram (via the gateway); alerts on 401/403 spikes, denied tool calls and container restarts/OOMs.
@@ -279,5 +280,5 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)
 - [ ] Gateway agent keys as `keyHash` instead of plaintext
 - [ ] pi agents (ADR 0012): first agent live 2026-12-13 (attach, run and prompt caching verified). Image tags now change with `images/` contents (ADR 0014). Next: our own pi package (extensions, skills, subagents; after nateberkopec/agent-stuff); MCP via the gateway; Go models on non-OpenAI APIs
-- [ ] Respawn `assistant` to pick up full autonomy (ADR 0011), or add a re-render command that keeps its state
+- [ ] `agentctl recreate assistant` to pick up full autonomy (ADR 0011) with its state kept (ADR 0019; not yet run on the host)
 - [ ] Messaging between agents: deferred until the basics work (pi-messenger/pi-intercom need state shared between containers)

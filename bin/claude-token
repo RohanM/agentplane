@@ -8,7 +8,7 @@
 #
 # The token never appears in a command line (it's piped into sudo tee). What `claude setup-token` prints is
 # recorded in a private temporary directory, removed on exit. Agents read the token when agentctl creates
-# their containers, so running agents keep the old one until respawned.
+# their containers, so running agents keep the old one until `agentctl recreate <agent>` (ADR 0019).
 set -euo pipefail
 
 DEST=/etc/agentplane/secrets/claude/operator.oauth_token
@@ -58,4 +58,4 @@ sudo install -d -m 0750 -o root -g agentplane "$(dirname "$DEST")"
 sudo install -m 0640 -o root -g agentplane /dev/null "$DEST.new"
 printf '%s' "$token" | sudo tee "$DEST.new" >/dev/null
 sudo mv -f "$DEST.new" "$DEST"
-say "stored (…${token: -4}). New Claude agents get it at spawn; running ones keep the old token until respawned."
+say "stored (…${token: -4}). New Claude agents get it at spawn; running ones keep the old token until: sudo -u agentplane agentctl recreate <agent>"

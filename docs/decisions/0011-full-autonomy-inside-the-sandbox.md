@@ -34,6 +34,6 @@ The security model is: **build a sandbox with guardrails, then give the agent fu
   Claude-enabled agent's subscription token is protected only by being one token per agent, by `sealed`
   mode where it matters, and by revocation (how to revoke quickly is still open).
 - The live `assistant` keeps its rendered `supervised` config until it is respawned; there is no
-  re-render command yet (`destroy` wipes its state).
+  re-render command yet (`destroy` wipes its state). Now there is: `agentctl recreate assistant` (ADR 0019).
 - More weight on the guardrails that are still unverified: the smoke tests (Phase 5), `kill-all`, and
   alerts on unusual gateway or DNS activity (Phase 6).

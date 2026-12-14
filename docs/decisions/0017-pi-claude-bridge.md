@@ -118,6 +118,8 @@ The [auth docs](https://code.claude.com/docs/en/authentication):
 - **`bin/claude-token`** (run by the human, as themselves): runs `claude setup-token` under `script(1)`,
   picks the token out of its output (or asks for a paste), checks its shape, and writes it with
   `sudo tee` (never in a command line). `--stdin` stores a token minted elsewhere.
+  - Agents get the token when their container is created, so running agents keep the old one until
+    `agentctl recreate <agent>`, which rebuilds the container and keeps its state (ADR 0019).
 - **Not done:** no `claude-bridge.json` is rendered; the bridge's defaults are what we want
   (`strictMcpConfig`, no auto-memory, the bundled binary). No `sealed` Claude profile yet.
 
