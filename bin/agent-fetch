@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# agent-fetch: bring an agent's commits back into your own clone, quarantined (ADR 0020).
+# Run by the human, as yourself, inside your own repo (not as root, not as agentplane):
+#
+#   bin/agent-fetch <agent> <repo> [base]           sudo -u agentplane agentctl bundle-out <agent> <repo>
+#   bin/agent-fetch --file <bundle> <agent> [base]  a bundle you already saved
+#
+# The agent's branches land in refs/agents/<agent>/<branch>, never in refs/heads, and the commits each
+# adds over <base> (default: main, else HEAD) are listed. Nothing from the agent's .git (config, hooks)
+# reaches this machine: a bundle holds only refs and a pack. The bundle is still untrusted, so first:
+#   - size: at most AGENT_FETCH_MAX_MB (default 512) MiB, else refused;
+#   - refs: only refs/heads/<name> with a plain name ([A-Za-z0-9._/-], git check-ref-format), at most 500;
+#   - history: complete (no prerequisites), so it can be checked on its own;
+#   - objects: `git fsck --strict` in a scratch bare repo. git (2.43, checked) does NOT apply
+#     fetch.fsckObjects to a fetch from a bundle, so that setting alone wouldn't catch malformed objects.
+# Output that comes from the agent (commit subjects) is stripped of control characters before printing.
+set -euo pipefail
+
+NAME_RE='^[a-z][a-z0-9-]{0,30}$'
+REF_RE='^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$'
+MAX_MB=${AGENT_FETCH_MAX_MB:-512}
+MAX_REFS=500
+
+die() { echo "agent-fetch: $*" >&2; exit 1; }
+say() { echo "agent-fetch: $*" >&2; }
+usage() { die "usage: agent-fetch <agent> <repo> [base] | agent-fetch --file <bundle> <agent> [base]"; }
+# Strip control characters (terminal escapes) from agent-written text; keep tab and newline.
+clean() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }
+
+[[ $EUID -ne 0 ]] || die "run this as yourself, not root"
+[[ "$MAX_MB" =~ ^[1-9][0-9]{0,5}$ ]] || die "AGENT_FETCH_MAX_MB must be a number of MiB"
+max=$((MAX_MB * 1024 * 1024))
+
+file=""
+if [[ "${1:-}" == --file ]]; then
+  [[ $# -ge 3 && $# -le 4 ]] || usage
+  file=$2; agent=$3; repo=""; base=${4:-}
+  [[ -f "$file" ]] || die "no such file: $file"
+else
+  [[ $# -ge 2 && $# -le 3 ]] || usage
+  agent=$1; repo=$2; base=${3:-}
+  [[ "$repo" =~ $NAME_RE ]] || die "invalid repo name: $repo"
+fi
+[[ "$agent" =~ $NAME_RE ]] || die "invalid agent name: $agent"
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "run this inside your own git repository"
+if [[ -z "$base" ]]; then
+  if git show-ref -q --verify refs/heads/main; then base=main; else base=HEAD; fi
+fi
+[[ "$base" != -* ]] || die "invalid base: $base"
+git rev-parse -q --verify "$base^{commit}" >/dev/null || die "base isn't a commit here: $base"
+
+work=$(mktemp -d)   # mode 0700
+trap 'rm -rf "$work"' EXIT
+b=$work/agent.bundle
+
+if [[ -n "$file" ]]; then
+  (( $(stat -c %s "$file") <= max )) || die "$file is over $MAX_MB MiB (AGENT_FETCH_MAX_MB)"
+  cp -- "$file" "$b"
+else
+  say "sudo -u agentplane agentctl bundle-out $agent $repo"
+  set +o pipefail
+  sudo -u agentplane agentctl bundle-out "$agent" "$repo" | head -c $((max + 1)) >"$b"
+  rc=("${PIPESTATUS[@]}")
+  set -o pipefail
+  (( $(stat -c %s "$b") <= max )) || die "the bundle is over $MAX_MB MiB (AGENT_FETCH_MAX_MB); not fetched"
+  (( rc[0] == 0 )) || die "agentctl bundle-out failed"
+fi
+[[ -s "$b" ]] || die "empty bundle"
+
+# A scratch bare repo, ours: its config and hooks are git init's (sample hooks only, none active).
+q=$work/check.git
+git init -q --bare "$q"
+git -C "$q" bundle verify "$b" >/dev/null 2>"$work/err" \
+  || { clean <"$work/err" >&2; die "not a complete, valid bundle (an incremental bundle is refused)"; }
+
+mapfile -t heads < <(git -C "$q" bundle list-heads "$b")
+(( ${#heads[@]} > 0 )) || die "the bundle has no refs"
+(( ${#heads[@]} <= MAX_REFS )) || die "the bundle has ${#heads[@]} refs (more than $MAX_REFS)"
+branches=()
+for h in "${heads[@]}"; do
+  ref=${h#* }
+  if ! [[ "$h" =~ ^[0-9a-f]{40}([0-9a-f]{24})?\ refs/ && "$ref" =~ $REF_RE ]] \
+     || ! git check-ref-format "$ref"; then
+    die "refused: unexpected ref in the bundle: $(printf '%q' "$ref")"
+  fi
+  branches+=("${ref#refs/heads/}")
+done
+
+git -C "$q" fetch -q --no-tags "$b" '+refs/heads/*:refs/heads/*' 2>"$work/err" \
+  || { clean <"$work/err" >&2; die "fetching into the scratch repo failed"; }
+git -C "$q" fsck --strict --no-dangling --no-progress >"$work/err" 2>&1 \
+  || { clean <"$work/err" >&2; die "git fsck found bad objects; nothing fetched into your repo"; }
+
+git fetch -q --no-tags --no-write-fetch-head "$b" "+refs/heads/*:refs/agents/$agent/*" \
+  || die "git fetch into refs/agents/$agent/* failed"
+
+say "fetched ${#branches[@]} branch(es) into refs/agents/$agent/ (base: $base)"
+for br in "${branches[@]}"; do
+  echo
+  echo "== refs/agents/$agent/$br ($(git rev-list --count "$base..refs/agents/$agent/$br") new over $base)"
+  git --no-pager log --no-color --oneline --no-decorate "$base..refs/agents/$agent/$br" | clean
+done
+cat >&2 <<EOF
+
+agent-fetch: review before use, e.g.:
+  git log -p $base..refs/agents/$agent/<branch>
+  git merge --ff-only refs/agents/$agent/<branch>     (or cherry-pick)
+agent-fetch: the content is the agent's (untrusted): review build files, scripts and .gitmodules before running anything.
+agent-fetch: drop the quarantine refs: git for-each-ref --format='delete %(refname)' refs/agents/$agent/ | git update-ref --stdin
+EOF
