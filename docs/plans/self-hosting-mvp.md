@@ -54,7 +54,7 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
   tests; `agentctl` with stub docker/systemctl/sudo, asserting after every test that no secret reaches
   argv, hardening flags are present, and sudo calls match the sudoers file; bundles, agent-fetch,
   kill-all, claude-token, tasks-setup; gateway configs validated with the pinned binary
-- [ ] Host smoke tests (`tests/smoke.sh`): what needs root, docker or gVisor
+- [h] Host smoke tests (`tests/smoke.sh`): what needs root, docker or gVisor
 - [h] Wire the dev profile to run it: try `tests/run.sh` inside a `pi-dev` agent
 
 ### 4. Safety before unattended work
@@ -78,47 +78,57 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 ### 6. Orchestrator for one task (ADR 0026) — merged
 - [x] `bin/orchestrate`: claim a ready `agent`-labelled issue, spawn `t-<id>` (pi-dev), bundle-in, `agentctl
   run --in agentplane`, agent-fetch, comment + `awaiting-review` (or reopen with `failed`), destroy
-- [ ] Flaky test: `test_agentctl.KillAll.test_kill_all_and_resume` fails ~1 run in 3 under parallel load
+- [x] Flaky test: `test_agentctl.KillAll.test_kill_all_and_resume` fails ~1 run in 3 under parallel load
 - [h] First real task (commands in ADR 0026)
 
 ### 6a. Draw the boundary (before 7)
-- [ ] ADR 0028: the agentplane / orchestration boundary and its contract
-- [ ] Move orchestration into its own directory: `bin/orchestrate`, `bin/tasks`, `bin/tasks-setup`,
+- [x] ADR 0028: the agentplane / orchestration boundary and its contract
+- [x] Move orchestration into its own directory: `bin/orchestrate`, `bin/tasks`, `bin/tasks-setup`,
   `lib/tasks/seed.json`, their tests; update `tests/run.sh`, README, architecture doc, ADR 0025/0026 paths
-- [ ] `agentctl status --json` (`lib/agentctl/commands.sh`); orchestrate stops parsing the text output
-- [ ] Move the project-specific settings (repo name, prompt, check commands) into an orchestration config;
+- [x] `agentctl status --json` (`lib/agentctl/commands.sh`); orchestrate stops parsing the text output
+- [x] Move the project-specific settings (repo name, prompt, check commands) into an orchestration config;
   orchestrate stops reading `profiles/` and copying agentctl's name rule where `agentctl` can answer
 
 ### 7. Review and merge (ADR 0030; after 6a)
-- [ ] `agentctl notify` (ADR 0029): generic text from stdin, sent through the gateway to the operator's
+- [x] `agentctl notify` (ADR 0029): generic text from stdin, sent through the gateway to the operator's
   chat. Design needed: only ZeroClaw agent keys may use the Telegram route now (ADR 0024), and the chat ID
   comes from the site config. Touches `bin/agentctl`, `lib/agentctl/`, `bin/render.py`,
   `gateway/config.template.yaml`, tests
-- [ ] Reviewer: a second sandboxed agent on Opus (`pi-claude`) gets the implementer's branch, reviews it,
+- [x] Reviewer: a second sandboxed agent on Opus (`pi-claude`) gets the implementer's branch, reviews it,
   commits fixes, runs the checks, and returns a verdict. The implementer's summary is passed as untrusted
-- [ ] Merge: approved and checks pass → fast-forward the operator's `main` (only if the tree is clean and it
+- [x] Merge: approved and checks pass → fast-forward the operator's `main` (only if the tree is clean and it
   is a fast-forward), close the issue, notify with issue id, outcome and commit range only. Otherwise
   hold for the operator and notify. No push (assumed)
-- [ ] Notes: the reviewer may return a short note for a next run; orchestrate appends it to the issue's
+- [x] Notes: the reviewer may return a short note for a next run; orchestrate appends it to the issue's
   notes, never through argv (TODO: check `bd` takes notes from a file). Implementer output never goes there
-- [ ] Unchanged: failure reopens with `failed`; no commits goes to the operator; a failed destroy warns
+- [x] Unchanged: failure reopens with `failed`; no commits goes to the operator; a failed destroy warns
 - [ ] Decide at design time: orchestrate, agent-fetch and `bin/tasks` run from the operator's clone, so
   merged changes to them run on the host at the next run, with no deploy step. Recommended: run them from a
   checkout the operator updates by hand
 
 ### Follow-ups from the quiz
-- [ ] `install.sh`: exclude `/tests` from the rsync to `/opt/agentplane` (check that its profile check and
+- [x] `install.sh`: exclude `/tests` from the rsync to `/opt/agentplane` (check that its profile check and
   nothing else needs them)
-- [ ] `install.sh`: exclude `/.claude` too (Claude Code's local worktrees there would be copied)
-- [ ] ADR 0025: results are comments, not `--append-notes`; notes are only for the reviewer's note
-- [ ] ADR 0027: record F14 (output left unfiltered), F10 (token stays in env), F5 (Debian packages not
+- [x] `install.sh`: exclude `/.claude` too (Claude Code's local worktrees there would be copied)
+- [x] ADR 0025: results are comments, not `--append-notes`; notes are only for the reviewer's note
+- [x] ADR 0027: record F14 (output left unfiltered), F10 (token stays in env), F5 (Debian packages not
   pinned until Phase 6)
-- [ ] Resource limits on helper containers (open question 17)
-- [ ] Before the repo goes public: check the tree and history for personal or site-specific details
+- [x] Resource limits on helper containers (open question 17)
+- [h] Before the repo goes public: check the tree and history for personal or site-specific details
 - [ ] Check `bin/claude-token` for a truncated token on first real use (open question 16)
 
 Unchanged by the quiz: one Telegram agent; tracker backups stay local until Phase 6; agents stay stopped
 after `resume`; pi-dev keeps $5 / 200M tokens a day (check `agentctl ps` after the first task).
+
+## State at 2026-12-14, after the merges
+Everything above marked done is on `main`; step 7 and `tests/smoke.sh` have not run on the host.
+- [h] `sudo ./install.sh`, `sudo -u agentplane agentctl up gateway` (new notify listener), then one
+  orchestrated task with review (ADR 0029 and 0030 host checklists)
+- [h] `sudo tests/smoke.sh`; reboot for the pending kernel
+- [h] History review (followups): no secrets; the author email, `rohan` and `/home/rohan` paths are in the
+  tree and history. Decide before publishing
+- [ ] Decide: a separate checkout for orchestration; a sealed reviewer (it runs the implementer's code
+  while holding the Claude token); re-running checks outside the reviewer's word (ADR 0030)
 
 ## Order of work (proposed)
 1. **Deploy what's on main** (operator; [steps](next-session.md#part-b-deploying-to-the-host-the-operator-runs-these-offer-this-as-the-first-next-step)),
