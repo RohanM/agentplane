@@ -7,7 +7,7 @@
 #   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
 # Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>
 # (never secrets/claude/). The env vars pass through agentctl's own environment (`docker -e NAME`), never
-# a command line or a file.
+# a command line; Docker does keep them in the container's config (`docker inspect`, review F10, ADR 0027).
 #
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
 # built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny

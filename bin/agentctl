@@ -61,9 +61,9 @@ usage: agentctl <command> [args]
                                already a repo, update only its refs/remotes/operator/* (ADR 0020)
   bundle-out <agent> <repo> > repo.bundle   the repo's branches as a git bundle on stdout (untrusted: fetch
                                it with bin/agent-fetch, ADR 0020)
-  stats [--since 1d]           tokens and calls per agent/model (from gateway logs)
-  backup <file>                tar of agent state + site config (no secrets)
-  restore <file>
+  stats [--since 1d]           (not built yet) tokens and calls per agent/model (from gateway logs)
+  backup <file>                (not built yet) tar of agent state + site config (no secrets)
+  restore <file>               (not built yet)
   kill-all                     emergency stop: kill every agent and the gateway, gateway config deny-all;
                                spawn, recreate and up gateway refused until resume (ADR 0023)
   resume                       lift the kill switch and start the gateway; agents stay stopped

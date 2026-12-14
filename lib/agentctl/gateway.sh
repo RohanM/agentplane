@@ -85,7 +85,10 @@ apply_gateway_config() {
 }
 
 # gw_docker run|create ARGS...: docker with the gateway's hardening, mounts and secret env. Secret values
-# pass through this process's environment (-e NAME), never on a command line or in a file.
+# pass through this process's environment (-e NAME), never on a command line. Docker keeps them in the
+# container's config, which `docker inspect ap-gateway` shows to the docker group (review F10, ADR 0027):
+# the token goes into a route path through $ENV (ADR 0008). TODO: whether a path rewrite can read a file
+# instead (would keep it out of docker inspect); try it with the pinned binary.
 gw_docker() {
   local verb=$1; shift
   SESSION_KEY=$(<"$GW_DIR/session_key") TELEGRAM_BOT_TOKEN=$(<"$SECRETS/telegram_bot_token") \

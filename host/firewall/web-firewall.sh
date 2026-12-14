@@ -18,7 +18,10 @@
 # The networks are created (and their options verified) by install.sh:
 #   ap-web:    br-ap-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE
 #   ap-sealed: br-ap-sealed, enable_icc=false, --ip-range $NET_SEALED_DYNAMIC_RANGE, --internal
-#   (IPv4 only; agents also run with --sysctl net.ipv6.conf.all.disable_ipv6=1)
+#   (IPv4 only: the networks have no IPv6 subnet, and ip6_guard below drops IPv6 from both bridges. Agents
+#   don't set net.ipv6.conf.all.disable_ipv6=1 (review F11: this line used to say they did). TODO: whether
+#   runsc accepts that sysctl is unverified; check before adding it to BASE_FLAGS, as agentplane:
+#   docker run --rm --runtime=runsc --network ap-web --sysctl net.ipv6.conf.all.disable_ipv6=1 <zc image> true)
 #
 # Trust model: no rule trusts a *source* address on an agent bridge. Agents can be assumed able to spoof
 # their source IP, so every ACCEPT is keyed on destination (+ port) or on conntrack state. The gateway and

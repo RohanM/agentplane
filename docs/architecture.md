@@ -84,7 +84,8 @@ ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect d
 | `spawn_subagent`, `delegate` | **Keep for now** | These are in-process children with the *same* container and identity. Truly isolated spawning comes later via the gateway → `agentctl` (Phase 7). |
 | `web_fetch` | **web: keep** · sealed: replace | Sealed: MCP fetch server behind the gateway (e.g. the reference `mcp-server-fetch`). |
 | `web_search_tool` | **web: keep** · sealed: replace | Default provider is DuckDuckGo, which needs no key. If you want a keyed provider (Brave/Tavily), consider an MCP search server behind the gateway even in `web` mode so the key stays out of the agent. |
-| `http_request`, `file_download` | **web: keep** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
+| `http_request` | **web: keep** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
+| `file_download` | **Disable** (both modes) | Not granted by the templates (`profiles/web.yaml` lists it as disabled). |
 | `browser` | **Disable** | Opt-in anyway. Headless Chromium costs a lot of RAM. Revisit as an MCP Playwright container if needed. |
 | ZeroClaw `sandbox` backend | **`none`** | The container *is* the sandbox. ZeroClaw's docker backend would need the Docker socket, which is never allowed, and firejail/landlock inside gVisor add little. |
 
@@ -175,11 +176,12 @@ Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/d
   - `[channels.telegram.home]` with `enabled=true`, and either `api_base_url=http://gateway:4100` or the bot token direct (per Phase 0). `[peer_groups.telegram_home] external_peers=["<your numeric Telegram ID>"]`.
   - Autonomy: full (ADR 0011): `level = "full"`, `allowed_commands = ["*"]`, no approval gates. (Until 2026-12-13: supervised, with Telegram approvals and a shell allowlist.)
   - The tool selection from §4 for the profile's network mode, and sandbox `none`.
-- Container flags (`--network` and `--dns` come from the profile):
+- Container flags (`--network` comes from the profile; DNS is a mounted `resolv.conf`, not `--dns`; no restart
+  policy: a systemd unit per agent supervises the container, ADR 0010):
   ```
-  --runtime=runsc --network ap-web|ap-sealed [--dns <resolver-ip>] --read-only --tmpfs /tmp
+  --runtime=runsc --network ap-web|ap-sealed --read-only --tmpfs /tmp
   --cap-drop ALL --security-opt no-new-privileges --user 10001
-  --memory 1g --pids-limit 256 --restart unless-stopped
+  --memory 1g --pids-limit 256
   -v /var/lib/agentplane/agents/<id>/workspace:/workspace
   -v /var/lib/agentplane/agents/<id>/state:/home/zc/.zeroclaw
   ```
