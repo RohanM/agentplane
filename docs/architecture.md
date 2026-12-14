@@ -205,6 +205,7 @@ This is a small bash script (Python later if it grows). It accepts only fixed su
 | `agentctl bundle-in <agent> <repo> < x.bundle` / `bundle-out <agent> <repo> > x.bundle` | git into an agent (cloned to `/workspace/<repo>`) and its branches back as a bundle; fetch them with `bin/agent-fetch` into `refs/agents/<agent>/*` (ADR 0020) |
 | `bin/orchestrate [--issue ID] [--profile P] [--dry-run]` (run by you, not agentctl) | one tracker task: claim, spawn `t-<id>`, `bundle-in`, `run --in agentplane`, `agent-fetch`, record on the issue, destroy (ADR 0026) |
 | `agentctl stats [--since 1d]` | tokens and calls per agent and model, from the gateway access log |
+| `agentctl notify < message` | a short plain-text message to your Telegram chat, sent through the gateway (the bot token stays there; ADR 0029) |
 | `agentctl kill-all` / `resume` | emergency stop: kill all agents and the gateway, gateway config deny-all, spawn/recreate/up refused until `resume` (ADR 0023) |
 
 Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode (`web`/`sealed`), the model(s), budget, ZeroClaw tool selection, MCP tool allowlist, memory limit and channel.

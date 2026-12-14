@@ -6,7 +6,16 @@
 # While the kill switch is set, the deny-all config instead (ADR 0023).
 render_gateway_config() {
   if killed; then cat "$DENY_ALL_CONFIG"; return; fi
-  render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles"
+  render_normal_gateway_config
+}
+
+# The normal config, whatever the kill switch says (resume checks it before lifting the switch). It holds
+# agentctl's notify key and the site's Telegram ID for the notify route (ADR 0029).
+render_normal_gateway_config() {
+  load_site
+  ensure_notify_key
+  render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" "$NOTIFY_KEY" \
+    "${TELEGRAM_USER_ID:-}"
 }
 
 gateway_running() { [[ "$(docker inspect -f '{{.State.Running}}' ap-gateway 2>/dev/null)" == true ]]; }

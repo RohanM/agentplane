@@ -8,7 +8,8 @@ templates need no quoting or escaping.
   profile        <profile.yaml>                        shell assignments for agentctl (NETWORK=... etc.)
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
-  gateway        <template> <agents-dir> <profiles-dir>
+  gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id>
+  notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
 """
 import base64
@@ -43,6 +44,11 @@ OPTIONAL_RATE_FIELDS = ("cacheWrite",)
 # crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
 # list always holds this never-matching allow rule: no rules from profiles means deny-all, never allow-all.
 MCP_DENY_ALL = ["false"]
+# agentctl notify (ADR 0029): the gateway's notify route accepts exactly {"chat_id": <the site's ID>, "text":
+# <1..4096 characters>}. agentctl sends at most NOTIFY_MAX_BYTES of UTF-8, control characters removed.
+NOTIFY_MAX_BYTES = 2000
+# The ID is compared as a number in the gateway's CEL rule: keep it inside a double's exact integers.
+NOTIFY_ID_MAX = 2 ** 53
 
 
 def die(msg):
@@ -275,8 +281,18 @@ def agent_entry(d, profiles_dir):
     return d.name, profile, token
 
 
-def cmd_gateway(template, agents_dir, profiles_dir):
+def notify_chat_id(telegram_id):
+    check(TELEGRAM_ID_RE, telegram_id, "TELEGRAM_USER_ID (site.env)")
+    if int(telegram_id) >= NOTIFY_ID_MAX:
+        die(f"TELEGRAM_USER_ID (site.env) is too large for the notify route: {telegram_id}")
+    return int(telegram_id)
+
+
+def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id):
     llm_keys, mcp_keys, telegram_keys = [], [], []
+    # agentctl's own key for the notify listener (ADR 0029): only agentctl holds it, no agent does.
+    notify_keys = [{"key": read_token(notify_key_file), "metadata": {"user": "agentctl-notify"}}]
+    chat_id = notify_chat_id(telegram_id)
     try:
         dirs = sorted(Path(agents_dir).iterdir())
     except OSError as e:
@@ -313,13 +329,33 @@ def cmd_gateway(template, agents_dir, profiles_dir):
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
                                ("@MCP_RULES@", MCP_DENY_ALL), ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
-                               ("@AGENT_TELEGRAM_KEYS@", telegram_keys)):
+                               ("@AGENT_TELEGRAM_KEYS@", telegram_keys), ("@NOTIFY_KEYS@", notify_keys),
+                               ("@NOTIFY_CHAT_ID@", chat_id)):
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:
             die(f"{template}: expected {placeholder} on one non-comment line, found {len(hits)}")
         lines[hits[0]] = lines[hits[0]].replace(placeholder, json.dumps(value, separators=(",", ":")))
     sys.stdout.write("".join(lines))
+
+
+def cmd_notify_body(telegram_id):
+    """agentctl notify (ADR 0029): stdin -> {"chat_id": ID, "text": TEXT} as one line of JSON. The text must be
+    UTF-8, at most NOTIFY_MAX_BYTES; control characters other than newline and tab are removed (Telegram shows
+    plain text: no parse_mode is ever sent, and the gateway refuses one)."""
+    chat_id = notify_chat_id(telegram_id)
+    raw = sys.stdin.buffer.read(NOTIFY_MAX_BYTES + 1)
+    if len(raw) > NOTIFY_MAX_BYTES:
+        die(f"the message is longer than {NOTIFY_MAX_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        die("the message isn't valid UTF-8")
+    text = "".join(c for c in text if c in "\n\t" or not (ord(c) < 0x20 or 0x7f <= ord(c) < 0xa0))
+    text = text.strip()
+    if not text:
+        die("the message is empty")
+    sys.stdout.write(json.dumps({"chat_id": chat_id, "text": text}, separators=(",", ":")) + "\n")
 
 
 # ---------------------------------------------------------------- ps (ADR 0014)
@@ -523,8 +559,8 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
 
 
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 3),
-            "ps": (cmd_ps, 6)}
+            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 5),
+            "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6)}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:

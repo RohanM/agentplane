@@ -38,6 +38,8 @@ source "$AP_OPT/lib/agentctl/bundle.sh"
 source "$AP_OPT/lib/agentctl/commands.sh"
 # shellcheck source=SCRIPTDIR/../lib/agentctl/killswitch.sh
 source "$AP_OPT/lib/agentctl/killswitch.sh"
+# shellcheck source=SCRIPTDIR/../lib/agentctl/notify.sh
+source "$AP_OPT/lib/agentctl/notify.sh"
 
 usage() {
   cat <<'EOF'
@@ -68,6 +70,8 @@ usage: agentctl <command> [args]
   kill-all                     emergency stop: kill every agent and the gateway, gateway config deny-all;
                                spawn, recreate and up gateway refused until resume (ADR 0023)
   resume                       lift the kill switch and start the gateway; agents stay stopped
+  notify < message             send a short plain-text message (stdin, at most 2000 bytes) to the operator's
+                               Telegram chat, through the gateway (ADR 0029)
 EOF
 }
 
@@ -91,6 +95,7 @@ case "$cmd" in
   bundle-out) cmd_bundle_out "$@" ;;
   kill-all)   cmd_kill_all "$@" ;;
   resume)     cmd_resume "$@" ;;
+  notify)     cmd_notify "$@" ;;
   stats|backup|restore) not_yet "$cmd" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;

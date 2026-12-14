@@ -230,9 +230,10 @@ class AgentctlEnv:
                 self.tokens_seen.add(t.read_text().strip())
             except OSError:
                 pass
-        sk = self.gw_dir / "session_key"
-        if sk.exists():
-            self.tokens_seen.add(sk.read_text().strip())
+        for f in ("session_key", "notify_key"):
+            sk = self.gw_dir / f
+            if sk.exists():
+                self.tokens_seen.add(sk.read_text().strip())
 
     def secret_values(self):
         return [v for v in [*self.secrets.values(), self.claude, *self.tokens_seen] if v]
