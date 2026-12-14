@@ -173,3 +173,9 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
   knows nothing about issues or tasks. To plan: a short ADR; move the orchestration files into their own
   directory; before step 7, machine-readable agentctl status, and the project-specific prompt and repo
   name in config; a separate repo once a second project or orchestrator needs it.
+- **A2:** changed for success only. A sandboxed Opus agent reviews the branch, fixes what it finds, and the
+  work is merged **straight into `main`** (no integration branch). The operator is notified but never
+  blocked on. Failure, no commits, and a failed destroy stay as they are. This pulls step 7 forward.
+  Risk raised and accepted "for now, we'll tighten this as we go": Opus is the only gate before agent
+  code runs on the host (`tests/run.sh` as rohan, `install.sh` as root). Assumed until said otherwise: if
+  the reviewer rejects the work or tests fail, it isn't merged and goes to the operator.
