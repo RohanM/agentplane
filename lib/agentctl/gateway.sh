@@ -68,8 +68,7 @@ up_gateway() {
   local s missing=()
   for s in "${GW_SECRETS[@]}"; do [[ -s "$SECRETS/$s" ]] || missing+=("$s"); done
   (( ${#missing[@]} == 0 )) || die "missing in $SECRETS: ${missing[*]} (see site.example/secrets.README)"
-  ensure_image "$GW_IMAGE" gateway "BASE_IMAGE=$BASE_IMAGE" "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION" \
-    "AGENTGATEWAY_ASSET=$AGENTGATEWAY_ASSET" "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256"
+  ensure_image "$GW_IMAGE" gateway "${GW_BUILD_ARGS[@]}"
   install -d -m 0700 "$GW_DIR"
   # The gateway's session key is its own state, not a provider secret: generated once, kept here.
   [[ -s "$GW_DIR/session_key" ]] || (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$GW_DIR/session_key")

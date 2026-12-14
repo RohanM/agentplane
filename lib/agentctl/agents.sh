@@ -33,10 +33,7 @@ agent_unit()      { case "$2" in pi) echo "pi@$1" ;; *) echo "agent@$1" ;; esac;
 
 ensure_pi_image() { ensure_image "$PI_IMAGE" pi "${PI_BUILD_ARGS[@]}"; }
 
-ensure_zc_image() {
-  ensure_image "$ZC_IMAGE" zeroclaw "BASE_IMAGE=$BASE_IMAGE" "ZEROCLAW_VERSION=$ZEROCLAW_VERSION" \
-    "ZEROCLAW_ASSET=$ZEROCLAW_ASSET" "ZEROCLAW_SHA256=$ZEROCLAW_SHA256"
-}
+ensure_zc_image() { ensure_image "$ZC_IMAGE" zeroclaw "${ZC_BUILD_ARGS[@]}"; }
 
 # agentplane can't own files for uid 10001, so one-shot containers (no network, gVisor, read-only rootfs)
 # do it. They mount workspace/ and state/ on their own, never the agent directory: that is agentplane's,

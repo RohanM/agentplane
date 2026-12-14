@@ -10,8 +10,7 @@ dns_docker() {
 
 up_resolver() {
   load_site
-  ensure_image "$DNS_IMAGE" resolver "BASE_IMAGE=$BASE_IMAGE" "BLOCKY_VERSION=$BLOCKY_VERSION" \
-    "BLOCKY_ASSET=$BLOCKY_ASSET" "BLOCKY_SHA256=$BLOCKY_SHA256"
+  ensure_image "$DNS_IMAGE" resolver "${DNS_BUILD_ARGS[@]}"
   install -d -m 0750 "$DNS_LOG"
   dns_docker run --rm --network none --entrypoint blocky "$DNS_IMAGE" validate --config /config/blocky.yml \
     >/dev/null || die "resolver config failed validation (see above)"

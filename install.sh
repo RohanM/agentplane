@@ -41,7 +41,7 @@ die()  { echo "error: $*" >&2; exit 1; }
 # Commands install.sh, agentctl and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
 # but docker by default; a missing one is reported here, not half-way through an install.
 HOST_TOOLS=(docker python3 rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
-            systemctl systemd-analyze apt-get dpkg-query apt-mark sha256sum od install)
+            systemctl apt-get dpkg dpkg-query apt-mark sha256sum od install)
 
 preflight() {
   log "Preflight"
@@ -81,16 +81,54 @@ load_site() {
   ok "loaded"
 }
 
+# gVisor, pinned (review F5): the archive key by fingerprint, the dated apt suite, the exact version, held
+# so a routine `apt upgrade` doesn't move it. Each part is checked and changed only if it differs.
+GVISOR_KEYRING=/usr/share/keyrings/gvisor-archive-keyring.gpg
+GVISOR_LIST=/etc/apt/sources.list.d/gvisor.list
+# key_fprs FILE: the primary key fingerprints in a key file (armored or not), one per line.
+key_fprs() {
+  local home rc=0
+  home=$(mktemp -d)
+  GNUPGHOME=$home gpg --batch --show-keys --with-colons "$1" 2>/dev/null \
+    | awk -F: '$1=="pub"{want=1; next} $1=="fpr" && want{print $10; want=0}' || rc=1
+  rm -rf "$home"
+  return $rc
+}
+fetch_gvisor_key() {
+  local tmp; tmp=$(mktemp)
+  curl -fsSL https://gvisor.dev/archive.key -o "$tmp" || { rm -f "$tmp"; die "can't download the gVisor key"; }
+  [[ "$(key_fprs "$tmp")" == "$GVISOR_KEY_FINGERPRINT" ]] \
+    || { rm -f "$tmp"; die "gvisor.dev/archive.key isn't the pinned key $GVISOR_KEY_FINGERPRINT (versions.env)"; }
+  gpg --batch --yes --dearmor -o "$GVISOR_KEYRING" "$tmp"
+  rm -f "$tmp"
+}
 install_gvisor() {
-  log "gVisor (runsc)"
-  if command -v runsc >/dev/null; then
-    ok "runsc present: $(runsc --version 2>/dev/null | head -1)"
+  log "gVisor (runsc $GVISOR_VERSION)"
+  [[ "${GVISOR_APT_DIST:-}" =~ ^[0-9]{8}$ && "${GVISOR_VERSION:-}" =~ ^[0-9]{8}(\.[0-9]+)?$ \
+     && "${GVISOR_KEY_FINGERPRINT:-}" =~ ^[0-9A-F]{40}$ ]] \
+    || die "versions.env must pin gVisor: GVISOR_APT_DIST (yyyymmdd), GVISOR_VERSION, GVISOR_KEY_FINGERPRINT"
+  if [[ -s "$GVISOR_KEYRING" && "$(key_fprs "$GVISOR_KEYRING")" == "$GVISOR_KEY_FINGERPRINT" ]]; then
+    ok "apt key $GVISOR_KEY_FINGERPRINT"
   else
-    run bash -c 'curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg'
-    run bash -c "echo 'deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases ${GVISOR_APT_CHANNEL} main' > /etc/apt/sources.list.d/gvisor.list"
-    run apt-get update
-    run apt-get install -y runsc
+    run fetch_gvisor_key
   fi
+  local line have
+  line="deb [arch=$(dpkg --print-architecture) signed-by=$GVISOR_KEYRING] https://storage.googleapis.com/gvisor/releases $GVISOR_APT_DIST main"
+  if [[ "$(cat "$GVISOR_LIST" 2>/dev/null)" == "$line" ]]; then
+    ok "apt suite $GVISOR_APT_DIST"
+  else
+    run bash -c 'printf "%s\n" "$1" >"$2"' _ "$line" "$GVISOR_LIST"
+  fi
+  have=$(dpkg-query -W -f '${Version}' runsc 2>/dev/null || true)
+  if [[ "$have" == "$GVISOR_VERSION" ]]; then
+    ok "runsc $have installed"
+  else
+    echo "    runsc installed: ${have:-none}; pinned: $GVISOR_VERSION"
+    run apt-get update
+    # The explicit version moves a held package, and may go down if the pin is older than what's installed.
+    run apt-get install -y --allow-downgrades --allow-change-held-packages "runsc=$GVISOR_VERSION"
+  fi
+  if apt-mark showhold 2>/dev/null | grep -qx runsc; then ok "runsc held"; else run apt-mark hold runsc; fi
   if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"'; then
     ok "runsc registered with docker"
   else

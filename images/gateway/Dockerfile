@@ -2,7 +2,7 @@
 #   docker build --build-arg BASE_IMAGE --build-arg AGENTGATEWAY_VERSION --build-arg AGENTGATEWAY_ASSET \
 #                --build-arg AGENTGATEWAY_SHA256 -t agentplane/gateway:<ver> .
 # Holds no secrets: config, state and the provider key are mounted at run time (ADR 0008).
-ARG BASE_IMAGE=debian:bookworm-slim
+ARG BASE_IMAGE   # from versions.env, pinned by digest; no default, so a build without it fails
 FROM ${BASE_IMAGE} AS fetch
 ARG AGENTGATEWAY_VERSION
 ARG AGENTGATEWAY_ASSET
