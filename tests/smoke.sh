@@ -593,7 +593,7 @@ t_network_web() {
   check open "resolver ($AP_WEB_RESOLVER_IP:53/udp)" ap-web dns_udp "$AP_WEB_RESOLVER_IP"
   section "network-web: blocked"
   local p ip router
-  for p in 15000 15020 15021; do
+  for p in 4101 15000 15020 15021; do   # 4101: agentctl notify (ADR 0029)
     check_controlled "gateway, non-route port $p" tcp "$AP_WEB_GATEWAY_IP" "$p" -- ap-web tcp "$AP_WEB_GATEWAY_IP" "$p"
   done
   start peer-web ap-web -- listen_tcp 4000
@@ -645,7 +645,7 @@ t_network_sealed() {
   fi
   section "network-sealed: blocked"
   local p ip
-  for p in 15000 15020 15021; do
+  for p in 4101 15000 15020 15021; do   # 4101: agentctl notify (ADR 0029)
     check_controlled "gateway, non-route port $p" tcp "$AP_SEALED_GATEWAY_IP" "$p" -- ap-sealed tcp "$AP_SEALED_GATEWAY_IP" "$p"
   done
   start peer-sealed ap-sealed -- listen_tcp 4000

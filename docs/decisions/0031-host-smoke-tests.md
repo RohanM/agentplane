@@ -58,7 +58,7 @@ bundles, and `install.sh --check` changing nothing (rsync always reports itself)
   - the probe image builds from `BASE_IMAGE` (needs the network at build time);
   - `dmesg` exists in the image and shows gVisor; `/proc/self/status` shows `NoNewPrivs` under gVisor
     (otherwise those checks SKIP);
-  - the gateway's non-route ports (15000, 15020, 15021) answer the host, so their blocked checks aren't
+  - the gateway's non-route ports (4101 for notify, 15000, 15020, 15021) answer the host, so their blocked checks aren't
     all SKIP;
   - blocky writes a query to its CSV log within 30 s;
   - `:3000` answers 401 on `/mcp` without a key (strict apiKey on any path, assumed);
