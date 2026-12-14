@@ -13,3 +13,6 @@ secrets/
 *.tar.gz
 *.log
 __pycache__/
+
+# Claude Code's local worktrees
+/.claude/
