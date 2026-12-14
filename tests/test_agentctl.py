@@ -468,7 +468,8 @@ class GatewayLock(AgentctlCase):
 
     def hold_lock(self, seconds):
         """Hold the lock from another process for SECONDS; returns the Popen."""
-        p = subprocess.Popen(["flock", "-o", str(self.lock), "/bin/sleep", str(seconds)])   # -o: only flock holds it
+        p = subprocess.Popen(["flock", "-o", str(self.lock), "/bin/sleep", str(seconds)],   # -o: only flock holds it
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # the sleep outlives a kill
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         for _ in range(100):   # wait until it is really held
@@ -496,10 +497,9 @@ class GatewayLock(AgentctlCase):
                 self.assertEqual(p.returncode, 0, out + err)
 
     def test_kill_all_and_resume_with_the_lock(self):
-        self.hold_lock(30)
-        t0 = time.monotonic()
+        holder = self.hold_lock(120)
         p = self.ap.run("kill-all", check=True)                      # never waits
-        self.assertLess(time.monotonic() - t0, 10)
+        self.assertIsNone(holder.poll())    # back while the lock is still held: no timing to get wrong
         self.assertNotIn("waiting", p.stdout)
         self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(), (REPO / "gateway" / "deny-all.yaml").read_text())
 
