@@ -131,3 +131,9 @@ memory (N × the profile's limit; check `agentctl ps`), the OpenCode Go allowanc
 - With a password-protected sudo: the prompt comes before the claim, not during the run (or use NOPASSWD
   for `-u agentplane agentctl`).
 - `pi-dev`'s 2 GiB and the $5/day budget hold a real task with `tests/run.sh` (watch `agentctl ps`).
+
+## Amended by 0028
+orchestrate moved to `orchestration/bin/orchestrate` (with `tasks`, `tasks-setup`, the seed and the tests).
+It asks the stack through `agentctl status --json` (kill switch, installed profiles, existing agents, the
+name rule) instead of parsing `status` and reading `profiles/`, and takes the repo name, default profile
+and base, prompt and checks from `orchestration/project.json` and `orchestration/prompt.md`.

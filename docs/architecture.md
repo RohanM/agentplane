@@ -70,6 +70,14 @@ Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`,
 - In both modes the gateway's ports are reachable only from the agent networks. It **publishes no host ports**, except metrics/admin bound to `127.0.0.1`.
 - **The `web` firewall is the security control, not ZeroClaw's own setting.** `allow_private_hosts=false` covers only ZeroClaw's HTTP tool, not shell `curl`.
 
+### Orchestration: outside agentplane (ADR 0028)
+
+agentplane runs sandboxed agents and knows nothing of issues or tasks. What agents work on is decided in
+`orchestration/` (the tracker, `orchestrate`, later reviews and pipelines), which runs as the operator from
+their clone, is never installed, and reaches the stack only through `sudo -u agentplane agentctl`
+(`status --json` for its state) and `bin/agent-fetch`. Same repo for now; its own once a second project or
+orchestrator needs it.
+
 ## 4. ZeroClaw tools: keep, replace or disable
 
 ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect directly and deliberately ignore proxies (to pin DNS). They work in `web` mode. In `sealed` mode they would fail, so they are disabled there and replaced through the gateway.

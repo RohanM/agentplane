@@ -198,7 +198,7 @@ class Arguments(OrchestrateBase):
 class Orchestrate(OrchestrateBase):
     def setUp(self):
         super().setUp()
-        # An empty tracker made by bin/tasks-setup, copied in: setup takes ~10 s of bd calls, so it's made once
+        # An empty tracker made by tasks-setup, copied in: setup takes ~10 s of bd calls, so it's made once
         # (per version of the setup scripts and bd) in tmp/test-cache/ and reused, without its backup
         # destination; the copy gets its own, as tasks-setup would register it.
         tpl = template_tracker(self.env)
