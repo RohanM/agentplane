@@ -11,6 +11,17 @@ its own subscription token (ADR 0009).
 > Status: **running**. The gateway, resolver and first ZeroClaw agent are live (2026-12-13); pi agents are
 > built but not yet run on the host. Roadmap: `docs/architecture.md` §5. Unverified items are marked `TODO`.
 
+## Requirements
+
+- One Linux host: Ubuntu 24.04 (x86_64) with systemd, `sudo`, and Docker installed and running.
+- The host tools `install.sh` preflights (`docker`, `python3`, `rsync`, `visudo`, `iptables`, `ip6tables`,
+  `curl`, `gpg`, `flock`, `timeout`, `systemctl`, `apt-get`, `dpkg`, ...). It installs `python3-yaml` if missing.
+- Outbound internet access from the host for pinned downloads (gVisor, release binaries, base images).
+- A Telegram bot token and an OpenCode Go key; a Claude subscription only for Claude-enabled agents
+  (ADR 0009). Secrets go in `/etc/agentplane/secrets/`, never in this repo.
+- Roughly 1–2 GB of usable RAM plus room for the agents you run (estimates in
+  [`docs/architecture.md`](docs/architecture.md) §6).
+
 ## Layout
 
 | Path | What |
@@ -30,7 +41,7 @@ its own subscription token (ADR 0009).
 | `orchestration/` | **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`), then an Opus reviewer (`r-<id>`); approved work with passing checks is fast-forwarded into your `main` (never pushed), anything else waits for you, and you get a Telegram message either way (ADR 0026, 0030); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`; seed in `seed.json`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
 | `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
-| `docs/` | Architecture and decision records (`docs/decisions/`). |
+| `docs/` | Architecture, decision records (`docs/decisions/`), and the [publishing checklist](docs/publishing.md). |
 
 ## What lives where
 
@@ -63,4 +74,10 @@ Uninstall: `sudo ./uninstall.sh` (keeps `/var/lib/agentplane` unless you pass `-
 - **`sealed` mode:** no egress; everything goes through the gateway.
 - **`agentplane` user:** the only account in the `docker` group. Humans use `sudo -u agentplane agentctl`.
 
-See `docs/architecture.md` and `docs/decisions/`.
+See [`docs/architecture.md`](docs/architecture.md), [`docs/decisions/`](docs/decisions/) and
+[`docs/publishing.md`](docs/publishing.md).
+
+## License
+
+TODO: the operator must choose a licence and add a `LICENSE` file before this repository is published
+(see [`docs/publishing.md`](docs/publishing.md)).
