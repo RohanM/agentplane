@@ -49,20 +49,25 @@ DNS_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "BLOCKY_VERSION=$BLOCKY_VERSION" "BLOCK
                 "BLOCKY_SHA256=$BLOCKY_SHA256")
 ZC_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "ZEROCLAW_VERSION=$ZEROCLAW_VERSION" "ZEROCLAW_ASSET=$ZEROCLAW_ASSET"
                "ZEROCLAW_SHA256=$ZEROCLAW_SHA256")
-GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION" "${GW_BUILD_ARGS[@]}")
-DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION" "${DNS_BUILD_ARGS[@]}")
 GW_SECRETS=(opencode_go_api_key telegram_bot_token)
-ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION" "${ZC_BUILD_ARGS[@]}")
 # The pi image's build args (ensure_pi_image), also hashed into its tag: it carries pins besides pi's own
 # (Node, Claude Code, agentgateway; ADR 0017, 0021).
 PI_BUILD_ARGS=("NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION"
                "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256"
                "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION" "AGENTGATEWAY_ASSET=$AGENTGATEWAY_ASSET"
                "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256")
-PI_IMAGE=$(image_tag pi "$PI_VERSION" "${PI_BUILD_ARGS[@]}")
+
+# Image tags are computed lazily, when a subcommand first needs one, and cached per invocation: status, ps,
+# logs, notify, diag and usage/validation errors never hash the image directories.
+GW_IMAGE="" DNS_IMAGE="" ZC_IMAGE="" PI_IMAGE=""
+gw_image_tag()  { [[ -n "$GW_IMAGE" ]]  || GW_IMAGE=$(image_tag gateway "$AGENTGATEWAY_VERSION" "${GW_BUILD_ARGS[@]}"); }
+dns_image_tag() { [[ -n "$DNS_IMAGE" ]] || DNS_IMAGE=$(image_tag resolver "$BLOCKY_VERSION" "${DNS_BUILD_ARGS[@]}"); }
+zc_image_tag()  { [[ -n "$ZC_IMAGE" ]]  || ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION" "${ZC_BUILD_ARGS[@]}"); }
+pi_image_tag()  { [[ -n "$PI_IMAGE" ]]  || PI_IMAGE=$(image_tag pi "$PI_VERSION" "${PI_BUILD_ARGS[@]}"); }
+
 AGENTS_DIR=$AP_HOME/agents
 ZC_UID=10001            # the images' agent user (zc, pi); agents never run as agentplane's uid
-HELPER_IMAGE=$ZC_IMAGE  # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
+HELPER_IMAGE=""         # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
 
 # render COMMAND ARGS...: profile parsing and config rendering (bin/render.py validates every value).
 render() { python3 -I "$AP_OPT/bin/render.py" "$@"; }

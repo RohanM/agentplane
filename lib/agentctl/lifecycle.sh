@@ -168,7 +168,7 @@ cmd_destroy() {
     if [[ -O "$dir/$s" ]]; then rm -rf -- "${dir:?}/$s"; else wipe+=("$s"); fi
   done
   if (( ${#wipe[@]} )); then
-    if [[ "$kind" == pi ]]; then ensure_pi_image; HELPER_IMAGE=$PI_IMAGE; else ensure_zc_image; fi
+    if [[ "$kind" == pi ]]; then ensure_pi_image; HELPER_IMAGE=$PI_IMAGE; else ensure_zc_image; HELPER_IMAGE=$ZC_IMAGE; fi
     agent_wipe "$dir" "${wipe[@]}"
     for s in "${wipe[@]}"; do rmdir "$dir/$s"; done
   fi

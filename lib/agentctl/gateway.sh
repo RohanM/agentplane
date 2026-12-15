@@ -71,6 +71,7 @@ apply_gateway_config() {
   install -d -m 0700 "$GW_DIR"
   write_gw_resolv
   render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
+  gw_image_tag
   gw_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
     --validate-only >/dev/null || die "gateway config failed validation (see above)"
   if [[ "${1:-}" == --no-reload ]] || ! gateway_running; then
@@ -145,6 +146,7 @@ up_gateway() {
   local s missing=()
   for s in "${GW_SECRETS[@]}"; do [[ -s "$SECRETS/$s" ]] || missing+=("$s"); done
   (( ${#missing[@]} == 0 )) || die "missing in $SECRETS: ${missing[*]} (see site.example/secrets.README)"
+  gw_image_tag
   ensure_image "$GW_IMAGE" gateway "${GW_BUILD_ARGS[@]}"
   gw_lock
   install -d -m 0700 "$GW_DIR"

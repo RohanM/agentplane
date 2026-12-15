@@ -1,4 +1,5 @@
 """agentctl under stub docker/systemctl/sudo (ADR 0022): hardening flags, secrets, names, lifecycle, reload."""
+import hashlib
 import json
 import os
 import re
@@ -539,6 +540,41 @@ class ImageTags(AgentctlCase):
         after = {a for c in self.ap.docker("image", m) for a in c.args if a.startswith("agentplane/")}
         self.assertEqual(len(after), 3)
         self.assertFalse(before & after, (before, after))
+
+    def test_lazy_tags_match_the_old_eager_scheme_for_each_image(self):
+        # The tags agentctl computes lazily at use are byte-for-byte the old eager calculation (ADR 0014,
+        # 0021): sha256 of each file's sha256sum line in LC_ALL=C order plus each build arg line, first 12 hex.
+        versions = dict(line.split("=", 1) for line in (self.ap.opt / "versions.env").read_text().splitlines()
+                        if "=" in line and not line.startswith("#"))
+        images = [
+            ("gateway", "AGENTGATEWAY_VERSION",
+             ["BASE_IMAGE", "AGENTGATEWAY_VERSION", "AGENTGATEWAY_ASSET", "AGENTGATEWAY_SHA256"]),
+            ("resolver", "BLOCKY_VERSION",
+             ["BASE_IMAGE", "BLOCKY_VERSION", "BLOCKY_ASSET", "BLOCKY_SHA256"]),
+            ("zeroclaw", "ZEROCLAW_VERSION",
+             ["BASE_IMAGE", "ZEROCLAW_VERSION", "ZEROCLAW_ASSET", "ZEROCLAW_SHA256"]),
+            ("pi", "PI_VERSION",
+             ["NODE_IMAGE", "PI_VERSION", "CLAUDE_CODE_VERSION", "CLAUDE_CODE_SHA256",
+              "AGENTGATEWAY_VERSION", "AGENTGATEWAY_ASSET", "AGENTGATEWAY_SHA256"]),
+        ]
+        root = self.ap.opt / "images"
+        expected = set()
+        for name, version_key, arg_keys in images:
+            image_dir = root / name
+            files = sorted((p for p in image_dir.rglob("*") if p.is_file() and not p.is_symlink()),
+                           key=lambda p: os.fsencode("./" + p.relative_to(image_dir).as_posix()))
+            digest = hashlib.sha256()
+            for p in files:
+                rel = "./" + p.relative_to(image_dir).as_posix()
+                digest.update(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {rel}\n".encode())
+            for key in arg_keys:
+                digest.update(f"{key}={versions[key]}\n".encode())
+            expected.add(f"agentplane/{name}:{versions[version_key]}-{digest.hexdigest()[:12]}")
+        self.up()
+        self.ap.run("spawn", "pi-web", "ztp", check=True)
+        self.ap.run("spawn", "web", "ztz", check=True)
+        used = {a for c in self.ap.docker("image") for a in c.args if a.startswith("agentplane/")}
+        self.assertEqual(used, expected)
 
 
 class Names(AgentctlCase):

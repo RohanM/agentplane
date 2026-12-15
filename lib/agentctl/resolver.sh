@@ -10,6 +10,7 @@ dns_docker() {
 
 up_resolver() {
   load_site
+  dns_image_tag
   ensure_image "$DNS_IMAGE" resolver "${DNS_BUILD_ARGS[@]}"
   install -d -m 0750 "$DNS_LOG"
   dns_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint blocky "$DNS_IMAGE" validate --config /config/blocky.yml \
