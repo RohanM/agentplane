@@ -34,7 +34,7 @@ llm:
   - name: "mock-gpt*"
     provider: openAI
     params:
-      apiKey: {file: /home/rohan/zeroclaw-setup/spike/phase0/secrets/openai.key}
+      apiKey: {file: $SPIKE/phase0/secrets/openai.key}
       baseUrl: "http://127.0.0.1:9101/v1"
   - name: "claude-*"
     provider: anthropic

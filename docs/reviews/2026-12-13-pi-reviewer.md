@@ -220,7 +220,7 @@ No `--sysctl` appears in `BASE_FLAGS` (`bin/agentctl:61-62`), `agent_docker`, `p
 441:  exec docker exec -i "pi-$name" agentplane-pi "${mode[@]}"
 ```
 
-ADR 0013 reasons carefully about pulled archives being untrusted (no `git` in them, unpack into an empty dir), but `attach` and `run` hand a prompt-injectable agent a raw terminal: OSC 52 clipboard writes, title/`OSC 0` spoofing, DSR replies and full-screen overwrites all reach `rohan`'s emulator directly from the sandboxed process. `run` also mixes agent output into a shell pipeline that the operator will likely parse.
+ADR 0013 reasons carefully about pulled archives being untrusted (no `git` in them, unpack into an empty dir), but `attach` and `run` hand a prompt-injectable agent a raw terminal: OSC 52 clipboard writes, title/`OSC 0` spoofing, DSR replies and full-screen overwrites all reach the operator's emulator directly from the sandboxed process. `run` also mixes agent output into a shell pipeline that the operator will likely parse.
 
 **Fix:** note the risk in ADR 0013/0012 and default `run` to a file or `--json`; for `attach`, consider a terminal that ignores OSC 52 (or document the requirement).
 

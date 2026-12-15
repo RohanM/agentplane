@@ -7,5 +7,5 @@ table in docs/architecture.md; these files are the record of how they were obtai
 
 Kept as historical record, not maintained: the live versions are gateway/, profiles/, host/ and
 resolver/. Every key and token here is a fake (e.g. `AGENT-B-KEY-inline`, `123456:REAL-FAKE-TOKEN`).
-Paths under /home/rohan/zeroclaw-setup/spike/ point at the original scratch area, which also held a
+Paths under `$SPIKE` point at the original scratch area, which is not part of this repo; it also held a
 throwaway CA and mock keys (not copied here), logs and the pinned binaries.

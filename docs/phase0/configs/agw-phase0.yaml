@@ -28,7 +28,7 @@ llm:
   - name: "mock-gpt*"
     provider: openAI
     params:
-      apiKey: {file: /home/rohan/zeroclaw-setup/spike/phase0/secrets/openai.key}
+      apiKey: {file: $SPIKE/phase0/secrets/openai.key}
       baseUrl: "http://127.0.0.1:9101/v1"
   - name: "claude-*"
     provider: anthropic
@@ -54,7 +54,7 @@ mcp:
       backendAuth:
         key:
           value:
-            file: /home/rohan/zeroclaw-setup/spike/phase0/secrets/mcp-upstream.key
+            file: $SPIKE/phase0/secrets/mcp-upstream.key
 gateways:
   tg:
     port: 4100
@@ -94,7 +94,7 @@ routes:
   - host: 127.0.0.1:9443
     policies:
       backendTLS:
-        root: /home/rohan/zeroclaw-setup/spike/phase0/secrets/ca.crt
+        root: $SPIKE/phase0/secrets/ca.crt
         hostname: api.telegram.org
 - name: telegram-tls-file-api
   gateways: [tgtls]
@@ -108,5 +108,5 @@ routes:
   - host: 127.0.0.1:9443
     policies:
       backendTLS:
-        root: /home/rohan/zeroclaw-setup/spike/phase0/secrets/ca.crt
+        root: $SPIKE/phase0/secrets/ca.crt
         hostname: api.telegram.org

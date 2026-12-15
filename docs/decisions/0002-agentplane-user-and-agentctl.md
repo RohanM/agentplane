@@ -3,7 +3,7 @@
 Date: 2026-12-08 · Status: accepted
 
 ## Context
-Membership in the `docker` group is effectively root. Putting the operator (`rohan`) in it would make everything running as that user (editor plugins, package installs, Claude Code) root-equivalent.
+Membership in the `docker` group is effectively root. Putting the operator in it would make everything running as that user (editor plugins, package installs, Claude Code) root-equivalent.
 
 ## Decision
 - The system user `agentplane` (no login shell) is the only account in the `docker` group. It owns the stack and runs the systemd units.

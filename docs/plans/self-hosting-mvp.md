@@ -125,8 +125,8 @@ Everything above marked done is on `main`; step 7 and `tests/smoke.sh` have not 
 - [h] `sudo ./install.sh`, `sudo -u agentplane agentctl up gateway` (new notify listener), then one
   orchestrated task with review (ADR 0029 and 0030 host checklists)
 - [h] `sudo tests/smoke.sh`; reboot for the pending kernel
-- [h] History review (followups): no secrets; the author email, `rohan` and `/home/rohan` paths are in the
-  tree and history. Decide before publishing
+- [h] History review (followups): no secrets; the author email, the operator's old login name and home paths
+  remain in git history (removed from the tree). Decide before publishing
 - [ ] Decide: a separate checkout for orchestration; a sealed reviewer (it runs the implementer's code
   while holding the Claude token); re-running checks outside the reviewer's word (ADR 0030)
 

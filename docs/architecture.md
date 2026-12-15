@@ -10,14 +10,14 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 - All **credentialed** traffic (LLM providers, MCP backends with keys) goes through one gateway (agentgateway). The gateway injects credentials, enforces allowlists, logs calls and counts tokens.
 - Each agent profile chooses its network mode. `web` allows guarded internet egress. `sealed` has no egress, and everything goes through the gateway (§3).
 - Keep the shape of the "infinite agent plane": agents are disposable OCI containers, each with its own identity (token), budget and tool allowlist. The isolation runtime can be swapped (runc → gVisor → Kata/Firecracker) without changing anything else.
-- `rohan` stays unprivileged. A dedicated `agentplane` user owns the stack, and `rohan` drives it through a narrow `agentctl` command.
+- The operator stays unprivileged. A dedicated `agentplane` user owns the stack, and the operator drives it through a narrow `agentctl` command.
 
 ## 2. Decisions so far
 
 | Topic | Decision |
 |---|---|
 | Isolation runtime | Docker + gVisor (`runsc`). Agent image kept runtime-agnostic. |
-| Docker access | Only the `agentplane` system user is in the `docker` group. `rohan` uses `sudo -u agentplane agentctl …`. |
+| Docker access | Only the `agentplane` system user is in the `docker` group. The operator uses `sudo -u agentplane agentctl …`. |
 | Gateway | agentgateway (Rust, ~35–45 MB RSS) for both the LLM and MCP routes. LiteLLM only if budget caps turn out to need it. |
 | LLM providers | OpenCode Go (OpenAI-compatible, via the gateway) is ZeroClaw's main model. Claude only through the unmodified Claude Code CLI on the operator's subscription, passed through the gateway; no Anthropic API key (ADR 0009). |
 | Channel | Telegram (long polling, outbound only, so no ingress needed). |
@@ -33,7 +33,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 ## 3. Architecture
 
 ```
- rohan ──sudo -u agentplane──► agentctl ──► docker (as agentplane)
+ operator ──sudo -u agentplane──► agentctl ──► docker (as agentplane)
 
   ap-web (bridge, egress allowed)            ap-sealed (--internal, no route out)
  ┌──────────────────────────────────┐       ┌──────────────────────────────────┐
@@ -150,7 +150,7 @@ Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Ide
 5. Install the `web` firewall rules from Phase 0 item 8, persisted via a systemd unit or `iptables-persistent`, so they're re-applied after Docker restarts. Run the resolver container (CoreDNS/blocky) on `ap-web` with query logs written to `/var/log/agentplane/dns.log`.
 6. Install `/usr/local/sbin/agentctl` (root-owned, 0755) and the sudoers drop-in:
    ```
-   rohan ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl
+   <operator> ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl
    ```
    This runs as `agentplane`, never as root.
 7. Verify the rules: from a throwaway `runsc` container on `ap-web`, confirm the LAN, host and metadata ranges are blocked and the internet is reachable.
@@ -193,7 +193,7 @@ Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/d
   -v /var/lib/agentplane/agents/<id>/workspace:/workspace
   -v /var/lib/agentplane/agents/<id>/state:/home/zc/.zeroclaw
   ```
-- Never mount `/var/run/docker.sock`, `/etc/agentplane` or anything from `/home/rohan`.
+- Never mount `/var/run/docker.sock`, `/etc/agentplane` or anything from the operator's home directory.
 
 ### Phase 4: `agentctl`
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # usage: run_agw.sh config logfile   (fake env secrets)
-cd /home/rohan/zeroclaw-setup/spike/phase0
+cd "$SPIKE/phase0"
 export SESSION_KEY=0000000000000000000000000000000000000000000000000000000000000000
 export MCP_AGENT_A_TOKEN=MCP-A-env-token
 export TG_REAL_TOKEN="123456:REAL-FAKE-TOKEN"

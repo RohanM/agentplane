@@ -594,7 +594,7 @@ class Names(AgentctlCase):
         self.assertEqual(self.ap.run("--help", check=True).stdout.split()[0], "usage:")
 
     def test_only_agentplane(self):
-        p = self.ap.run("status", user="rohan", check=False)
+        p = self.ap.run("status", user="operator", check=False)
         self.assertIn("run as agentplane", p.stderr)
         self.assertEqual(self.ap.calls(), [])
 

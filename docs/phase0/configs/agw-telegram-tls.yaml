@@ -17,7 +17,7 @@ routes:
   - host: 127.0.0.1:9443
     policies:
       backendTLS:
-        root: /home/rohan/zeroclaw-setup/spike/phase0/secrets/ca.crt
+        root: $SPIKE/phase0/secrets/ca.crt
         hostname: api.telegram.org
 - name: telegram-file-api
   gateways: [tg]
@@ -31,5 +31,5 @@ routes:
   - host: 127.0.0.1:9443
     policies:
       backendTLS:
-        root: /home/rohan/zeroclaw-setup/spike/phase0/secrets/ca.crt
+        root: $SPIKE/phase0/secrets/ca.crt
         hostname: api.telegram.org
