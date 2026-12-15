@@ -22,8 +22,9 @@ was not rewritten.
 ## Re-check commands
 
 ```sh
-# Personal details still in the tree (expected: only DREAM.md and docs/plans/next-session.md until decided)
-git grep -nIE 'rohan|devnull@|RohanM|/home/rohan'
+# Personal details still in the tree (expected until decided: DREAM.md, docs/plans/next-session.md,
+# and this file's own pattern below). -i also catches capitalised names.
+git grep -nIiE 'rohan|devnull@|RohanM|/home/rohan'
 
 # Author emails in history
 git log --format=%ae | sort -u
