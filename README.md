@@ -9,7 +9,8 @@ it runs as the unmodified Claude Code CLI on the operator's subscription, so a C
 the operator's subscription token (ADR 0009, 0017).
 
 > Status: **running**. The gateway, resolver and first ZeroClaw agent are live (2026-12-13), and so is the first pi
-> agent. Later work (`push`/`pull`, and ADR 0019 onwards) is built and tested off the host, not yet run on it.
+> agent, a `pi-claude` agent on the operator's Claude subscription, and `agentctl recreate`. Other later work
+> (`push`/`pull`, and ADR 0020 onwards) is built and tested off the host, not yet run on it.
 > Roadmap: `docs/architecture.md` §5. Unverified items are marked `TODO`.
 
 ## Requirements

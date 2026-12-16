@@ -167,6 +167,7 @@ Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/d
   - `:3000` MCP: per-agent bearer token, a CEL tool allowlist per agent, and tool arguments logged (a startup-only setting). There are no backends at first. Add `fetch` and `search` on `ap-mcp` when the first `sealed` agent is created, or a keyed search provider is wanted.
   - `:4100` Telegram route, only if Phase 0 chooses the gateway option (it is always needed for `sealed`).
   - Budgets/limits per the Phase 0 result.
+  - `:4101` notify: `agentctl notify` only, not reachable from agents (ADR 0029).
   - Metrics on `127.0.0.1:15020` and admin UI on loopback only.
 - Logs: the gateway logs JSON to stdout (`journalctl -u agentplane-gateway`, `agentctl logs gateway`). TODO: decide on a file under `/var/log/agentplane` with logrotate, or journald retention.
 - The resolver (`ap-dns`, blocky) runs on ap-web at `AP_WEB_RESOLVER_IP`, query log in `/var/log/agentplane/dns/`.
@@ -290,7 +291,7 @@ Current plan: [self-hosting MVP](plans/self-hosting-mvp.md) (agents developing a
   - [x] Default model: `deepseek-v4.1-flash`, tool calling working (first agent, 2026-12-13)
   - [x] Gateway adds the User-Agent and `x-opencode-session` headers
   - [ ] ZeroClaw: session id is per agent, not per conversation (ZeroClaw sends no conversation id; pi sends its own, ADR 0012). Probably hurts Go's prompt caching and routing: find a way to get a per-conversation id (a ZeroClaw header or field the gateway can map, or a ZeroClaw change), and compare cache hits in the gateway log before and after
-- [ ] ADR 0009 verifications: gateway pass-through of subscription OAuth, `claude_code` env passthrough, token revocation, Claude Code pinning
+- [ ] ADR 0009 verifications: gateway pass-through of subscription OAuth (works through `pi-claude`, reported 2026-12-16), `claude_code` env passthrough (ZeroClaw), token revocation, Claude Code pinning
 - [ ] Claude-Code-only agent kind: image, profile, channel
 - [ ] Search: DuckDuckGo default (no key) for now; Brave/Tavily via gateway MCP later?
 - [ ] Which CLI tools to put in the agent image, and the matching `allowed_commands`

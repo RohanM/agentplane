@@ -54,10 +54,15 @@ is a workflow and belongs in a skill. A feature request is first sorted: primiti
 2. **Git access, as a grant.** A gateway route to a git host, with the credential injected by the gateway
    as it does for LLM keys. Per agent key: which repos, and read or push (the gateway can tell
    `git-upload-pack` from `git-receive-pack`). Branch rules (which branches an agent may push, required
-   checks, who may merge into `main`) are the **git host's** configuration, not agentplane's. Agents
-   without the grant keep using bundles into quarantine refs (ADR 0020).
-3. **Messages.** `send(to, body)` and `recv()`, with a durable mailbox per agent, addressed by agent name;
-   topics later. Bodies are size-limited text, and are always data to the recipient, never authority.
+   checks, who may merge into `main`) are the **git host's** configuration, not agentplane's. The git
+   host is **GitHub** (operator, 2026-12-16): a fine-grained token or GitHub App held by the gateway,
+   limited to listed repos; rulesets (protected `main`, required checks, agents pushing only to their own
+   branch prefix) and Actions are the merge gate, so agentplane builds no CI. Agents without the grant
+   keep using bundles into quarantine refs (ADR 0020).
+3. **Messages.** `send(to, body)` and `recv()`, with a durable mailbox per agent in the broker's SQLite,
+   addressed by agent name; topics later. The mailbox is the primitive; agentplane doesn't depend on the
+   tracker, and skills that coordinate through issues use the tracker's MCP tools as well (operator,
+   2026-12-16). Bodies are size-limited text, and are always data to the recipient, never authority.
 4. **Triggers.** "When X, run agent Y with input Z": X is a schedule, a message arriving, or (later) a push
    to a branch. This gives short-lived agents the behaviour of long-lived ones, and long-lived ones a way
    to be woken besides Telegram.
@@ -179,9 +184,6 @@ that want it; agentplane doesn't depend on it.
 6. Messages, then triggers.
 
 ## Open questions
-- **Git host:** GitHub (a fine-grained token or App held by the gateway; rulesets and Actions as the gate)
-  or a small git server on the host (no third party; agentplane would then host the checks). Leaning
-  GitHub, since branch rules and CI are then not ours to build.
 - **Broker transport:** how the gateway reaches a host service (a listener on a bridge address, firewalled
   to the gateway only, or a Unix socket mounted into the gateway). `TODO`: check agentgateway's support for
   Unix-socket backends.
@@ -193,5 +195,5 @@ that want it; agentplane doesn't depend on it.
   on), or only the operator? Not needed for the first skills.
 - **Git over the gateway:** `TODO`: check agentgateway proxies git's smart HTTP (streamed, large bodies,
   long pushes) and that a CEL rule can tell upload-pack from receive-pack.
-- **Messages vs the tracker:** keep a separate mailbox, or use the tracker as the message store? A
-  separate mailbox keeps agentplane free of a tracker dependency.
+- **GitHub credential:** a fine-grained personal token or a GitHub App (short-lived installation tokens,
+  per-repo, its own identity on commits). Decide when the git route is built.

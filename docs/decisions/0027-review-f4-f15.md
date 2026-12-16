@@ -1,6 +1,6 @@
 # 0027: Review findings F4–F15: install checks, pins, safe gateway changes
 
-Date: 2026-12-14 · Status: proposed (built and tested off the host with `tests/run.sh` and stubs; not yet run
+Date: 2026-12-14 · Status: accepted (built and tested off the host with `tests/run.sh` and stubs; not yet run
 on the host). Fixes or triages findings F4–F15 and the doc/code inconsistencies of
 `docs/reviews/2026-12-13-pi-reviewer.md` (written at `ab9833f`; ADRs 0016–0025 changed much since).
 **Amends 0010 and 0008** (where the Telegram token lives), **0023** (a lock that kill-all doesn't take)
