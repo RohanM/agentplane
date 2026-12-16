@@ -1,6 +1,6 @@
 # Plan: self-hosting MVP
 
-Date: 2026-12-14 · Status: steps 0–6 built (not yet run on the host); operator quiz done ([answers](next-session.md#answers))
+Date: 2026-12-14 · Status: steps 0–7 built (not yet run on the host); operator quiz done ([answers](next-session.md#answers))
 
 **Goal:** agents on agentplane can develop agentplane. A task is picked from the tracker. An agent gets
 a checkout, does the work and runs the tests. The change comes back as git commits for review, and the
@@ -50,7 +50,7 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 
 ### 3. Tests (ADR 0022) — merged
 - [x] Coverage review (table in ADR 0022)
-- [x] `tests/run.sh`: 117 tests, ~25 s, offline-capable. shellcheck on every script; `render.py` unit
+- [x] `tests/run.sh`: 117 tests, ~25 s at the time (184 after step 7), offline-capable. shellcheck on every script; `render.py` unit
   tests; `agentctl` with stub docker/systemctl/sudo, asserting after every test that no secret reaches
   argv, hardening flags are present, and sudo calls match the sudoers file; bundles, agent-fetch,
   kill-all, claude-token, tasks-setup; gateway configs validated with the pinned binary
@@ -70,13 +70,13 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [h] Deploy and check (ADR 0027's host list)
 
 ### 5. Tracker on the host (ADR 0025) — merged
-- [x] `bin/tasks-setup` (pinned `bd`, metrics off, data in `~/.local/share/agentplane/tasks`, no hooks)
-  and `bin/tasks` (the wrapper)
-- [x] Seed: `lib/tasks/seed.json`, 46 issues with dependencies (merged steps seeded as closed)
-- [h] `bin/tasks-setup --seed`, then `bin/tasks ready --exclude-type epic`
+- [x] `orchestration/bin/tasks-setup` (pinned `bd`, metrics off, data in `~/.local/share/agentplane/tasks`, no hooks)
+  and `orchestration/bin/tasks` (the wrapper)
+- [x] Seed: `orchestration/seed.json`, 46 issues with dependencies (merged steps seeded as closed)
+- [h] `orchestration/bin/tasks-setup --seed`, then `orchestration/bin/tasks ready --exclude-type epic`
 
 ### 6. Orchestrator for one task (ADR 0026) — merged
-- [x] `bin/orchestrate`: claim a ready `agent`-labelled issue, spawn `t-<id>` (pi-dev), bundle-in, `agentctl
+- [x] `orchestration/bin/orchestrate`: claim a ready `agent`-labelled issue, spawn `t-<id>` (pi-dev), bundle-in, `agentctl
   run --in agentplane`, agent-fetch, comment + `awaiting-review` (or reopen with `failed`), destroy
 - [x] Flaky test: `test_agentctl.KillAll.test_kill_all_and_resume` fails ~1 run in 3 under parallel load
 - [h] First real task (commands in ADR 0026)

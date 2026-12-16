@@ -1,6 +1,6 @@
 # 0017: Claude in pi agents through pi-claude-bridge
 
-Date: 2026-12-13 · Status: accepted 2026-12-13 (being built; nothing verified yet). Builds on 0012; amends 0009
+Date: 2026-12-13 · Status: accepted 2026-12-13 (built; not yet run on the host). Builds on 0012; amends 0009
 (one shared operator credential instead of one token per agent).
 
 ## Context

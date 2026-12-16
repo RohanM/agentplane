@@ -1,6 +1,6 @@
 # 0025: Task tracker on the host: Beads (`bd`)
 
-Date: 2026-12-14 · Status: proposed (built and dry-run off-host; not yet set up by the operator)
+Date: 2026-12-14 · Status: proposed (built and dry-run off-host; not yet set up by the operator). **Amended by 0028:** the files moved to `orchestration/`. **Amended by 0026 and 0030:** results are comments; only the reviewer's note goes into notes.
 
 ## Context
 The self-hosting MVP (plan step 5) needs a tracker that the operator uses by hand and the orchestrator

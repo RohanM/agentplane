@@ -6,10 +6,11 @@ fully autonomous inside the sandbox (ADR 0011). They hold **no service
 secrets**: a single gateway ([agentgateway](https://github.com/agentgateway/agentgateway)) injects
 credentials, enforces per-agent allowlists and budgets, and logs every call. The one exception is Claude:
 it runs as the unmodified Claude Code CLI on the operator's subscription, so a Claude-enabled agent holds
-its own subscription token (ADR 0009).
+the operator's subscription token (ADR 0009, 0017).
 
-> Status: **running**. The gateway, resolver and first ZeroClaw agent are live (2026-12-13); pi agents are
-> built but not yet run on the host. Roadmap: `docs/architecture.md` §5. Unverified items are marked `TODO`.
+> Status: **running**. The gateway, resolver and first ZeroClaw agent are live (2026-12-13), and so is the first pi
+> agent. Later work (`push`/`pull`, and ADR 0019 onwards) is built and tested off the host, not yet run on it.
+> Roadmap: `docs/architecture.md` §5. Unverified items are marked `TODO`.
 
 ## Requirements
 
@@ -49,7 +50,7 @@ its own subscription token (ADR 0009).
 |---|---|---|
 | Code and templates | this repo | yes |
 | Site config (Telegram ID, agents, subnets) | `site/` in your clone (gitignored), or a separate private repo | no |
-| Secrets (OpenCode Go key, bot token, per-agent Claude tokens) | `/etc/agentplane/secrets/` on the host, backed up in a password manager | **never** |
+| Secrets (OpenCode Go key, bot token, the operator's Claude token) | `/etc/agentplane/secrets/` on the host, backed up in a password manager | **never** |
 | State (workspaces, memory, logs) | `/var/lib/agentplane`, `/var/log/agentplane` | no (backups) |
 
 ## Install / reinstall
