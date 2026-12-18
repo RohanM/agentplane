@@ -24,8 +24,6 @@ import yaml
 
 from support import PROFILES, REPO, token
 
-from test_render import EXPECTED_FAILING
-
 BIN = os.environ.get("AGENTGATEWAY_BIN", "")
 CHAT_ID = "123456789"
 
@@ -84,7 +82,7 @@ class AgwCase(unittest.TestCase):
 @unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
 class GatewayValidate(AgwCase):
     def test_every_profile(self):
-        profiles = sorted(p.stem for p in PROFILES.glob("*.yaml") if p.stem not in EXPECTED_FAILING)
+        profiles = sorted(p.stem for p in PROFILES.glob("*.yaml"))
         agents = [(f"agent-{i}", prof) for i, prof in enumerate(profiles)]
         p = self.validate(self.rendered(agents))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

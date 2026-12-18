@@ -5,11 +5,9 @@
 # The token is shared by every agent on this profile, and a web agent can read it: keep such agents few.
 kind: pi
 network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
-runtime: runsc
 memory: 2g                 # pi + the Claude Code process the bridge runs alongside it
 pids: 1024
-models:
-  provider: opencode-go    # still configured: the gateway key allows it, and /model can switch to it
+models:                    # OpenCode Go, still configured: the gateway key allows it, and /model can switch to it
   model: deepseek-v4.1-flash
 claude_code:
   enabled: true

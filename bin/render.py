@@ -27,10 +27,8 @@ TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 MEMORY_RE = re.compile(r"^[1-9][0-9]{0,4}[mg]$")
 TELEGRAM_ID_RE = re.compile(r"^[1-9][0-9]{4,19}$")
-CLAUDE_TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 # Agent Skills names (ADR 0033): lowercase letters and digits, single hyphens inside; at most 64 (checked apart).
 SKILL_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-CLAUDE_BLOCK_RE = re.compile(r"^# @CLAUDE_CODE_BEGIN@\n.*?^# @CLAUDE_CODE_END@\n", re.S | re.M)
 PRICE_RE = re.compile(r"^(0|[1-9][0-9]{0,3})(\.[0-9]{1,6})?$")
 # Model prices (ADR 0015), next to the gateway template: /opt/agentplane/gateway/model-catalog.json.
 CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.json"
@@ -56,14 +54,14 @@ NOTIFY_MAX_BYTES = 2000
 NOTIFY_ID_MAX = 2 ** 53
 
 
-def die(msg):
-    print(f"render: {msg}", file=sys.stderr)
-    sys.exit(1)
+class RenderError(Exception):
+    """A refusal: the input (a profile, the catalog, a template, a token, stdin) isn't usable. Raised by any
+    command; __main__ prints it as `render: <message>` and exits 1. Callers that can carry on catch it."""
 
 
 def check(pattern, value, what):
     if not isinstance(value, str) or not pattern.match(value):
-        die(f"invalid {what}: {value!r}")
+        raise RenderError(f"invalid {what}: {value!r}")
     return value
 
 
@@ -72,25 +70,44 @@ def load_catalog():
     try:
         c = json.loads(CATALOG.read_text())
     except (OSError, ValueError) as e:
-        die(f"{CATALOG}: {e}")
+        raise RenderError(f"{CATALOG}: {e}")
     providers = c.get("providers") if isinstance(c, dict) else None
     if not isinstance(providers, dict):
-        die(f"{CATALOG}: no providers mapping")
+        raise RenderError(f"{CATALOG}: no providers mapping")
     for prov, pv in providers.items():
         check(MODEL_RE, prov, f"{CATALOG}: provider id")
         models = pv.get("models") if isinstance(pv, dict) and set(pv) == {"models"} else None
         if not isinstance(models, dict):
-            die(f"{CATALOG}: providers.{prov} must hold only a models mapping")
+            raise RenderError(f"{CATALOG}: providers.{prov} must hold only a models mapping")
         for model, mv in models.items():
             check(MODEL_RE, model, f"{CATALOG}: model id under {prov}")
             rates = mv.get("rates") if isinstance(mv, dict) and set(mv) == {"rates"} else None
             if (not isinstance(rates, dict) or not set(RATE_FIELDS) <= set(rates)
                     or not set(rates) <= set(RATE_FIELDS + OPTIONAL_RATE_FIELDS)):
-                die(f"{CATALOG}: {prov}/{model} must have rates with {', '.join(RATE_FIELDS)}, and optionally "
-                    f"{', '.join(OPTIONAL_RATE_FIELDS)}; nothing else")
+                raise RenderError(f"{CATALOG}: {prov}/{model} must have rates with {', '.join(RATE_FIELDS)}, and "
+                                  f"optionally {', '.join(OPTIONAL_RATE_FIELDS)}; nothing else")
             for f in rates:
                 check(PRICE_RE, rates[f], f"{CATALOG}: {prov}/{model} rates.{f} (a decimal string)")
     return {"providers": providers}
+
+
+# Every key a profile may have: a section maps to the set of its own keys, None marks a plain value.
+# load_profile refuses any other key at either level, so a typo (`grant:`, `usd_per_dya:`) fails instead of
+# passing unread. A ZeroClaw agent's tools and autonomy are set by its template, not by its profile.
+PROFILE_KEYS = {
+    "kind": None, "network": None, "memory": None, "pids": None, "channel": None, "skills": None,
+    "mcp_tools": None, "models": {"model"}, "budget": {"usd_per_day", "tokens_per_day"},
+    "claude_code": {"enabled", "model"},
+}
+
+
+def refuse_unknown_keys(p, where):
+    levels = [("", p, PROFILE_KEYS)]
+    levels += [(f"{k}.", p[k], sub) for k, sub in PROFILE_KEYS.items() if sub and isinstance(p.get(k), dict)]
+    unknown = [prefix + str(k) for prefix, keys, allowed in levels for k in keys if k not in allowed]
+    if unknown:
+        raise RenderError(f"{where}: unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
+                          "(render.py's PROFILE_KEYS lists the keys a profile may have)")
 
 
 def section(p, key, where):
@@ -99,7 +116,7 @@ def section(p, key, where):
     if value is None:
         return {}
     if not isinstance(value, dict):
-        die(f"{where}: {key} must be a mapping, not {type(value).__name__}")
+        raise RenderError(f"{where}: {key} must be a mapping, not {type(value).__name__}")
     return value
 
 
@@ -108,90 +125,86 @@ def load_profile(path):
     try:
         p = yaml.safe_load(path.read_text())
     except (OSError, yaml.YAMLError) as e:
-        die(f"{path}: {e}")
+        raise RenderError(f"{path}: {e}")
     if not isinstance(p, dict):
-        die(f"{path}: not a mapping")
+        raise RenderError(f"{path}: not a mapping")
     where = path.name
+    refuse_unknown_keys(p, where)
 
     kind = p.get("kind", "zeroclaw")
     if kind not in ("zeroclaw", "pi"):
-        die(f"{where}: kind must be zeroclaw or pi, not {kind!r}")
+        raise RenderError(f"{where}: kind must be zeroclaw or pi, not {kind!r}")
     network = p.get("network")
     if network not in ("web", "sealed"):
-        die(f"{where}: network must be web or sealed, not {network!r}")
+        raise RenderError(f"{where}: network must be web or sealed, not {network!r}")
     memory = check(MEMORY_RE, p.get("memory"), f"{where}: memory")
     pids = p.get("pids")
     if not isinstance(pids, int) or not 16 <= pids <= 4096:
-        die(f"{where}: pids must be an integer from 16 to 4096")
+        raise RenderError(f"{where}: pids must be an integer from 16 to 4096")
     model = check(MODEL_RE, section(p, "models", where).get("model"), f"{where}: models.model")
     # ADR 0015: a daily USD budget (the guard), and a token budget as the backstop in case pricing fails.
     budget = section(p, "budget", where)
     usd = budget.get("usd_per_day")
     if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd <= 1000:
-        die(f"{where}: budget.usd_per_day must be a number above 0, at most 1000")
+        raise RenderError(f"{where}: budget.usd_per_day must be a number above 0, at most 1000")
     tokens = budget.get("tokens_per_day")
     if isinstance(tokens, bool) or not isinstance(tokens, int) or not 0 < tokens <= 10**10:
-        die(f"{where}: budget.tokens_per_day must be a positive integer, at most 10^10")
+        raise RenderError(f"{where}: budget.tokens_per_day must be a positive integer, at most 10^10")
     # A USD budget charges nothing for a model the catalog can't price, so every profile's model must be in it.
     if model not in load_catalog()["providers"].get(GO_PROVIDER, {}).get("models", {}):
-        die(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); add it (ADR 0015)")
+        raise RenderError(f"{where}: model {model} has no price in {CATALOG} (provider {GO_PROVIDER}); "
+                          "add it (ADR 0015)")
 
     claude = section(p, "claude_code", where)
     # A real YAML boolean only: the string "false" is truthy in Python and would enable Claude.
     enabled = claude.get("enabled", False)
     if not isinstance(enabled, bool):
-        die(f"{where}: claude_code.enabled must be true or false (unquoted), not {enabled!r}")
-    claude_model = ""
+        raise RenderError(f"{where}: claude_code.enabled must be true or false (unquoted), not {enabled!r}")
+    claude_model = ""   # "": Claude Code is off
     if enabled:
         if kind != "pi":
             # ADR 0009: the ZeroClaw image doesn't install Claude Code yet. pi agents get it through
             # pi-claude-bridge (ADR 0017).
-            die(f"{where}: claude_code.enabled needs Claude Code in the agent image, which only the pi "
-                "image has (ADR 0017); set it to false")
+            raise RenderError(f"{where}: claude_code.enabled needs Claude Code in the agent image, which only "
+                              "the pi image has (ADR 0017); set it to false")
         claude_model = check(MODEL_RE, claude.get("model"), f"{where}: claude_code.model")
         if not claude_model.startswith("claude-"):
-            die(f"{where}: claude_code.model must be a claude-* model, e.g. claude-opus-5-5")
-    tools = claude.get("allowed_tools")
-    if tools is None:
-        tools = []
-    if not isinstance(tools, list):
-        # A string would be iterated character by character, each one passing the pattern.
-        die(f"{where}: claude_code.allowed_tools must be a list, not {type(tools).__name__}")
-    claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry") for t in tools]
+            raise RenderError(f"{where}: claude_code.model must be a claude-* model, e.g. claude-opus-5-5")
 
     # ADR 0024: the gateway's Telegram route accepts only agents whose profile has the Telegram channel.
     # The ZeroClaw templates always configure it, and pi has no Telegram channel, so the two must agree.
     channel = p.get("channel")
     if kind == "zeroclaw" and channel != "telegram":
-        die(f"{where}: kind zeroclaw needs channel: telegram (its config templates always configure it)")
+        raise RenderError(f"{where}: kind zeroclaw needs channel: telegram "
+                          "(its config templates always configure it)")
     if kind == "pi" and channel is not None:
-        die(f"{where}: kind pi has no channel; remove channel: {channel!r}")
+        raise RenderError(f"{where}: kind pi has no channel; remove channel: {channel!r}")
 
     # ADR 0033: skills from the library in the pi image, by name. Absent or null: none.
     skills = p.get("skills")
     if skills is None:
         skills = []
     if not isinstance(skills, list):
-        die(f"{where}: skills must be a list of skill names, not {type(skills).__name__}")
+        raise RenderError(f"{where}: skills must be a list of skill names, not {type(skills).__name__}")
     if skills and kind != "pi":
-        die(f"{where}: skills need kind pi (the skill library is in the pi image, ADR 0033)")
+        raise RenderError(f"{where}: skills need kind pi (the skill library is in the pi image, ADR 0033)")
     for s in skills:
         check(SKILL_RE, s, f"{where}: skills entry")
         if len(s) > 64 or not (SKILLS / s / "SKILL.md").is_file():
-            die(f"{where}: no skill {s!r} in {SKILLS}")
+            raise RenderError(f"{where}: no skill {s!r} in {SKILLS}")
     if len(set(skills)) != len(skills):
-        die(f"{where}: skills lists a name twice")
+        raise RenderError(f"{where}: skills lists a name twice")
 
     if p.get("mcp_tools"):
         # No MCP backends exist on the gateway yet, and the CEL variable for per-agent MCP rules is
         # unconfirmed (gateway/config.template.yaml TODO).
-        die(f"{where}: mcp_tools needs MCP backends on the gateway, which aren't built yet; "
-            "profiles that need them can't be spawned")
+        raise RenderError(f"{where}: mcp_tools needs MCP backends on the gateway, which aren't built yet; "
+                          "profiles that need them can't be spawned")
 
     return {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
-        "claude": enabled, "claude_tools": claude_tools, "claude_model": claude_model,
+        "claude_model": claude_model,
         "telegram": channel == "telegram", "skills": skills,
     }
 
@@ -209,7 +222,7 @@ def substitute(text, values):
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     left = re.findall(r"\$\{[A-Z_]+\}", code)
     if left:
-        die(f"unrendered placeholders: {sorted(set(left))}")
+        raise RenderError(f"unrendered placeholders: {sorted(set(left))}")
     return text
 
 
@@ -217,35 +230,27 @@ def read_token(path):
     try:
         return check(TOKEN_RE, Path(path).read_text().strip(), f"token in {path}")
     except OSError as e:
-        die(str(e))
+        raise RenderError(str(e))
 
 
 def cmd_agent_config(template, profile_path, name, token_file, telegram_id):
     p = load_profile(profile_path)
     if p["kind"] != "zeroclaw":
-        die(f"{profile_path}: agent-config needs a kind: zeroclaw profile")
+        raise RenderError(f"{profile_path}: agent-config needs a kind: zeroclaw profile")
     check(NAME_RE, name, "agent name")
     check(TELEGRAM_ID_RE, telegram_id, "TELEGRAM_USER_ID (site.env)")
-    text = Path(template).read_text()
-    if p["claude"]:
-        text = text.replace("# @CLAUDE_CODE_BEGIN@\n", "").replace("# @CLAUDE_CODE_END@\n", "")
-    else:
-        text, n = CLAUDE_BLOCK_RE.subn("", text)
-        if n != 1:
-            die(f"{template}: expected one @CLAUDE_CODE_BEGIN@/@CLAUDE_CODE_END@ block, found {n}")
-    sys.stdout.write(substitute(text, {
+    sys.stdout.write(substitute(Path(template).read_text(), {
         "AGENT_NAME": name,
         "AGENT_TOKEN": read_token(token_file),
         "TELEGRAM_USER_ID": telegram_id,
         "MODEL": p["model"],
-        "CLAUDE_ALLOWED_TOOLS": json.dumps(p["claude_tools"]),
     }))
 
 
 def cmd_pi_models(profile_path, token_file):
     p = load_profile(profile_path)
     if p["kind"] != "pi":
-        die(f"{profile_path}: pi-models needs a kind: pi profile")
+        raise RenderError(f"{profile_path}: pi-models needs a kind: pi profile")
     # pi's built-in opencode-go provider with only the base URL changed: pi keeps sending its own
     # per-conversation x-opencode-session for this provider id (ADR 0012). The key is the agent's gateway
     # token (a 64-hex literal, so pi's "$NAME" and "!command" key forms can't trigger).
@@ -304,7 +309,7 @@ def agent_entry(d, profiles_dir):
 def notify_chat_id(telegram_id):
     check(TELEGRAM_ID_RE, telegram_id, "TELEGRAM_USER_ID (site.env)")
     if int(telegram_id) >= NOTIFY_ID_MAX:
-        die(f"TELEGRAM_USER_ID (site.env) is too large for the notify route: {telegram_id}")
+        raise RenderError(f"TELEGRAM_USER_ID (site.env) is too large for the notify route: {telegram_id}")
     return int(telegram_id)
 
 
@@ -316,14 +321,14 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
     try:
         dirs = sorted(Path(agents_dir).iterdir())
     except OSError as e:
-        die(f"{agents_dir}: {e}")
+        raise RenderError(f"{agents_dir}: {e}")
     for d in dirs:
         entry = agent_entry(d, profiles_dir)
         if entry is None:
             continue
         name, profile, token = entry
         p = load_profile(Path(profiles_dir) / f"{profile}.yaml")
-        models = [p["model"]] + (["claude-*"] if p["claude"] else [])
+        models = [p["model"]] + (["claude-*"] if p["claude_model"] else [])
         llm_keys.append({
             "key": token,
             "metadata": {"name": name, "user": name},
@@ -341,9 +346,10 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
     # others' updates (and Telegram's getUpdates serves one poller: two would steal each other's updates).
     # Until there is one bot per agent, at most one agent may have the Telegram channel.
     if len(telegram_keys) > 1:
-        die("agents " + ", ".join(k["metadata"]["user"] for k in telegram_keys) + " all have the Telegram "
-            "channel, but they share one bot, so each could read the others' messages (ADR 0024). Keep one "
-            "and destroy the others (agentctl destroy <name> [--keep-workspace]).")
+        raise RenderError("agents " + ", ".join(k["metadata"]["user"] for k in telegram_keys) + " all have the "
+                          "Telegram channel, but they share one bot, so each could read the others' messages "
+                          "(ADR 0024). Keep one and destroy the others "
+                          "(agentctl destroy <name> [--keep-workspace]).")
     lines = Path(template).read_text().splitlines(keepends=True)
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
@@ -354,7 +360,7 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:
-            die(f"{template}: expected {placeholder} on one non-comment line, found {len(hits)}")
+            raise RenderError(f"{template}: expected {placeholder} on one non-comment line, found {len(hits)}")
         lines[hits[0]] = lines[hits[0]].replace(placeholder, json.dumps(value, separators=(",", ":")))
     sys.stdout.write("".join(lines))
 
@@ -366,15 +372,15 @@ def cmd_notify_body(telegram_id):
     chat_id = notify_chat_id(telegram_id)
     raw = sys.stdin.buffer.read(NOTIFY_MAX_BYTES + 1)
     if len(raw) > NOTIFY_MAX_BYTES:
-        die(f"the message is longer than {NOTIFY_MAX_BYTES} bytes")
+        raise RenderError(f"the message is longer than {NOTIFY_MAX_BYTES} bytes")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        die("the message isn't valid UTF-8")
+        raise RenderError("the message isn't valid UTF-8")
     text = "".join(c for c in text if c in "\n\t" or not (ord(c) < 0x20 or 0x7f <= ord(c) < 0xa0))
     text = text.strip()
     if not text:
-        die("the message is empty")
+        raise RenderError("the message is empty")
     sys.stdout.write(json.dumps({"chat_id": chat_id, "text": text}, separators=(",", ":")) + "\n")
 
 
@@ -527,7 +533,7 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
             try:
                 pr = load_profile(Path(profiles_dir) / f"{prof}.yaml")
                 usd_limit, tok_limit = pr["usd_per_day"], pr["tokens_per_day"]
-            except SystemExit:
+            except RenderError:
                 pass
         b = (budgets or {}).get(name, {})
         if "usd-24h" in b:
@@ -608,7 +614,11 @@ COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
             "status-json": (cmd_status_json, 2)}
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:
-        die(f"usage: render.py {{{'|'.join(COMMANDS)}}} ARGS (see the docstring)")
-    fn, _ = COMMANDS[sys.argv[1]]
-    fn(*sys.argv[2:])
+    try:
+        if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:
+            raise RenderError(f"usage: render.py {{{'|'.join(COMMANDS)}}} ARGS (see the docstring)")
+        fn, _ = COMMANDS[sys.argv[1]]
+        fn(*sys.argv[2:])
+    except RenderError as e:
+        print(f"render: {e}", file=sys.stderr)
+        sys.exit(1)

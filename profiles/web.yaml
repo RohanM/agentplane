@@ -1,32 +1,18 @@
 # Profile: general assistant with guarded internet egress.
-# ZeroClaw config template: profiles/templates/web.config.toml
+# ZeroClaw config template: profiles/templates/web.config.toml. The template, not this file, sets the agent's
+# tools and its full autonomy (ADR 0011: no approval prompts; the sandbox and gateway are the guardrails).
 network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
-runtime: runsc
 memory: 1g
 pids: 256
-models:
-  provider: opencode-go    # OpenCode Go via the gateway (ADR 0009)
+models:                    # OpenCode Go via the gateway (ADR 0009)
   model: deepseek-v4.1-flash  # Go model id: tool support, zero data retention (DeepSeek family), $0.15/$0.60
                               # per M tokens (GET https://opencode.ai/inference/go/v1/models, 2026-12-13).
                               # DeepSeek's zero-retention terms run to 2026-12-31, renewed monthly: re-check.
                               # Model comparison: docs/models.md.
-claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
-  enabled: false           # true gives the container CLAUDE_CODE_OAUTH_TOKEN. agentctl refuses true until the
-                           # image installs the pinned Claude Code binary (ADR 0009 TODO).
-  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools
 budget:                    # ADR 0015: per-agent gateway budgets, a guard against runaway agents (429 when hit)
   usd_per_day: 5           # Go list prices (gateway/model-catalog.json); ~1/3 of Go's 5h cap, 1/10 of its weekly
   tokens_per_day: 200000000  # backstop if pricing fails; counts cache reads in full (~$4 at a typical agent mix)
                            # Go's allowance is per model ($100/month at list price for Flash, $15-$60 for
                            # premium models; opencode.ai/docs/go, read 2026-12-13): retune per model.
-autonomy: full             # no approval prompts (ADR 0011); the sandbox and gateway are the guardrails
-channel: telegram
-telegram_token: gateway    # ADR 0007
-tools:
-  builtin: [shell, file_read, file_write, file_edit, glob_search, content_search,
-            memory_recall, memory_store, memory_forget, git_operations,
-            web_fetch, web_search_tool, http_request, ask_user, escalate_to_human,
-            cron_list, cron_add, cron_remove]
-  approval_required: []    # ADR 0011
-  disabled: [browser, file_download]
+channel: telegram          # the bot token stays on the gateway (ADR 0007)
 mcp_tools: []              # gateway-fronted tools allowed for this profile

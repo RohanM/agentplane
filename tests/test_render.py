@@ -7,8 +7,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import yaml
 
@@ -19,12 +21,9 @@ try:
 except ImportError:  # Python < 3.11
     tomllib = None
 
-# Profiles that must fail to load, and why. Every other profile in profiles/ must load.
-EXPECTED_FAILING = {"sealed": r"mcp_tools needs MCP backends"}
-
 GOOD = {
     "kind": "pi", "network": "sealed", "memory": "1g", "pids": 512,
-    "models": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+    "models": {"model": "deepseek-v4.1-flash"},
     "budget": {"usd_per_day": 5, "tokens_per_day": 200000000},
     "mcp_tools": [],
 }
@@ -46,17 +45,13 @@ class Profiles(RenderCase):
         text = data if isinstance(data, str) else yaml.safe_dump(data)
         return self.write(name, text)
 
-    def test_every_repo_profile_loads_or_fails_as_expected(self):
+    def test_every_repo_profile_loads(self):
         names = sorted(p.stem for p in PROFILES.glob("*.yaml"))
         self.assertTrue(names)
         for n in names:
             with self.subTest(profile=n):
-                if n in EXPECTED_FAILING:
-                    self.dies(self.render.load_profile, PROFILES / f"{n}.yaml", match=EXPECTED_FAILING[n])
-                else:
-                    p = self.render.load_profile(PROFILES / f"{n}.yaml")
-                    self.assertIn(p["kind"], ("zeroclaw", "pi"))
-        self.assertTrue(set(EXPECTED_FAILING) <= set(names), "EXPECTED_FAILING names a missing profile")
+                p = self.render.load_profile(PROFILES / f"{n}.yaml")
+                self.assertIn(p["kind"], ("zeroclaw", "pi"))
 
     def test_profile_command_output(self):
         out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
@@ -70,7 +65,7 @@ class Profiles(RenderCase):
 
     def test_good_variant_loads(self):
         p = self.render.load_profile(self.profile(GOOD))
-        self.assertEqual((p["kind"], p["usd_per_day"], p["claude"]), ("pi", 5, False))
+        self.assertEqual((p["kind"], p["usd_per_day"], p["claude_model"]), ("pi", 5, ""))
 
     def test_bad_values(self):
         cases = {
@@ -145,26 +140,22 @@ class Profiles(RenderCase):
             with self.subTest(enabled=v):
                 self.dies(self.render.load_profile,
                           self.profile(variant(claude_code={"enabled": v, "model": "claude-opus-5-5"})),
-                          match=r"^render: p\.yaml: claude_code\.enabled must be true or false")
+                          match=r"^p\.yaml: claude_code\.enabled must be true or false")
         p = self.render.load_profile(self.profile(variant(claude_code={"enabled": False, "model": "claude-opus-5-5"})))
-        self.assertEqual((p["claude"], p["claude_model"]), (False, ""))
+        self.assertEqual(p["claude_model"], "")
         p = self.render.load_profile(self.profile(variant(claude_code={"model": "claude-opus-5-5"})))
-        self.assertFalse(p["claude"])                                  # absent: disabled
+        self.assertEqual(p["claude_model"], "")                        # absent: disabled
         p = self.render.load_profile(self.profile(variant(claude_code={"enabled": True, "model": "claude-opus-5-5"})))
-        self.assertEqual((p["claude"], p["claude_model"]), (True, "claude-opus-5-5"))
+        self.assertEqual(p["claude_model"], "claude-opus-5-5")
 
     def test_sections_must_be_mappings(self):
         for key in ("budget", "models", "claude_code"):
             for v in ([1, 2], "x", 5, True):
                 with self.subTest(key=key, value=v):
                     self.dies(self.render.load_profile, self.profile(variant(**{key: v})),
-                              match=rf"^render: p\.yaml: {key} must be a mapping, not {type(v).__name__}")
+                              match=rf"^p\.yaml: {key} must be a mapping, not {type(v).__name__}")
         # null is an empty section, as an absent one
-        self.load_ok = self.render.load_profile(self.profile(variant(claude_code=None)))
-        for v in ("Read", 5, {"Read": 1}):
-            with self.subTest(allowed_tools=v):
-                self.dies(self.render.load_profile, self.profile(variant(claude_code={"allowed_tools": v})),
-                          match=r"^render: p\.yaml: claude_code\.allowed_tools must be a list")
+        self.render.load_profile(self.profile(variant(claude_code=None)))
 
     def test_claude_code_only_for_pi(self):
         cc = {"enabled": True, "model": "claude-opus-5-5"}
@@ -173,26 +164,17 @@ class Profiles(RenderCase):
         self.dies(self.render.load_profile, self.profile(variant(kind=..., claude_code=cc)),
                   match="only the pi image")
         p = self.render.load_profile(self.profile(variant(claude_code=cc)))
-        self.assertEqual((p["claude"], p["claude_model"]), (True, "claude-opus-5-5"))
+        self.assertEqual(p["claude_model"], "claude-opus-5-5")
         # disabled: the model isn't needed or checked
         p = self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram",
                                                           claude_code={"enabled": False})))
-        self.assertEqual((p["claude"], p["claude_model"]), (False, ""))
+        self.assertEqual(p["claude_model"], "")
 
     def test_claude_model(self):
         for m in ["gpt-5", "Claude-opus", "claude opus", None, ""]:
             with self.subTest(model=m):
                 self.dies(self.render.load_profile,
                           self.profile(variant(claude_code={"enabled": True, "model": m})), match="claude_code.model")
-
-    def test_claude_allowed_tools(self):
-        ok = self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram", claude_code={
-            "enabled": False, "allowed_tools": ["Read", "Edit", "mcp_tool_1"]})))
-        self.assertEqual(ok["claude_tools"], ["Read", "Edit", "mcp_tool_1"])
-        for t in ["Bash(rm -rf /)", "1Read", "", "Read Edit", 5, '"]']:
-            with self.subTest(tool=t):
-                self.dies(self.render.load_profile, self.profile(variant(kind="zeroclaw", channel="telegram", claude_code={
-                    "enabled": False, "allowed_tools": [t]})), match="allowed_tools")
 
     def test_channel(self):
         # ADR 0024: zeroclaw always has the Telegram channel; pi has none.
@@ -204,6 +186,26 @@ class Profiles(RenderCase):
         self.dies(self.render.load_profile, self.profile(variant(kind=...)), match="needs channel: telegram")
         self.assertTrue(self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram")))["telegram"])
         self.assertFalse(self.render.load_profile(self.profile(GOOD))["telegram"])
+
+    def test_unknown_keys_refused(self):
+        # A typo, or a key nothing reads, fails at every level, naming the profile and the key.
+        cases = [
+            (variant(grant={"spawn": []}), r"^p\.yaml: unknown key grant \("),
+            (variant(runtime="runsc", autonomy="full"), r"^p\.yaml: unknown keys autonomy, runtime \("),
+            (variant(telegram_token="gateway"), "unknown key telegram_token"),
+            (variant(tools={"builtin": ["shell"]}), "unknown key tools"),
+            (variant(fetch_domains=[]), "unknown key fetch_domains"),
+            (variant(models={"model": "deepseek-v4.1-flash", "provider": "opencode-go"}), "unknown key models.provider"),
+            (variant(budget={"usd_per_day": 5, "tokens_per_day": 1, "usd_per_dya": 9}), "unknown key budget.usd_per_dya"),
+            (variant(claude_code={"enabled": False, "allowed_tools": ["Read"]}), "unknown key claude_code.allowed_tools"),
+            (variant(grant=1, budget={"usd_per_day": 5, "tokens_per_day": 1, "x": 1}), "unknown keys grant, budget.x"),
+            ("kind: pi\n1: x\n", "unknown key 1 "),
+        ]
+        for data, match in cases:
+            with self.subTest(data=data):
+                self.dies(self.render.load_profile, self.profile(data), match=match)
+        # the profile is named by its file
+        self.dies(self.render.load_profile, self.profile(variant(grant=1), name="pi-x.yaml"), match=r"^pi-x\.yaml: ")
 
     def test_mcp_tools_refused(self):
         self.dies(self.render.load_profile, self.profile(variant(mcp_tools=["fetch"])), match="mcp_tools")
@@ -239,9 +241,7 @@ class AgentConfig(RenderCase):
                 self.assertIn('external_peers = ["123456789"]', out)
                 self.assertIn('model = "deepseek-v4.1-flash"', out)
                 self.assertIn(f'api_base_url = "http://assistant:{self.tok}@gateway:4100"', out)   # ADR 0024
-                # claude_code disabled: the marked block is gone
-                self.assertNotIn("@CLAUDE_CODE_BEGIN@", out)
-                self.assertNotIn("[claude_code]", out)
+                self.assertNotIn("[claude_code]", code)   # ZeroClaw has no Claude Code tool (ADR 0017)
                 if tomllib:
                     cfg = tomllib.loads(out)
                     self.assertEqual(cfg["providers"]["models"]["custom"]["opencode-go"]["api_key"], self.tok)
@@ -267,19 +267,13 @@ class AgentConfig(RenderCase):
         self.dies(self.render.read_token, self.tmp / "nope")
 
     def test_placeholders(self):
-        t = self.write("t.toml", "# mentions ${UNKNOWN} in a comment\n# @CLAUDE_CODE_BEGIN@\nx = ${CLAUDE_ALLOWED_TOOLS}\n"
-                                 "# @CLAUDE_CODE_END@\nname = \"${AGENT_NAME}\"\n")
+        t = self.write("t.toml", "# mentions ${UNKNOWN} in a comment\nname = \"${AGENT_NAME}\"\n")
         out = self.render_web(template=t)
         self.assertIn('name = "assistant"', out)
         self.assertIn("${UNKNOWN}", out)                 # comments may keep placeholders
-        t2 = self.write("t2.toml", "# @CLAUDE_CODE_BEGIN@\n# @CLAUDE_CODE_END@\nkey = \"${UNKNOWN}\"\n")
+        t2 = self.write("t2.toml", "key = \"${UNKNOWN}\"\n")
         self.dies(self.render.cmd_agent_config, t2, PROFILES / "web.yaml", "a", self.tf, "123456789",
                   match="unrendered placeholders")
-        for blocks in ("", "# @CLAUDE_CODE_BEGIN@\n# @CLAUDE_CODE_END@\n" * 2):
-            with self.subTest(blocks=blocks.count("BEGIN")):
-                t3 = self.write("t3.toml", blocks + "a = 1\n")
-                self.dies(self.render.cmd_agent_config, t3, PROFILES / "web.yaml", "a", self.tf, "123456789",
-                          match="CLAUDE_CODE_BEGIN")
 
 
 class PiModels(RenderCase):
@@ -402,8 +396,12 @@ class Gateway(RenderCase):
 
     def test_bad_profile_yaml_dies(self):
         # A profile that exists but doesn't validate is the repo's error: the whole render stops.
-        self.agent("ok", "sealed")
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(), match="mcp_tools")
+        profiles = self.tmp / "profiles"
+        profiles.mkdir()
+        (profiles / "bad.yaml").write_text(yaml.safe_dump(variant(mcp_tools=["fetch"])))
+        self.agent("ok", "bad")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args(),
+                  match="mcp_tools")
 
     def gateway_warnings(self):
         """Render the gateway config; return (config, stderr)."""
@@ -594,14 +592,14 @@ class Ps(RenderCase):
             r["agw.ai.usage.cost.total"] = cost
         return json.dumps(r)
 
-    def ps(self, agents, stats="", budgets="", log_lines=(), since=None, started=None):
+    def ps(self, agents, stats="", budgets="", log_lines=(), since=None, started=None, profiles=PROFILES):
         now = datetime.now(timezone.utc)
         a = self.write("agents", "".join("\t".join(x) + "\n" for x in agents))
         s = self.write("stats", stats)
         b = self.write("budgets", budgets if isinstance(budgets, str) else json.dumps(budgets))
         since = since or now.strftime("%Y-%m-%dT00:00:00Z")
         started = started or "2026-01-01T00:00:00Z"
-        out = self.call(self.render.cmd_ps, a, s, b, PROFILES, since, started,
+        out = self.call(self.render.cmd_ps, a, s, b, profiles, since, started,
                         stdin="".join(l + "\n" for l in log_lines))
         rows = {}
         for line in out.splitlines()[1:]:
@@ -667,6 +665,15 @@ class Ps(RenderCase):
         out, rows = self.ps(agents=[("ok", "pi", "../../etc/passwd", "true")])
         self.assertRegex(rows["ok"], r"\?\s+-$")
 
+    def test_profile_that_doesnt_load(self):
+        # A profile edited or deleted since the spawn: its agents are still listed, their budget unknown.
+        profiles = self.tmp / "profiles"
+        profiles.mkdir()
+        (profiles / "bad.yaml").write_text("kind: pi\ngrant: {}\n")
+        out, rows = self.ps(agents=[("one", "pi", "bad", "true"), ("two", "pi", "gone", "false")], profiles=profiles)
+        self.assertRegex(rows["one"], r"^one\s+pi\s+idle\s.*\s\?\s+-$")
+        self.assertRegex(rows["two"], r"^two\s+pi\s+down\s.*\s\?\s+-$")
+
     def test_no_agents_and_gateway_restart_note(self):
         now = datetime.now(timezone.utc)
         out, rows = self.ps(agents=[], since=now.strftime("%Y-%m-%dT00:00:00Z"),
@@ -715,6 +722,18 @@ class Cli(unittest.TestCase):
                                    capture_output=True, text=True)
                 self.assertEqual(p.returncode, 1)
                 self.assertIn("usage: render.py", p.stderr)
+
+    def test_refusal_via_cli(self):
+        # A RenderError from any command: one line on stderr, exit 1, nothing on stdout, no traceback.
+        tmp = Path(tempfile.mkdtemp(prefix="ap-test-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bad = tmp / "bad.yaml"
+        bad.write_text("kind: pi\ngrant: {}\n")
+        p = subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), "profile", str(bad)],
+                           capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout), (1, ""))
+        self.assertEqual(p.stderr, "render: bad.yaml: unknown key grant "
+                                   "(render.py's PROFILE_KEYS lists the keys a profile may have)\n")
 
     def test_profile_via_cli(self):
         p = subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), "profile",
