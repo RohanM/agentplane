@@ -49,6 +49,7 @@ cmd_spawn() {
   local s
   for s in workspace state; do [[ -d "$dir/$s" ]] || install -d -m 0750 "$dir/$s"; done
   printf '%s\n' "$profile" >"$dir/profile"
+  printf '%s\n' "${P[kind]}" >"$dir/kind"
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
   agent_chown "$dir"
@@ -96,10 +97,14 @@ cmd_recreate() {
   valid_profile "$profile"
   load_site
   load_profile "$profile"
-  # The kind fixes the container and unit names and the state layout: a changed kind isn't a recreate.
+  # The kind fixes the container and unit names and the state layout: a changed kind isn't a recreate. An
+  # agent spawned before kinds were recorded is checked by its containers, and gets its kind recorded.
   local other=pi; [[ "${P[kind]}" == pi ]] && other=zeroclaw
-  ! docker container inspect "$(agent_container "$name" "$other")" >/dev/null 2>&1 \
-    || die "profile $profile is now kind ${P[kind]}, but $name was a $other agent: destroy and spawn it instead"
+  if [[ "$(agent_kind "$name")" != "${P[kind]}" ]] \
+     || docker container inspect "$(agent_container "$name" "$other")" >/dev/null 2>&1; then
+    die "profile $profile is now kind ${P[kind]}, but $name was a $other agent: destroy and spawn it instead"
+  fi
+  printf '%s\n' "${P[kind]}" >"$dir/kind"
   local net=() resolv cfg
   agent_network
   agent_image
@@ -171,7 +176,7 @@ cmd_destroy() {
     say "gateway key for $name revoked"
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
-  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/profile" "$dir/resolv.conf"
+  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/profile" "$dir/kind" "$dir/resolv.conf"
   local subs=(state) wipe=() s
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do

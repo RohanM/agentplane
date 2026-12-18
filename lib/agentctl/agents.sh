@@ -6,6 +6,7 @@
 # agentplane-agent@<name>) and pi (container pi-<name>, unit agentplane-pi@<name>).
 # $AGENTS_DIR/<name>/
 #   profile       the profile name                          agentplane
+#   kind          zeroclaw or pi, recorded at spawn         agentplane; the profile's kind may change later
 #   token         the agent's gateway token, 0600           agentplane; present = registered at the gateway
 #   config.toml   zeroclaw: rendered config, 0644           mounted read-only over state/config.toml
 #   models.json   pi: rendered models.json, 0644            mounted read-only over state/models.json
@@ -17,10 +18,13 @@
 # write the config at startup (checked natively, v0.9.0, 2026-12-13); its own state goes to data/,
 # state/, shared/ and .secret_key in the same directory.
 
-# agent_kind NAME: zeroclaw or pi, from the agent's profile. Falls back to the containers that exist
-# (an agent directory whose profile file is gone, e.g. a spawn that failed early).
+# agent_kind NAME: zeroclaw or pi, as recorded at spawn, so an edited or deleted profile can't make destroy
+# stop the wrong unit. For an agent spawned before kinds were recorded, from its profile, else from the
+# containers that exist (an agent directory whose profile file is gone, e.g. a spawn that failed early).
 agent_kind() {
-  local prof=""
+  local kind="" prof=""
+  [[ -r "$AGENTS_DIR/$1/kind" ]] && kind=$(<"$AGENTS_DIR/$1/kind")
+  case "$kind" in zeroclaw|pi) echo "$kind"; return ;; esac
   [[ -r "$AGENTS_DIR/$1/profile" ]] && prof=$(<"$AGENTS_DIR/$1/profile")
   if [[ "$prof" =~ $NAME_RE && -f "$AP_OPT/profiles/$prof.yaml" ]]; then
     load_profile "$prof"; echo "${P[kind]}"

@@ -281,6 +281,7 @@ class Spawn(AgentctlCase):
         cfg = d / ("models.json" if kind == "pi" else "config.toml")
         self.assertIn(tok, cfg.read_text())
         self.assertEqual((d / "profile").read_text().strip(), profile)
+        self.assertEqual((d / "kind").read_text().strip(), kind)
         resolv = (d / "resolv.conf").read_text()
         self.assertIn("172.30.10.3" if net == "web" else "127.0.0.1", resolv)
         return c
@@ -443,6 +444,23 @@ class Recreate(AgentctlCase):
                 self.assertIn(msg, self.ap.run(*args, check=False).stderr)
         self.assertEqual(len(self.creates("zc-zz")), 1)
 
+    def test_changed_kind_refused_without_a_container(self):
+        # A recreate that failed after removing the container leaves none to tell the kind by: the kind
+        # recorded at spawn still refuses a profile whose kind changed.
+        self.ap.run("spawn", "web", "zz", check=True)
+        (self.ap.state / "containers" / "zc-zz").unlink()
+        (self.ap.agents / "zz" / "profile").write_text("pi-web\n")
+        m = self.ap.mark()
+        p = self.ap.run("recreate", "zz", check=False)
+        self.assertIn("now kind pi, but zz was a zeroclaw agent", p.stderr)
+        self.assertEqual(self.ap.docker("create", m), [])
+
+    def test_records_the_kind_of_an_agent_spawned_before_kinds_were(self):
+        self.ap.run("spawn", "pi-web", "old", check=True)
+        (self.ap.agents / "old" / "kind").unlink()
+        self.ap.run("recreate", "old", check=True)
+        self.assertEqual((self.ap.agents / "old" / "kind").read_text(), "pi\n")
+
 
 class Destroy(AgentctlCase):
     def setUp(self):
@@ -504,6 +522,25 @@ class Destroy(AgentctlCase):
         p = self.ap.run("destroy", "dr", check=True)
         self.assertIn("gateway key for dr revoked", p.stdout)
         self.assertFalse(d.exists())
+
+    def test_destroy_stops_the_kind_it_spawned(self):
+        # The agent's profile now names a profile of the other kind: destroy still stops what spawn started.
+        self.ap.run("spawn", "web", "zz", check=True)
+        (self.ap.agents / "zz" / "profile").write_text("pi-web\n")
+        self.ap.run("destroy", "zz", check=True)
+        self.assertNotIn("zc-zz", self.ap.containers())
+        self.assertNotIn("agentplane-agent@zz.service", self.ap.units())
+        self.assertFalse((self.ap.agents / "zz").exists())
+
+    def test_destroy_an_agent_spawned_before_kinds_were_recorded(self):
+        for profile, name, cname, unit in (("pi-web", "op", "pi-op", "agentplane-pi@op.service"),
+                                           ("web", "oz", "zc-oz", "agentplane-agent@oz.service")):
+            with self.subTest(profile=profile):
+                self.ap.run("spawn", profile, name, check=True)
+                (self.ap.agents / name / "kind").unlink()
+                self.ap.run("destroy", name, check=True)
+                self.assertNotIn(cname, self.ap.containers())
+                self.assertNotIn(unit, self.ap.units())
 
     def test_destroy_refusals(self):
         for args, msg in ((("destroy", "ghost"), "no such agent"), (("destroy", "x", "--force"), "unknown option"),
