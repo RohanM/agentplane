@@ -45,8 +45,7 @@ cmd_spawn() {
 
   gw_lock   # from the token change to the applied config (review F8)
   mv "$dir/token.new" "$dir/token"
-  apply_gateway_config
-  sleep 2   # the gateway's file watcher picks up the new key
+  apply_gateway_config   # returns once the gateway's log confirms it loaded the new key
   agent_create "$name" "$profile" "$dir"
   refuse_if_killed "starting $name"   # kill-all ran during this spawn
   svc_enable "$(agent_unit "$name" "$P_KIND")"

@@ -143,8 +143,8 @@ Each holds while the trusted components above hold, unless it says otherwise.
 26. **Everything is pinned** by version and checksum in `versions.env`; nothing uses `latest` (`CLAUDE.md`,
     ADR 0027 F5). Built.
 27. **The host can be rebuilt** from this repo, the site config and the secrets (`install.sh`, idempotent,
-    ADR 0006). Built. State (workspaces, gateway database) is not yet backed up: `agentctl backup` and
-    `restore` aren't built.
+    ADR 0006). Built. State (workspaces, gateway database) is not backed up by agentplane: back up
+    `/var/lib/agentplane` yourself.
 
 ### Planned, not built
 - GitHub access through the gateway with stand-in tokens; real credentials only in the gateway

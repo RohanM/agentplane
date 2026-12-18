@@ -2,13 +2,11 @@
 # agentctl library, sourced by bin/agentctl (never run directly). Stack-wide commands: up, down, status, ps (ADR 0014), logs.
 
 # ---------------------------------------------------------------- commands
-not_yet() { die "'$1' not implemented yet (roadmap: docs/architecture.md §5)"; }
-
 infra_targets() {
   case "${1:-}" in
     "")               echo resolver gateway ;;
     gateway|resolver) echo "$1" ;;
-    *)                valid_name "$1"; not_yet "up/down <agent>" ;;
+    *)                valid_name "$1"; die "usage: agentctl up|down [gateway|resolver] (an agent: recreate, destroy)" ;;
   esac
 }
 

@@ -655,17 +655,15 @@ class Names(AgentctlCase):
                 self.assertEqual(self.ap.calls(m), [])
 
     def test_unknown_subcommands(self):
-        for args in (("frobnicate",), ("--docker", "ps"), ("SPAWN", "web"), ("spawn-all",), ("exec", "x", "sh")):
+        for args in (("frobnicate",), ("--docker", "ps"), ("SPAWN", "web"), ("spawn-all",), ("exec", "x", "sh"),
+                     ("stats",), ("backup", "f"), ("restore", "f")):
             with self.subTest(args=args):
                 p = self.ap.run(*args, check=False)
                 self.assertEqual(p.returncode, 2)
                 self.assertIn("usage: agentctl", p.stderr)
-        for cmd in ("stats", "backup", "restore"):
-            with self.subTest(cmd=cmd):
-                p = self.ap.run(cmd, check=False)
-                self.assertIn("not implemented", p.stderr)
         for args in (("ps", "x"), ("reload", "x"), ("diag",), ("logs",), ("push",), ("run", "a", "--bogus"),
-                     ("kill-all", "now"), ("resume", "x"), ("bundle-in", "a"), ("bundle-out", "a", "b", "c")):
+                     ("kill-all", "now"), ("resume", "x"), ("bundle-in", "a"), ("bundle-out", "a", "b", "c"),
+                     ("up", "zz"), ("down", "zz")):
             with self.subTest(args=args):
                 self.ap.run(*args, check=False)
         self.assertEqual(self.ap.calls(), [])
