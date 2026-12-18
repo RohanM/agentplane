@@ -62,10 +62,11 @@ class Profiles(RenderCase):
         out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
         self.assertEqual(out.splitlines(), [
             "P_KIND=pi", "P_NETWORK=web", "P_MEMORY=2g", "P_PIDS=1024", "P_MODEL=deepseek-v4.1-flash",
-            "P_CLAUDE_MODEL=claude-opus-5-5"])
+            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me"])
         out = self.call(self.render.cmd_profile, PROFILES / "web.yaml")
         self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
         self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
+        self.assertIn("P_SKILLS=\n", out + "\n")         # no skills key: none
 
     def test_good_variant_loads(self):
         p = self.render.load_profile(self.profile(GOOD))
@@ -91,6 +92,28 @@ class Profiles(RenderCase):
                 self.dies(self.render.load_profile,
                           self.profile(variant(models={"model": m})), match="models.model")
         self.dies(self.render.load_profile, self.profile(variant(models=...)), match="models.model")
+
+    def test_skills(self):
+        # ADR 0033: names from images/pi/skills/, in a list, pi only.
+        p = self.render.load_profile(self.profile(variant(skills=["grilling", "grill-me"])))
+        self.assertEqual(p["skills"], ["grilling", "grill-me"])
+        for v in (None, []):
+            self.assertEqual(self.render.load_profile(self.profile(variant(skills=v)))["skills"], [])
+        cases = [
+            ("grilling", "must be a list"),                 # a string would be iterated per character
+            ({"grilling": True}, "must be a list"),
+            (["no-such-skill"], "no skill"),
+            (["../grilling"], "skills entry"), (["Grilling"], "skills entry"), (["a--b"], "skills entry"),
+            (["-a"], "skills entry"), (["a b"], "skills entry"), ([""], "skills entry"), ([5], "skills entry"),
+            (["a" * 65], "no skill"),
+            (["README.md"], "skills entry"),
+            (["grilling", "grilling"], "twice"),
+        ]
+        for value, match in cases:
+            with self.subTest(skills=value):
+                self.dies(self.render.load_profile, self.profile(variant(skills=value)), match=match)
+        zc = variant(kind="zeroclaw", channel="telegram", skills=["grilling"])
+        self.dies(self.render.load_profile, self.profile(zc), match="skills need kind pi")
 
     def test_unpriced_model(self):
         self.dies(self.render.load_profile, self.profile(variant(models={"model": "kimi-k3"})),

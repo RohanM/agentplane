@@ -243,6 +243,7 @@ class Spawn(AgentctlCase):
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
         self.assertIn("ANTHROPIC_CUSTOM_HEADERS", opt(c.argv, "-e"))
         self.assertIn("AGENTPLANE_CLAUDE_MODEL=claude-opus-5-5", opt(c.argv, "-e"))
+        self.assertIn("AGENTPLANE_SKILLS=grilling grill-me", opt(c.argv, "-e"))   # ADR 0033
         self.assertEqual(c.env["CLAUDE_CODE_OAUTH_TOKEN"], self.ap.claude)
         tok = (self.ap.agents / "claudy" / "token").read_text().strip()
         self.assertEqual(c.env["ANTHROPIC_CUSTOM_HEADERS"], f"x-agentplane-token: {tok}")
@@ -259,6 +260,7 @@ class Spawn(AgentctlCase):
         c = self.check_agent("pi-web", "pi-web", "pi")
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
         self.assertEqual(c.env, {})
+        self.assertIn("AGENTPLANE_SKILLS=", opt(c.argv, "-e"))                    # no skills in pi-web
 
     def test_spawn_refusals(self):
         self.spawn("pi-web", "one")

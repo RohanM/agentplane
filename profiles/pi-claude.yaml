@@ -20,3 +20,6 @@ budget:                    # ADR 0015: a guard against runaway agents (429 when 
                            # subscription is what's paid: this caps a runaway loop, not normal work
   tokens_per_day: 500000000  # backstop; counts cache reads in full, and Claude Code caches heavily
 mcp_tools: []
+skills:                    # ADR 0033: from images/pi/skills/; grill-me runs only as /skill:grill-me
+  - grilling
+  - grill-me
