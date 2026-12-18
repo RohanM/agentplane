@@ -1,6 +1,6 @@
 # Maintenance plan
 
-Date: 2026-12-18 · Status: open. From a review of the whole repo for maintainability. Each finding is
+Date: 2026-12-18 · Status: **done 2026-12-18**, except item 12 (deferred to the broker). From a review of the whole repo for maintainability. Each finding is
 marked **verified** (read in the code or run) or **inferred**. Line numbers are as of commit 6597dcb plus
 the skill-library work then uncommitted; they drift, so search for the quoted code.
 
@@ -8,6 +8,27 @@ The foundations are sound. The cost has moved to three places: drift between cop
 (docs, profile field lists, ZeroClaw templates), a profile schema that accepts any key, and concurrency
 gaps that matter once ADR 0032's broker calls `agentctl`. Nothing here needs a rewrite; most of it is
 deletion and a few small fixes.
+
+## Done
+
+| Item | Commit |
+|---|---|
+| 1, 2, 3 (P0) | e0da3a3 |
+| 4 git housekeeping | branches merged and deleted, 2026-12-18 |
+| 5, 6a, 8 (render.py) | 2314b3b, 925017a, 4e26870, 9ba3a95. `sealed.yaml` deleted; the exception is `RenderError` (it covers more than profiles); `memory` isn't parsed to MiB until something compares it. |
+| 6b, 7, 9, 10, 11, 16 (agentctl) | b9f8d03, 51f645b, 3ad1f78, 0557315, 92c9788, 46b79b5; lock recorded in ADR 0027 (36d3cfa) |
+| 6c, 13, 14, 15 (tests, docs) | 68eb461, 0b3bf55, 4912153, b66780f. Item 14 has no Claude-token exception: the token is passed as an environment variable, never mounted. |
+| 12 | Deferred: `run --timeout`, `--as` and exit codes wait for the broker's design (ADR 0032 step 3). |
+
+Still to do on the host (the operator; unit tests can't prove these):
+- `sudo tests/smoke.sh scratch-agent`, and again with `--profile web`: the key works straight after spawn
+  without the old `sleep 2`, destroy revokes it. A `.smoke-*.lock` file left behind is expected.
+- `agentctl recreate` each existing agent: it should succeed and write `agents/<name>/kind`.
+- `sudo tests/smoke.sh gateway-swap`, and `kill-all --allow-kill-all`: `up gateway`, resume and recreate
+  under the single exit trap.
+- `agentctl destroy x` twice at once: the second is refused ("is working on agent x").
+- After `agentctl ps` and `notify`, nothing new is left in `/tmp`.
+- The deploy steps and host checks in README's "On the host" table (from the closed self-hosting plan).
 
 ## Keep
 
@@ -37,8 +58,7 @@ deletion and a few small fixes.
    excludes a few paths but not `.gitignore`'s `secrets/`, `*.key`, `*.secret`; anything left under
    `images/pi/` also lands in the agent image. `--exclude site` (no leading slash) drops any path named
    `site`. Fix: `rsync --files-from=<(git -C "$REPO_DIR" ls-files)`.
-4. **Git housekeeping.** Done 2026-12-18: `docs-plumbing` merged into main, `security-plans` brought up
-   to date with main, the skill-library work moved to its own branch, merged branches deleted.
+4. **Git housekeeping.** Done 2026-12-18: every branch merged into main and deleted.
 
 ## P1: subtract before ADR 0032 adds grants
 
