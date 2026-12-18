@@ -304,9 +304,10 @@ class Spawn(AgentctlCase):
 
     def test_spawn_refusals(self):
         self.spawn("pi-web", "one")
+        (self.ap.opt / "profiles" / "bad.yaml").write_text("kind: pi\nnetwork: host\n")
         cases = [
             (("spawn", "pi-web", "one"), "already exists"),
-            (("spawn", "sealed", "zc"), "mcp_tools"),          # a profile that doesn't validate
+            (("spawn", "bad", "zc"), "network must be"),       # a profile that doesn't validate
             (("spawn", "nosuch"), "no such profile"),
             (("spawn", "../profiles/web"), "invalid name"),
             (("spawn",), "usage"),

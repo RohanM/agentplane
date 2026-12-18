@@ -10,10 +10,6 @@ models:
                               # per M tokens (GET https://opencode.ai/inference/go/v1/models, 2026-12-13).
                               # DeepSeek's zero-retention terms run to 2026-12-31, renewed monthly: re-check.
                               # Model comparison: docs/models.md.
-claude_code:               # Claude via the unmodified `claude -p`, on this agent's subscription token (ADR 0009)
-  enabled: false           # true gives the container CLAUDE_CODE_OAUTH_TOKEN. agentctl refuses true until the
-                           # image installs the pinned Claude Code binary (ADR 0009 TODO).
-  allowed_tools: [Read, Edit, Write, Bash]   # Claude Code's own tools
 budget:                    # ADR 0015: per-agent gateway budgets, a guard against runaway agents (429 when hit)
   usd_per_day: 5           # Go list prices (gateway/model-catalog.json); ~1/3 of Go's 5h cap, 1/10 of its weekly
   tokens_per_day: 200000000  # backstop if pricing fails; counts cache reads in full (~$4 at a typical agent mix)

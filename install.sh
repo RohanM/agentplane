@@ -269,8 +269,8 @@ install_firewall() {
 # check_config: what would break agentctl after an install (review F4), in both modes, from this clone
 # (the files about to be installed). Every profile is rendered: one that an existing agent uses must
 # render, or the gateway config can't be rendered (agentctl reload, spawn, destroy, up gateway); others
-# may be refused on purpose (e.g. sealed: mcp_tools) and are listed. And the firewall must accept
-# site.env. In --check mode without PyYAML (installed by this script) the profiles can't be read.
+# may be refused on purpose (e.g. mcp_tools, until MCP backends exist) and are listed. And the firewall
+# must accept site.env. In --check mode without PyYAML (installed by this script) the profiles can't be read.
 check_config() {
   log "Profiles and site config"
   local p name used=() err bad=0

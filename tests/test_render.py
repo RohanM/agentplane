@@ -19,9 +19,6 @@ try:
 except ImportError:  # Python < 3.11
     tomllib = None
 
-# Profiles that must fail to load, and why. Every other profile in profiles/ must load.
-EXPECTED_FAILING = {"sealed": r"mcp_tools needs MCP backends"}
-
 GOOD = {
     "kind": "pi", "network": "sealed", "memory": "1g", "pids": 512,
     "models": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
@@ -46,17 +43,13 @@ class Profiles(RenderCase):
         text = data if isinstance(data, str) else yaml.safe_dump(data)
         return self.write(name, text)
 
-    def test_every_repo_profile_loads_or_fails_as_expected(self):
+    def test_every_repo_profile_loads(self):
         names = sorted(p.stem for p in PROFILES.glob("*.yaml"))
         self.assertTrue(names)
         for n in names:
             with self.subTest(profile=n):
-                if n in EXPECTED_FAILING:
-                    self.dies(self.render.load_profile, PROFILES / f"{n}.yaml", match=EXPECTED_FAILING[n])
-                else:
-                    p = self.render.load_profile(PROFILES / f"{n}.yaml")
-                    self.assertIn(p["kind"], ("zeroclaw", "pi"))
-        self.assertTrue(set(EXPECTED_FAILING) <= set(names), "EXPECTED_FAILING names a missing profile")
+                p = self.render.load_profile(PROFILES / f"{n}.yaml")
+                self.assertIn(p["kind"], ("zeroclaw", "pi"))
 
     def test_profile_command_output(self):
         out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
@@ -160,11 +153,7 @@ class Profiles(RenderCase):
                     self.dies(self.render.load_profile, self.profile(variant(**{key: v})),
                               match=rf"^render: p\.yaml: {key} must be a mapping, not {type(v).__name__}")
         # null is an empty section, as an absent one
-        self.load_ok = self.render.load_profile(self.profile(variant(claude_code=None)))
-        for v in ("Read", 5, {"Read": 1}):
-            with self.subTest(allowed_tools=v):
-                self.dies(self.render.load_profile, self.profile(variant(claude_code={"allowed_tools": v})),
-                          match=r"^render: p\.yaml: claude_code\.allowed_tools must be a list")
+        self.render.load_profile(self.profile(variant(claude_code=None)))
 
     def test_claude_code_only_for_pi(self):
         cc = {"enabled": True, "model": "claude-opus-5-5"}
@@ -184,15 +173,6 @@ class Profiles(RenderCase):
             with self.subTest(model=m):
                 self.dies(self.render.load_profile,
                           self.profile(variant(claude_code={"enabled": True, "model": m})), match="claude_code.model")
-
-    def test_claude_allowed_tools(self):
-        ok = self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram", claude_code={
-            "enabled": False, "allowed_tools": ["Read", "Edit", "mcp_tool_1"]})))
-        self.assertEqual(ok["claude_tools"], ["Read", "Edit", "mcp_tool_1"])
-        for t in ["Bash(rm -rf /)", "1Read", "", "Read Edit", 5, '"]']:
-            with self.subTest(tool=t):
-                self.dies(self.render.load_profile, self.profile(variant(kind="zeroclaw", channel="telegram", claude_code={
-                    "enabled": False, "allowed_tools": [t]})), match="allowed_tools")
 
     def test_channel(self):
         # ADR 0024: zeroclaw always has the Telegram channel; pi has none.
@@ -239,9 +219,7 @@ class AgentConfig(RenderCase):
                 self.assertIn('external_peers = ["123456789"]', out)
                 self.assertIn('model = "deepseek-v4.1-flash"', out)
                 self.assertIn(f'api_base_url = "http://assistant:{self.tok}@gateway:4100"', out)   # ADR 0024
-                # claude_code disabled: the marked block is gone
-                self.assertNotIn("@CLAUDE_CODE_BEGIN@", out)
-                self.assertNotIn("[claude_code]", out)
+                self.assertNotIn("[claude_code]", code)   # ZeroClaw has no Claude Code tool (ADR 0017)
                 if tomllib:
                     cfg = tomllib.loads(out)
                     self.assertEqual(cfg["providers"]["models"]["custom"]["opencode-go"]["api_key"], self.tok)
@@ -267,19 +245,13 @@ class AgentConfig(RenderCase):
         self.dies(self.render.read_token, self.tmp / "nope")
 
     def test_placeholders(self):
-        t = self.write("t.toml", "# mentions ${UNKNOWN} in a comment\n# @CLAUDE_CODE_BEGIN@\nx = ${CLAUDE_ALLOWED_TOOLS}\n"
-                                 "# @CLAUDE_CODE_END@\nname = \"${AGENT_NAME}\"\n")
+        t = self.write("t.toml", "# mentions ${UNKNOWN} in a comment\nname = \"${AGENT_NAME}\"\n")
         out = self.render_web(template=t)
         self.assertIn('name = "assistant"', out)
         self.assertIn("${UNKNOWN}", out)                 # comments may keep placeholders
-        t2 = self.write("t2.toml", "# @CLAUDE_CODE_BEGIN@\n# @CLAUDE_CODE_END@\nkey = \"${UNKNOWN}\"\n")
+        t2 = self.write("t2.toml", "key = \"${UNKNOWN}\"\n")
         self.dies(self.render.cmd_agent_config, t2, PROFILES / "web.yaml", "a", self.tf, "123456789",
                   match="unrendered placeholders")
-        for blocks in ("", "# @CLAUDE_CODE_BEGIN@\n# @CLAUDE_CODE_END@\n" * 2):
-            with self.subTest(blocks=blocks.count("BEGIN")):
-                t3 = self.write("t3.toml", blocks + "a = 1\n")
-                self.dies(self.render.cmd_agent_config, t3, PROFILES / "web.yaml", "a", self.tf, "123456789",
-                          match="CLAUDE_CODE_BEGIN")
 
 
 class PiModels(RenderCase):
@@ -402,8 +374,12 @@ class Gateway(RenderCase):
 
     def test_bad_profile_yaml_dies(self):
         # A profile that exists but doesn't validate is the repo's error: the whole render stops.
-        self.agent("ok", "sealed")
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(), match="mcp_tools")
+        profiles = self.tmp / "profiles"
+        profiles.mkdir()
+        (profiles / "bad.yaml").write_text(yaml.safe_dump(variant(mcp_tools=["fetch"])))
+        self.agent("ok", "bad")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args(),
+                  match="mcp_tools")
 
     def gateway_warnings(self):
         """Render the gateway config; return (config, stderr)."""

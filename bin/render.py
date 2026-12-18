@@ -27,10 +27,8 @@ TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 MEMORY_RE = re.compile(r"^[1-9][0-9]{0,4}[mg]$")
 TELEGRAM_ID_RE = re.compile(r"^[1-9][0-9]{4,19}$")
-CLAUDE_TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 # Agent Skills names (ADR 0033): lowercase letters and digits, single hyphens inside; at most 64 (checked apart).
 SKILL_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-CLAUDE_BLOCK_RE = re.compile(r"^# @CLAUDE_CODE_BEGIN@\n.*?^# @CLAUDE_CODE_END@\n", re.S | re.M)
 PRICE_RE = re.compile(r"^(0|[1-9][0-9]{0,3})(\.[0-9]{1,6})?$")
 # Model prices (ADR 0015), next to the gateway template: /opt/agentplane/gateway/model-catalog.json.
 CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.json"
@@ -151,13 +149,6 @@ def load_profile(path):
         claude_model = check(MODEL_RE, claude.get("model"), f"{where}: claude_code.model")
         if not claude_model.startswith("claude-"):
             die(f"{where}: claude_code.model must be a claude-* model, e.g. claude-opus-5-5")
-    tools = claude.get("allowed_tools")
-    if tools is None:
-        tools = []
-    if not isinstance(tools, list):
-        # A string would be iterated character by character, each one passing the pattern.
-        die(f"{where}: claude_code.allowed_tools must be a list, not {type(tools).__name__}")
-    claude_tools = [check(CLAUDE_TOOL_RE, t, f"{where}: claude_code.allowed_tools entry") for t in tools]
 
     # ADR 0024: the gateway's Telegram route accepts only agents whose profile has the Telegram channel.
     # The ZeroClaw templates always configure it, and pi has no Telegram channel, so the two must agree.
@@ -191,7 +182,7 @@ def load_profile(path):
     return {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
-        "claude": enabled, "claude_tools": claude_tools, "claude_model": claude_model,
+        "claude": enabled, "claude_model": claude_model,
         "telegram": channel == "telegram", "skills": skills,
     }
 
@@ -226,19 +217,11 @@ def cmd_agent_config(template, profile_path, name, token_file, telegram_id):
         die(f"{profile_path}: agent-config needs a kind: zeroclaw profile")
     check(NAME_RE, name, "agent name")
     check(TELEGRAM_ID_RE, telegram_id, "TELEGRAM_USER_ID (site.env)")
-    text = Path(template).read_text()
-    if p["claude"]:
-        text = text.replace("# @CLAUDE_CODE_BEGIN@\n", "").replace("# @CLAUDE_CODE_END@\n", "")
-    else:
-        text, n = CLAUDE_BLOCK_RE.subn("", text)
-        if n != 1:
-            die(f"{template}: expected one @CLAUDE_CODE_BEGIN@/@CLAUDE_CODE_END@ block, found {n}")
-    sys.stdout.write(substitute(text, {
+    sys.stdout.write(substitute(Path(template).read_text(), {
         "AGENT_NAME": name,
         "AGENT_TOKEN": read_token(token_file),
         "TELEGRAM_USER_ID": telegram_id,
         "MODEL": p["model"],
-        "CLAUDE_ALLOWED_TOOLS": json.dumps(p["claude_tools"]),
     }))
 
 
