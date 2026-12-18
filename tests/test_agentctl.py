@@ -141,6 +141,18 @@ class AgentctlCase(unittest.TestCase):
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
         return {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
 
+    def hold_lock(self, lock, seconds):
+        """Hold the lock file LOCK from another process for SECONDS; returns the Popen."""
+        p = subprocess.Popen(["flock", "-o", str(lock), "/bin/sleep", str(seconds)],   # -o: only flock holds it
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # the sleep outlives a kill
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        for _ in range(100):   # wait until it is really held
+            if subprocess.run(["flock", "-n", str(lock), "true"]).returncode == 1:
+                return p
+            time.sleep(0.02)
+        self.fail("couldn't take the lock")
+
 
 class Invariants(AgentctlCase):
     def tearDown(self):
@@ -509,24 +521,12 @@ class GatewayLock(AgentctlCase):
         self.up()
         self.lock = self.ap.home / "gateway.lock"
 
-    def hold_lock(self, seconds):
-        """Hold the lock from another process for SECONDS; returns the Popen."""
-        p = subprocess.Popen(["flock", "-o", str(self.lock), "/bin/sleep", str(seconds)],   # -o: only flock holds it
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # the sleep outlives a kill
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        for _ in range(100):   # wait until it is really held
-            if subprocess.run(["flock", "-n", str(self.lock), "true"]).returncode == 1:
-                return p
-            time.sleep(0.02)
-        self.fail("couldn't take the lock")
-
     def test_commands_wait_for_the_lock(self):
         self.ap.run("spawn", "pi-web", "lk", check=True)
         for args in (("reload",), ("spawn", "pi-web", "lk2"), ("recreate", "lk"), ("destroy", "lk2"),
                      ("up", "gateway")):
             with self.subTest(args=args):
-                holder = self.hold_lock(60)
+                holder = self.hold_lock(self.lock, 60)
                 p = subprocess.Popen([str(self.ap.opt / "bin" / "agentctl"), *args], env=self.ap.env(),
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True)
@@ -540,7 +540,7 @@ class GatewayLock(AgentctlCase):
                 self.assertEqual(p.returncode, 0, out + err)
 
     def test_kill_all_and_resume_with_the_lock(self):
-        holder = self.hold_lock(120)
+        holder = self.hold_lock(self.lock, 120)
         p = self.ap.run("kill-all", check=True)                      # never waits
         self.assertIsNone(holder.poll())    # back while the lock is still held: no timing to get wrong
         self.assertNotIn("waiting", p.stdout)
@@ -561,6 +561,46 @@ class GatewayLock(AgentctlCase):
                 self.assertIn("kill-all ran meanwhile", p.stderr)
                 self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(),
                                  (REPO / "gateway" / "deny-all.yaml").read_text())
+
+
+class AgentLock(AgentctlCase):
+    """spawn, recreate and destroy hold the agent's own lock ($AGENTS_DIR/.<name>.lock), and refuse at once
+    while another agentctl holds it; other agents and kill-all don't wait for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def lock(self, name):
+        return self.ap.agents / f".{name}.lock"
+
+    def test_busy_agent_is_refused_untouched(self):
+        self.spawn("pi-web", "lk")
+        tok = (self.ap.agents / "lk" / "token").read_text()
+        for args in (("spawn", "pi-web", "lk"), ("recreate", "lk"), ("destroy", "lk"), ("spawn", "pi-web", "new")):
+            with self.subTest(args=args):
+                holder = self.hold_lock(self.lock(args[-1]), 60)
+                m = self.ap.mark()
+                p = self.ap.run(*args, check=False)
+                holder.kill()
+                self.assertIn(f"another agentctl command (spawn, recreate or destroy) is working on agent {args[-1]}",
+                              p.stderr)
+                later = self.ap.calls(m)
+                self.assertFalse([c for c in later if c.prog == "sudo" or c.args[:1] in (["create"], ["rm"], ["exec"])],
+                                 later)
+        self.assertEqual((self.ap.agents / "lk" / "token").read_text(), tok)
+        self.assertIn("agentplane-pi@lk.service", self.ap.units())
+        self.assertFalse((self.ap.agents / "new").exists())
+
+    def test_other_agents_and_kill_all_go_ahead(self):
+        self.spawn("pi-web", "lk")
+        holder = self.hold_lock(self.lock("lk"), 120)
+        self.spawn("pi-web", "other")
+        self.ap.run("destroy", "other", check=True)
+        self.ap.run("kill-all", check=True)                          # never waits (ADR 0023)
+        self.assertIsNone(holder.poll())    # back while the lock is still held
+        self.assertEqual(self.ap.containers().get("pi-lk"), "false")
+        self.assertNotIn("agentplane-pi@lk.service", self.ap.units())
 
 
 class ImageTags(AgentctlCase):

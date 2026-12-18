@@ -1,6 +1,18 @@
 # shellcheck shell=bash
 # agentctl library, sourced by bin/agentctl (never run directly). Agent lifecycle: spawn, recreate (ADR 0019), destroy.
 
+# agent_lock NAME: take the agent's lock, held until this agentctl exits, or refuse at once if another
+# agentctl holds it. spawn, recreate and destroy take it before they look at the agent's files, so two of
+# them can't interleave on one agent (two spawns of one name could leave the first agent registered with the
+# second's key). The lock file sits beside the agent's directory, which destroy removes (a lock on a deleted
+# file locks nothing), and is never removed; render.py and kill-all look only at directories. Taken before
+# gw_lock, never while holding it, so the two can't deadlock. kill-all never takes it (ADR 0023).
+agent_lock() {
+  local fd f=$AGENTS_DIR/.$1.lock
+  exec {fd}>>"$f" || die "can't open the lock file $f"
+  flock -n "$fd" || die "another agentctl command (spawn, recreate or destroy) is working on agent $1; retry when it has finished"
+}
+
 SPAWNING=""
 # A spawn that fails after its token is in place may have registered the agent's key at the gateway (a
 # reload that timed out may still have happened). destroy revokes it in every case (review F15).
@@ -18,6 +30,7 @@ cmd_spawn() {
   refuse_if_killed spawn
   load_site
   load_profile "$profile"
+  agent_lock "$name"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
   for k in zeroclaw pi; do
@@ -73,6 +86,7 @@ cmd_recreate() {
   local name=$1
   valid_name "$name"; reserved_name "$name"
   refuse_if_killed recreate
+  agent_lock "$name"
   local dir=$AGENTS_DIR/$name profile
   [[ -e "$dir/token" ]] || die "no such agent: $name (create it with agentctl spawn)"
   local s
@@ -135,6 +149,7 @@ cmd_destroy() {
   local name=$1 keep=0
   case "${2:-}" in "") ;; --keep-workspace) keep=1 ;; *) die "unknown option: $2" ;; esac
   valid_name "$name"; reserved_name "$name"
+  agent_lock "$name"
   local dir=$AGENTS_DIR/$name kind c unit
   kind=$(agent_kind "$name")
   c=$(agent_container "$name" "$kind"); unit=$(agent_unit "$name" "$kind")
