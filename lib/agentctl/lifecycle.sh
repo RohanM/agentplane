@@ -17,7 +17,6 @@ cmd_spawn() {
   valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
   refuse_if_killed spawn
   load_site
-  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL="" P_SKILLS=""
   load_profile "$profile"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
@@ -29,7 +28,7 @@ cmd_spawn() {
   local net=() resolv
   agent_network
   agent_image
-  [[ -z "$P_CLAUDE_MODEL" ]] || claude_token >/dev/null
+  [[ -z "${P[claude_model]}" ]] || claude_token >/dev/null
 
   SPAWNING=$name; trap spawn_failed EXIT
   install -d -m 0750 "$dir"
@@ -48,7 +47,7 @@ cmd_spawn() {
   apply_gateway_config   # returns once the gateway's log confirms it loaded the new key
   agent_create "$name" "$profile" "$dir"
   refuse_if_killed "starting $name"   # kill-all ran during this spawn
-  svc_enable "$(agent_unit "$name" "$P_KIND")"
+  svc_enable "$(agent_unit "$name" "${P[kind]}")"
   SPAWNING=""
   agent_up_message "$name" "$profile" up
 }
@@ -82,16 +81,15 @@ cmd_recreate() {
   profile=$(<"$dir/profile")
   valid_profile "$profile"
   load_site
-  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL="" P_SKILLS=""
   load_profile "$profile"
   # The kind fixes the container and unit names and the state layout: a changed kind isn't a recreate.
-  local other=pi; [[ "$P_KIND" == pi ]] && other=zeroclaw
+  local other=pi; [[ "${P[kind]}" == pi ]] && other=zeroclaw
   ! docker container inspect "$(agent_container "$name" "$other")" >/dev/null 2>&1 \
-    || die "profile $profile is now kind $P_KIND, but $name was a $other agent: destroy and spawn it instead"
+    || die "profile $profile is now kind ${P[kind]}, but $name was a $other agent: destroy and spawn it instead"
   local net=() resolv cfg
   agent_network
   agent_image
-  [[ -z "$P_CLAUDE_MODEL" ]] || claude_token >/dev/null
+  [[ -z "${P[claude_model]}" ]] || claude_token >/dev/null
   cfg=$(agent_config_file)
 
   # Render and check while the agent still runs; on failure only the .new files are removed.
@@ -107,12 +105,12 @@ cmd_recreate() {
   gateway_running || say "warning: the gateway isn't running; $name can't reach models until: agentctl up gateway"
 
   local unit
-  unit=$(agent_unit "$name" "$P_KIND")
+  unit=$(agent_unit "$name" "${P[kind]}")
   RECREATE_STOPPED=1
   svc_stop "$unit"
   mv "$dir/$cfg.new" "$dir/$cfg"
   mv "$dir/resolv.conf.new" "$dir/resolv.conf"
-  docker rm -f "$(agent_container "$name" "$P_KIND")" >/dev/null 2>&1 || true
+  docker rm -f "$(agent_container "$name" "${P[kind]}")" >/dev/null 2>&1 || true
   agent_create "$name" "$profile" "$dir"
   refuse_if_killed "starting $name"   # kill-all ran during this recreate
   svc_enable "$unit"
