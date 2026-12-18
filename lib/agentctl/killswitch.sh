@@ -73,9 +73,7 @@ unit_live() {
 cmd_kill_all() {
   [[ $# -eq 0 ]] || die "usage: agentctl kill-all"
   local failed=() tmp
-  tmp=$(mktemp -d)
-  # shellcheck disable=SC2064  # expand $tmp now
-  trap "rm -rf '$tmp'" EXIT
+  tmp_dir; tmp=$TMP_DIR
 
   # 1. The kill switch.
   if killed; then
@@ -210,7 +208,7 @@ cmd_resume() {
   mapfile -t stopped < <(sed -n 's/^stopped=\([a-z][a-z0-9-]\{0,30\}\)$/\1/p' "$KILL_MARKER" | sort -u)
   rm -f "$KILL_MARKER"
   say "kill switch lifted (it was set at $since)"
-  RESUMING=1; trap resume_failed EXIT
+  RESUMING=1
   up_gateway
   RESUMING=0
   local left=()

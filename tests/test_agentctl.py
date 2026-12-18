@@ -640,6 +640,47 @@ class AgentLock(AgentctlCase):
         self.assertNotIn("agentplane-pi@lk.service", self.ap.units())
 
 
+class ExitHandlers(AgentctlCase):
+    """bin/agentctl's one EXIT trap runs every command's failure handler and removes its temporary files."""
+
+    def test_one_exit_trap(self):
+        # A command's own `trap ... EXIT` would replace on_exit, and every other handler with it.
+        traps = [(f.name, line.strip()) for f in [REPO / "bin" / "agentctl", *sorted((REPO / "lib" / "agentctl").glob("*.sh"))]
+                 for line in f.read_text().splitlines() if re.match(r"\s*trap\b", line)]
+        self.assertEqual(traps, [("agentctl", "trap on_exit EXIT"),
+                                 ("bundle.sh", "trap cleanup EXIT")],   # inside the container's fixed script
+                         "add the handler to on_exit in bin/agentctl instead")
+
+    def test_recreate_failure_after_the_stop(self):
+        self.up()
+        self.spawn("pi-web", "rc")
+        self.ap.flag("fail-create-pi-rc")
+        p = self.ap.run("recreate", "rc", check=False)
+        self.assertIn("recreate of rc failed after stopping it", p.stderr)
+        self.assertEqual(list((self.ap.agents / "rc").glob("*.new")), [])
+
+    def test_resume_failure_after_up_gateway_failure(self):
+        self.up()
+        self.ap.run("kill-all", check=True)
+        self.ap.flag("fail-enable-once-agentplane-gateway.service")
+        p = self.ap.run("resume", check=False)
+        up = p.stderr.find("started the gateway container that exists again")
+        resume = p.stderr.find("the kill switch is lifted, but the gateway didn't start")
+        self.assertTrue(0 <= up < resume, p.stderr)
+
+    def test_no_temporary_files_left(self):
+        self.up()
+        self.spawn("pi-web", "tf")
+        tmp = Path(tempfile.mkdtemp(prefix="ap-agentctl-tmpdir-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for args, stdin in ((("ps",), None), (("notify",), b"hello"), (("kill-all",), None)):
+            with self.subTest(args=args):
+                p = subprocess.run([str(self.ap.opt / "bin" / "agentctl"), *args], input=stdin or b"",
+                                   env=self.ap.env(TMPDIR=str(tmp)), capture_output=True, timeout=60)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(list(tmp.iterdir()), [])
+
+
 class ImageTags(AgentctlCase):
     def test_base_image_digest_is_in_the_tags(self):
         # Review F5: a new BASE_IMAGE builds new gateway, resolver and ZeroClaw images.

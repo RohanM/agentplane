@@ -43,7 +43,7 @@ cmd_spawn() {
   agent_image
   [[ -z "${P[claude_model]}" ]] || claude_token >/dev/null
 
-  SPAWNING=$name; trap spawn_failed EXIT
+  SPAWNING=$name
   install -d -m 0750 "$dir"
   [[ ! -d "$dir/workspace" ]] || say "reusing the kept workspace in $dir/workspace"
   local s
@@ -112,7 +112,7 @@ cmd_recreate() {
   cfg=$(agent_config_file)
 
   # Render and check while the agent still runs; on failure only the .new files are removed.
-  RECREATING=$name; trap recreate_cleanup EXIT
+  RECREATING=$name
   (umask 022; agent_render "$name" "$profile" "$dir/token" >"$dir/$cfg.new")
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf.new")
   CFG_SUFFIX=.new agent_check "$dir"
@@ -169,7 +169,7 @@ cmd_destroy() {
     # If that fails, destroy_failed puts the token back, so a rerun revokes it again.
     gw_lock   # review F8
     mv -f "$dir/token" "$dir/token.revoking"
-    DESTROYING=$name; trap destroy_failed EXIT
+    DESTROYING=$name
     apply_gateway_config
     DESTROYING=""
     rm -f "$dir/token.revoking"

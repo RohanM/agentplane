@@ -114,8 +114,8 @@ gw_docker() {
 # up gateway replaces the gateway's container without a window where a failure leaves nothing (review F6):
 # the new container is created first, as ap-gateway-next, while the old one keeps running. Only then is the
 # old one stopped (its unit disabled: the only stop sudoers allows) and removed, and the new one renamed and
-# started. If anything fails after the old one is stopped, the EXIT trap starts whichever gateway container
-# exists, so the unit isn't left disabled with no gateway.
+# started. If anything fails after the old one is stopped, up_gateway_failed (on agentctl's exit) starts
+# whichever gateway container exists, so the unit isn't left disabled with no gateway.
 # Creating a second container with the gateway's fixed addresses works because Docker assigns a static IP
 # when a container starts, not when it is created. TODO: verify on the host (`agentctl up gateway` with the
 # gateway running ends with "gateway up"; if Docker refused, it fails at the create, with the old gateway
@@ -165,9 +165,8 @@ up_gateway() {
     docker rm -f "$GW_NEXT" >/dev/null 2>&1 || true
     refuse_if_killed "up gateway"
   fi
-  # From here a failure leaves the gateway down unless the trap brings it back. resume_failed adds
-  # resume's own message when this runs inside agentctl resume (it does nothing otherwise).
-  GW_SWAPPING=1; trap 'up_gateway_failed; resume_failed' EXIT
+  # From here a failure leaves the gateway down unless up_gateway_failed brings it back.
+  GW_SWAPPING=1
   svc_stop gateway
   docker rm -f ap-gateway >/dev/null 2>&1 || true
   docker rename "$GW_NEXT" ap-gateway

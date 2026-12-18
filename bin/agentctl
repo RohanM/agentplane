@@ -72,6 +72,15 @@ usage: agentctl <command> [args]
 EOF
 }
 
+# One EXIT trap for every command: a second `trap ... EXIT` would replace the first. Each handler does
+# nothing unless its command set its state; up_gateway_failed comes before resume_failed (resume runs
+# up_gateway, and its own message goes last).
+on_exit() {
+  spawn_failed; recreate_cleanup; destroy_failed; up_gateway_failed; resume_failed
+  [[ -z "$TMP_DIR" ]] || rm -rf -- "$TMP_DIR"
+}
+trap on_exit EXIT
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   status)   cmd_status "$@" ;;

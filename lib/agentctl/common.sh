@@ -65,6 +65,10 @@ dns_image_tag() { [[ -n "$DNS_IMAGE" ]] || DNS_IMAGE=$(image_tag resolver "$BLOC
 zc_image_tag()  { [[ -n "$ZC_IMAGE" ]]  || ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION" "${ZC_BUILD_ARGS[@]}"); }
 pi_image_tag()  { [[ -n "$PI_IMAGE" ]]  || PI_IMAGE=$(image_tag pi "$PI_VERSION" "${PI_BUILD_ARGS[@]}"); }
 
+# tmp_dir: create this command's temporary directory, $TMP_DIR, removed when agentctl exits (on_exit).
+TMP_DIR=""
+tmp_dir() { [[ -n "$TMP_DIR" ]] || TMP_DIR=$(mktemp -d); }
+
 AGENTS_DIR=$AP_HOME/agents
 ZC_UID=10001            # the images' agent user (zc, pi); agents never run as agentplane's uid
 HELPER_IMAGE=""         # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own

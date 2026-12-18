@@ -88,9 +88,7 @@ cmd_ps() {
   [[ $# -eq 0 ]] || die "usage: agentctl ps"
   kill_banner
   local tmp t name kind c prof running
-  tmp=$(mktemp -d)
-  # shellcheck disable=SC2064  # expand $tmp now
-  trap "rm -rf '$tmp'" EXIT
+  tmp_dir; tmp=$TMP_DIR
   : >"$tmp/agents"
   for t in "$AGENTS_DIR"/*/token; do
     [[ -e "$t" ]] || continue

@@ -30,9 +30,7 @@ cmd_notify() {
   gateway_running || die "the gateway isn't running (agentctl up gateway)"
   [[ -s "$NOTIFY_KEY" ]] || die "no notify key yet: agentctl reload (or up gateway) creates it and gives it to the gateway"
   local tmp
-  tmp=$(mktemp)
-  # shellcheck disable=SC2064  # expand $tmp now
-  trap "rm -f '$tmp'" EXIT
+  tmp_dir; tmp=$TMP_DIR/request
   { cat "$NOTIFY_KEY"; echo; } >"$tmp"
   render notify-body "${TELEGRAM_USER_ID:-}" >>"$tmp" || die "message refused (above); nothing sent"
   timeout 30 docker exec -i ap-gateway sh -c "$NOTIFY_SH" <"$tmp" \
