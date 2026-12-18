@@ -37,7 +37,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 
   ap-web (bridge, egress allowed)            ap-sealed (--internal, no route out)
  ┌──────────────────────────────────┐       ┌──────────────────────────────────┐
- │ zc-assistant  [profile: web]     │       │ zc-<x>  [profile: sealed]        │
+ │ zc-assistant  [profile: web]     │       │ zc-<x>  [network: sealed]        │
  │  • LLM  → gateway:4000           │       │  • LLM  → gateway:4000           │
  │  • MCP  → gateway:3000/mcp       │       │  • MCP  → gateway:3000/mcp       │
  │  • web_fetch/search/http: direct │       │    (fetch/search via MCP)        │
@@ -93,7 +93,7 @@ ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect d
 | `web_fetch` | **web: keep** · sealed: replace | Sealed: MCP fetch server behind the gateway (e.g. the reference `mcp-server-fetch`). |
 | `web_search_tool` | **web: keep** · sealed: replace | Default provider is DuckDuckGo, which needs no key. If you want a keyed provider (Brave/Tavily), consider an MCP search server behind the gateway even in `web` mode so the key stays out of the agent. |
 | `http_request` | **web: keep** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
-| `file_download` | **Disable** (both modes) | Not granted by the templates (`profiles/web.yaml` lists it as disabled). |
+| `file_download` | **Disable** (both modes) | Not granted by the templates. |
 | `browser` | **Disable** | Opt-in anyway. Headless Chromium costs a lot of RAM. Revisit as an MCP Playwright container if needed. |
 | ZeroClaw `sandbox` backend | **`none`** | The container *is* the sandbox. ZeroClaw's docker backend would need the Docker socket, which is never allowed, and firejail/landlock inside gVisor add little. |
 

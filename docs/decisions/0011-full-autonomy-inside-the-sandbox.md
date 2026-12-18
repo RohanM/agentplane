@@ -23,7 +23,8 @@ The security model is: **build a sandbox with guardrails, then give the agent fu
   - the gateway: per-agent keys, model allowlists, token budgets, logs; and the kill switch
 - **Inside:** no approval prompts and no in-agent command allowlists. ZeroClaw runs at `level = "full"`,
   with `allowed_commands = ["*"]`, both approval switches off and `always_ask` empty. pi runs as it is.
-- Profiles say `autonomy: full`.
+- ~~Profiles say `autonomy: full`.~~ Removed 2026-12-18 (maintenance plan item 5): nothing read it, and
+  render.py now refuses keys it doesn't know. The ZeroClaw templates set the autonomy.
 
 ## Consequences
 - An agent acts on whatever reaches it, including prompt-injected instructions from fetched pages. What
