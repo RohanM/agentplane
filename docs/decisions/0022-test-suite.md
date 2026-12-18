@@ -84,7 +84,8 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   plan); with no network there, the dev image should carry the pinned agentgateway (`$AGENTGATEWAY_BIN`
   or on PATH), or those tests are skipped.
 - New code paths need their stub behaviour. A new docker verb fails with exit 99 until the stub knows it.
-- Still untested offline: real docker and gVisor behaviour, the image builds, `install.sh`, the firewall,
+- Still untested offline: real docker and gVisor behaviour, the image builds, `install.sh`, the firewall
+  as applied (`tests/test_firewall.py` checks the rules `--dry-run` prints and the site.env it refuses),
   the units, `blocky validate`, the gateway's runtime behaviour, and agent_wipe (the test's agent
   directories belong to the test user, so destroy takes the direct `rm` path). These are for
   `tests/smoke.sh` on the host.
