@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tasks-setup: install the pinned bd and create the operator's task tracker (ADR 0025). Idempotent.
-#   orchestration/bin/tasks-setup --check [--seed]   show what would change, change nothing
-#   orchestration/bin/tasks-setup         [--seed]   apply; --seed also loads orchestration/seed.json once
+#   orchestration/bin/tasks-setup --check   show what would change, change nothing
+#   orchestration/bin/tasks-setup           apply
 # Run as yourself (no sudo). Everything goes under $AGENTPLANE_TASKS_HOME, default
 # ~/.local/share/agentplane/tasks; `rm -rf` that directory and ~/.config/bd undoes it.
 set -euo pipefail
@@ -14,19 +14,15 @@ usage() { sed -n '2,6p' "$0"; }
 usage_err() { echo "error: $*" >&2; usage >&2; exit 2; }
 
 CHECK=0
-SEED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --check) CHECK=1 ;;
-    --seed) SEED=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage_err "unknown argument: $1" ;;
   esac
   shift
 done
 
-SEED_FILE="$REPO_DIR/orchestration/seed.json"
-SEED_MARKER=plan:mvp      # external_ref of the seed's top epic
 BD_URL="https://github.com/gastownhall/beads/releases/download/$BD_VERSION/$BD_ASSET"
 BD_CONFIG="$HOME/.config/bd/config.yaml"   # bd's user config; it ignores XDG_CONFIG_HOME (checked with 1.4.0)
 PENDING=0
@@ -44,7 +40,6 @@ preflight() {
   local c
   for c in curl sha256sum tar jq; do command -v "$c" >/dev/null || die "$c not installed"; done
   [[ "$(uname -m)" == x86_64 ]] || die "versions.env pins the linux amd64 build; this is $(uname -m)"
-  [[ -f "$SEED_FILE" ]] || die "missing $SEED_FILE"
   ok "user=$(id -un), tracker home $TASKS_HOME"
 }
 
@@ -120,20 +115,6 @@ init_in_home() {
   (cd "$TASKS_HOME" && bd init --stealth --skip-agents --skip-hooks --non-interactive --quiet -p "$TASKS_PREFIX")
 }
 
-seed() {
-  log "Seed data ($SEED_FILE)"
-  if (( CHECK )) && [[ ! -f "$BEADS_DIR/metadata.json" ]]; then
-    run bd create --graph "$SEED_FILE"; return
-  fi
-  local n
-  n=$(bd list --all --external-ref "$SEED_MARKER" --json | jq 'length')
-  if (( n > 0 )); then
-    ok "already seeded (an issue with external_ref $SEED_MARKER exists)"
-  else
-    run bd create --graph "$SEED_FILE"
-  fi
-}
-
 preflight
 install_bd
 if (( CHECK )) && ! bin_ok; then
@@ -143,7 +124,6 @@ if (( CHECK )) && ! bin_ok; then
 fi
 metrics_off
 init_tracker
-(( SEED )) && seed
 
 if (( CHECK )); then
   log "Done (check mode: nothing changed$( (( PENDING )) && echo '; changes pending' ))."

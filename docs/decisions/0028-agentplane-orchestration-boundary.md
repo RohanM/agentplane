@@ -22,7 +22,7 @@ What `bin/orchestrate` (ADR 0026) leaned on that wasn't agentctl's interface:
 | | agentplane | orchestration (`orchestration/`) |
 |---|---|---|
 | Does | runs sandboxed agents | decides what they work on |
-| Has | `bin/agentctl`, `lib/agentctl/`, `bin/render.py`, gateway, resolver, images, profiles, host units, `install.sh`, `bin/agent-fetch`, `bin/claude-token`, the kill switch | `bin/orchestrate`, `bin/tasks`, `bin/tasks-setup`, `lib/common.sh`, `seed.json`, `project.json`, `prompt.md`, `tests/`; later the review states and pipelines (step 7) |
+| Has | `bin/agentctl`, `lib/agentctl/`, `bin/render.py`, gateway, resolver, images, profiles, host units, `install.sh`, `bin/agent-fetch`, `bin/claude-token`, the kill switch | `bin/orchestrate`, `bin/tasks`, `bin/tasks-setup`, `lib/common.sh`, `project.json`, `prompt.md`, `tests/`; later the review states and pipelines (step 7) |
 | Runs as | `agentplane` (agentctl), installed to `/opt/agentplane` | the operator, from their clone; never installed (`install.sh` excludes it) |
 | Knows | agents, profiles, names, bundles | issues, tasks, the tracker, projects, prompts |
 

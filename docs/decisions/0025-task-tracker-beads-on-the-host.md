@@ -43,8 +43,7 @@ v1.4.0 tag and its release (2026-12-10):
   3. creates the tracker in `~/.local/share/agentplane/tasks/.beads` (`BEADS_DIR`), embedded mode,
      prefix `ap`, with `bd init --stealth --skip-agents --skip-hooks`, run from that directory;
   4. sets `backup.enabled=false` (its default depends on whether the *working directory* has a git
-     remote) and registers `…/tasks/backup/dolt` as the `bd backup` destination;
-  5. with `--seed`, loads `orchestration/seed.json` once (below).
+     remote) and registers `…/tasks/backup/dolt` as the `bd backup` destination.
   `$AGENTPLANE_TASKS_HOME` overrides the location.
 - **`orchestration/bin/tasks`** runs the pinned bd with `BEADS_DIR`, `DO_NOT_TRACK=1` and `BEADS_ACTOR` (default: your
   login) set, and the migrate variables unset. Every argument goes to bd unchanged. It's the operator's
@@ -61,13 +60,11 @@ v1.4.0 tag and its release (2026-12-10):
   diffable). Both are on the same disk, which protects against mistakes, not disk loss. No Dolt remote
   is added: off-host copies are the operator's choice (open question below). The orchestrator should run
   `backup sync` after each task.
-- **Seed data**, as a `bd create --graph` plan (atomic, one Dolt commit): the plan's steps 0–7 under an
-  epic, with steps 1–5 as epics of their own; `architecture.md` §8's open items; review findings F1–F15
-  under step 4. `[~]` items are `in_progress` with `metadata.branch` (F1–F3: `review-f1-f3`); done items
-  are left out. Blocking edges: orchestrator ← send-repo, fetch-bundle, install-bd, seed; pipeline ←
-  orchestrator; "wire the dev profile to run tests" ← dev image, `tests/run.sh`. Each issue has an
-  `external_ref` (`plan:6`, `review:2026-12-13:F4`, `arch8:keyhash`), and `plan:mvp` marks the seed as
-  loaded. Labels: `plan`, `arch`, `finding`, and `operator` for human-only work.
+- **Seed data** (removed 2026-12-18): `tasks-setup --seed` loaded the self-hosting plan's steps 0–7,
+  `architecture.md` §8's open items and review findings F1–F15 once, as a `bd create --graph` plan, with
+  `external_ref` `plan:mvp` marking it loaded. The seed file and `--seed` were removed (maintenance plan
+  item 6): the plan it held is done, and a tracker that needs it can still load it from git history
+  (`git show e0da3a3:orchestration/seed.json`).
 
 ## Daily use
 ```sh

@@ -72,8 +72,8 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 ### 5. Tracker on the host (ADR 0025) — merged
 - [x] `orchestration/bin/tasks-setup` (pinned `bd`, metrics off, data in `~/.local/share/agentplane/tasks`, no hooks)
   and `orchestration/bin/tasks` (the wrapper)
-- [x] Seed: `orchestration/seed.json`, 46 issues with dependencies (merged steps seeded as closed)
-- [h] `orchestration/bin/tasks-setup --seed`, then `orchestration/bin/tasks ready --exclude-type epic`
+- [x] Seed: 46 issues with dependencies (merged steps seeded as closed); removed 2026-12-18 (ADR 0025)
+- [h] `orchestration/bin/tasks-setup`, then `orchestration/bin/tasks ready --exclude-type epic`
 
 ### 6. Orchestrator for one task (ADR 0026) — merged
 - [x] `orchestration/bin/orchestrate`: claim a ready `agent`-labelled issue, spawn `t-<id>` (pi-dev), bundle-in, `agentctl

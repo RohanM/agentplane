@@ -38,14 +38,12 @@ class TasksSetup(unittest.TestCase):
                       if not str(p.relative_to(self.tmp)).startswith("stub"))
 
     def test_check_changes_nothing_and_downloads_nothing(self):
-        for args in (["--check"], ["--check", "--seed"]):
-            with self.subTest(args=args):
-                p = self.run_("tasks-setup", *args)
-                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-                self.assertIn("would: fetch_bd", p.stdout)
-                self.assertIn("check mode: nothing changed", p.stdout)
-                self.assertEqual(self.changed(), [])
-                self.assertFalse((self.tmp / "stub" / "calls").exists(), "--check ran curl")
+        p = self.run_("tasks-setup", "--check")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("would: fetch_bd", p.stdout)
+        self.assertIn("check mode: nothing changed", p.stdout)
+        self.assertEqual(self.changed(), [])
+        self.assertFalse((self.tmp / "stub" / "calls").exists(), "--check ran curl")
 
     def test_refuses_a_bd_that_does_not_match_the_pin(self):
         bindir = self.home / "bin"
