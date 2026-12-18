@@ -1,6 +1,6 @@
 # 0031: Host smoke tests, `tests/smoke.sh`
 
-Date: 2026-12-14 · Status: proposed (written and shellchecked off the host; not yet run on the host).
+Date: 2026-12-14 · Status: accepted (written and shellchecked off the host; not yet run on the host).
 Plan step 3 (docs/plans/self-hosting-mvp.md). **Amends 0022** (the smoke tests and the helper containers'
 limits) and replaces the temporary `git show 114da14:tests/firewall-check.sh`.
 

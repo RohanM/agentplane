@@ -27,7 +27,7 @@ or step it blocks, and what is assumed meanwhile.
    on this host, before that was in place, appears to have sent one event (no issue data). FYI.
 7. **Off-host backup of the tracker:** a Dolt remote on the GitHub repo (`refs/dolt/data`, readable by
    anyone who can read the repo), a JSONL export committed to the repo, or the host backups of Phase 6.
-   Assumed: local only (`bin/tasks backup sync`) for now.
+   Assumed: local only (`orchestration/bin/tasks backup sync`) for now.
 8. **What the orchestrator may take:** only issues you label `agent`. Assumed: yes, opt-in.
 
 ## kill-all (step 4, merged)

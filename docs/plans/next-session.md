@@ -40,7 +40,7 @@ Recommend (a) for now. If (b): new ADR; `bin/render.py` (cmd_gateway Telegram ke
 `gateway/config.template.yaml` (`:4100` routes), the secrets layout, `site.example/secrets.README`.
 
 ### A2. Orchestrator issue states (open-questions 18, 19, 21, 22; ADR 0026)
-Current behaviour of `bin/orchestrate`:
+Current behaviour of `orchestration/bin/orchestrate`:
 - **Success:** the issue stays `in_progress`, gets the label `awaiting-review`, and is assigned to the
   operator. The operator closes it after merging.
 - **Failure:** reopened with the label `failed`, so it isn't retried in a loop. The operator removes the
@@ -48,8 +48,8 @@ Current behaviour of `bin/orchestrate`:
 - **No commits:** still goes to review, not marked failed.
 - **A failed `destroy` after good work:** exits 0, with a loud warning.
 
-Ask whether to keep all four, or change any. Recommend keeping them. Changes go in `bin/orchestrate`,
-`tests/test_orchestrate.py` and ADR 0026.
+Ask whether to keep all four, or change any. Recommend keeping them. Changes go in `orchestration/bin/orchestrate`,
+`orchestration/tests/test_orchestrate.py` and ADR 0026.
 
 ### A3. Where run results are written (open-questions 20; ADR 0025 vs 0026)
 The orchestrator writes the agent's summary as a bd **comment**, not into the issue's **notes**. Notes
@@ -57,7 +57,7 @@ become part of the next agent's prompt, so one run's untrusted output would feed
 Recommend comments; then ADR 0025's mention of `--append-notes` should be amended to match.
 
 ### A4. Off-host backup of the tracker (open-questions 7; ADR 0025)
-The tracker lives in `~/.local/share/agentplane/tasks`, backed up only locally (`bin/tasks backup
+The tracker lives in `~/.local/share/agentplane/tasks`, backed up only locally (`orchestration/bin/tasks backup
 sync`). Options:
 - a Dolt remote on the GitHub repo (`refs/dolt/data`; readable by anyone who can read the repo, including
   future agents with GitHub access);
@@ -143,7 +143,7 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
 5. `sudo -u agentplane agentctl recreate pi`, and `recreate reviewer` or `destroy reviewer`.
 6. Claude: run `bin/claude-token`, then `spawn pi-claude claude1`, then `echo 'Reply with OK.' | sudo -u
    agentplane agentctl run claude1` (ADR 0017).
-7. Tracker: `bin/tasks-setup --seed`, then `bin/tasks ready --exclude-type epic` (ADR 0025).
+7. Tracker: `orchestration/bin/tasks-setup --seed`, then `orchestration/bin/tasks ready --exclude-type epic` (ADR 0025).
 8. A first orchestrated task: the commands are in ADR 0026 ("For the human to try a first real task").
 9. Optional checks, each in its own ADR's "Not yet run on the host" list:
    - kill-all and resume (0023)
@@ -155,7 +155,7 @@ Nothing since ADR 0016 has run on the host. In order, stopping at the first fail
 - **Fix the flaky test** `test_agentctl.KillAll.test_kill_all_and_resume`: it fails about 1 run in 3
   under parallel load, probably a timeout in the stubbed kill path.
 - **Plan step 7, the two-stage pipeline:** implementer, then a reviewer agent on the fetched branch, then
-  the operator. It builds on `bin/orchestrate`.
+  the operator. It builds on `orchestration/bin/orchestrate`.
 - **Host smoke tests,** `tests/smoke.sh`: the checks that need root, docker or gVisor, from the ADRs'
   host lists.
 - **Follow-ups from the answers above.**
