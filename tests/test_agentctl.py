@@ -71,6 +71,7 @@ class AgentctlCase(unittest.TestCase):
                 continue
             self.assert_nothing_forbidden(c.argv, c)
             if c.args[:1] in (["create"], ["run"]):
+                self.assert_no_secret_mounts(c.argv, c)
                 for flag in HARDENING:
                     self.assertTrue(has_seq(c.argv, flag), f"{flag} missing from {c}")
                 self.assertTrue(opt(c.argv, "--user"), f"--user missing from {c}")
@@ -103,6 +104,16 @@ class AgentctlCase(unittest.TestCase):
                     self.assertFalse(v.startswith("container:"), c)
                 else:
                     self.fail(f"unexpected {bad} in {c}")
+
+    def assert_no_secret_mounts(self, argv, c):
+        """Only the gateway's containers get anything from the secrets directory. The Claude token reaches a
+        Claude Code profile by name from the environment (-e CLAUDE_CODE_OAUTH_TOKEN), never as a mount, so
+        no other container may name a path under it, in any form (-v, --volume=, --mount source=...)."""
+        if any(a.startswith("agentplane/gateway:") for a in argv):
+            return
+        secrets_dir = str(self.ap.etc / "secrets")
+        for a in argv:
+            self.assertNotIn(secrets_dir, a, f"a path under the secrets directory in {c}")
 
     def assert_sudo_allowed(self, c):
         args = c.args
@@ -144,6 +155,14 @@ class Invariants(AgentctlCase):
     def test_allowed_forms_pass(self):
         self.assert_nothing_forbidden(["run", "--network=none", "--cap-add=CHOWN",
                                        "--security-opt=no-new-privileges", "img"], "allowed")
+
+    def test_secret_mounts_are_caught(self):
+        s = self.ap.etc / "secrets"
+        for a in (["-v", f"{s}/claude/operator.oauth_token:/t:ro"], [f"--volume={s}:/s"],
+                  ["--mount", f"type=bind,source={s}/opencode_go_api_key,target=/k"], [f"--mount=type=bind,src={s},dst=/s"]):
+            with self.subTest(a), self.assertRaises(AssertionError):
+                self.assert_no_secret_mounts(["create", *a, "agentplane/pi:1-abc"], a)
+        self.assert_no_secret_mounts(["create", "-v", f"{s}/opencode_go_api_key:/k:ro", "agentplane/gateway:1-abc"], "gw")
 
 
 class Up(AgentctlCase):
