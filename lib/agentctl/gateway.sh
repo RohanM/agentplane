@@ -85,7 +85,8 @@ apply_gateway_config() {
     <"$GW_DIR/config.yaml.new"
   rm -f "$GW_DIR/config.yaml.new"
   for _ in {1..20}; do
-    if docker logs --since "$since" ap-gateway 2>&1 | grep -q 'loaded config from'; then
+    # Not grep -q: it exits at the first match, and docker's SIGPIPE would fail the pipeline (pipefail).
+    if docker logs --since "$since" ap-gateway 2>&1 | grep 'loaded config from' >/dev/null; then
       kill_switch_wins
       return 0
     fi

@@ -2,7 +2,8 @@
 # Test stub for docker: logs its argv, keeps a little container state under $STUB_STATE, runs nothing.
 # State: containers/<name> holds "true" or "false" (running). Flags (files in $STUB_STATE): no-images
 # (image inspect fails), ps-fails, kill-ignored, kill-on-create, bad-models (pi lists no models), no-repo-dir (run --in: the repo dir is missing), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a
-# reload), gateway-log (extra `docker logs ap-gateway` output), fail-create-NAME (creating container NAME
+# reload), gateway-log (extra `docker logs ap-gateway` output), gateway-log-after (output after the reload
+# line), fail-create-NAME (creating container NAME
 # fails), fail-rename (rename fails), validate-sets-kill (kill-all runs while the gateway config is being
 # validated), notify-fails (agentctl notify's request is refused). Unknown verbs exit 99, so a new docker
 # usage in agentctl shows up in the tests.
@@ -72,6 +73,7 @@ case "${1:-}" in
     if [[ "$last" == ap-gateway ]]; then
       [[ ! -e "$S/gateway-log" ]] || cat "$S/gateway-log"
       [[ -e "$S/no-reload" ]] || echo '2026-12-14T10:00:00Z info loaded config from /data/config.yaml'
+      [[ ! -e "$S/gateway-log-after" ]] || cat "$S/gateway-log-after"
     fi ;;
   ps)
     # ps [-a] [-q] [--filter F] [--format T]: the names of the matching containers (running ones, or all

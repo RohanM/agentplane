@@ -40,7 +40,7 @@ die()  { echo "error: $*" >&2; exit 1; }
 
 # Commands install.sh, agentctl and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
 # but docker by default; a missing one is reported here, not half-way through an install.
-HOST_TOOLS=(docker python3 rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
+HOST_TOOLS=(docker python3 git rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
             systemctl apt-get dpkg dpkg-query apt-mark sha256sum od install)
 
 preflight() {
@@ -175,11 +175,19 @@ install_files() {
   # Only what agentctl needs at runtime. Not the tests (run from a clone: tests/run.sh, and tests/smoke.sh
   # as root, ADR 0031), orchestration/ (not agentplane: it runs from the operator's clone, ADR 0028), nor
   # Claude Code's local state and worktrees (.claude/). --delete-excluded removes them from an install made
-  # before they were excluded.
+  # before they were excluded. Nothing git doesn't track is copied either (untracked or ignored: a stray
+  # secret, a scratch file; anything under images/ would also be built into an image).
+  local untracked
+  untracked=$(mktemp)
+  { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" ls-files -z --others --exclude-standard --directory
+    git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" ls-files -z --others --ignored --exclude-standard --directory
+  } | while IFS= read -r -d '' f; do printf '/%s\0' "$f"; done >"$untracked" \
+    || die "can't list the files git doesn't track; install from a git clone"
   run rsync -a --delete --delete-excluded --chown=root:root --chmod=D755,F644 \
-    --exclude .git --exclude site --exclude /tmp --exclude __pycache__ --exclude /tests --exclude /.claude \
-    --exclude /orchestration \
+    --exclude /.git --exclude /tests --exclude /.claude --exclude /orchestration \
+    --from0 --exclude-from="$untracked" \
     "$REPO_DIR/" "$AP_OPT/"
+  rm -f "$untracked"
   run chmod 0755 "$AP_OPT/bin/agentctl"
   if [[ -L /usr/local/sbin/agentctl ]]; then ok "agentctl symlink"; else
     run ln -sf "$AP_OPT/bin/agentctl" /usr/local/sbin/agentctl

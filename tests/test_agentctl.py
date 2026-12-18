@@ -69,19 +69,7 @@ class AgentctlCase(unittest.TestCase):
                 self.assert_sudo_allowed(c)
             if c.prog != "docker":
                 continue
-            self.assertNotIn("docker.sock", joined, c)
-            self.assertNotIn("--privileged", c.argv, c)
-            for bad in ("--cap-add", "--security-opt", "--device", "--pid", "--ipc", "--userns", "--net", "--network"):
-                for v in opt(c.argv, bad):
-                    if bad == "--cap-add":
-                        self.assertEqual(v, "CHOWN", c)       # only agent_chown's helper
-                    elif bad == "--security-opt":
-                        self.assertEqual(v, "no-new-privileges", c)
-                    elif bad in ("--network", "--net"):
-                        self.assertNotIn(v, ("host",), c)
-                        self.assertFalse(v.startswith("container:"), c)
-                    else:
-                        self.fail(f"unexpected {bad} in {c}")
+            self.assert_nothing_forbidden(c.argv, c)
             if c.args[:1] in (["create"], ["run"]):
                 for flag in HARDENING:
                     self.assertTrue(has_seq(c.argv, flag), f"{flag} missing from {c}")
@@ -97,6 +85,24 @@ class AgentctlCase(unittest.TestCase):
                 # Helper and check containers are limited too (open question 17).
                 for flag in ("--memory", "--memory-swap", "--pids-limit"):
                     self.assertTrue(opt(c.argv, flag), f"{flag} missing from {c}")
+
+    def assert_nothing_forbidden(self, argv, c):
+        """No socket, privilege, capability, device or namespace that agentctl never passes. `--x=y` is read
+        as `--x y`, as docker reads it."""
+        self.assertNotIn("docker.sock", "\0".join(argv), c)
+        argv = [part for a in argv for part in (a.split("=", 1) if a.startswith("--") else [a])]
+        self.assertNotIn("--privileged", argv, c)
+        for bad in ("--cap-add", "--security-opt", "--device", "--pid", "--ipc", "--userns", "--net", "--network"):
+            for v in opt(argv, bad):
+                if bad == "--cap-add":
+                    self.assertEqual(v, "CHOWN", c)       # only agent_chown's helper
+                elif bad == "--security-opt":
+                    self.assertEqual(v, "no-new-privileges", c)
+                elif bad in ("--network", "--net"):
+                    self.assertNotIn(v, ("host",), c)
+                    self.assertFalse(v.startswith("container:"), c)
+                else:
+                    self.fail(f"unexpected {bad} in {c}")
 
     def assert_sudo_allowed(self, c):
         args = c.args
@@ -123,6 +129,21 @@ class AgentctlCase(unittest.TestCase):
     def gateway_keys(self):
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
         return {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
+
+
+class Invariants(AgentctlCase):
+    def tearDown(self):
+        pass   # no agentctl call is made here
+
+    def test_equals_form_is_caught(self):
+        for a in ("--privileged=true", "--cap-add=SYS_ADMIN", "--network=host", "--net=host", "--pid=host",
+                  "--security-opt=seccomp=unconfined", "--device=/dev/kmsg", "--network=container:x"):
+            with self.subTest(a), self.assertRaises(AssertionError):
+                self.assert_nothing_forbidden(["create", "--read-only", a, "img"], a)
+
+    def test_allowed_forms_pass(self):
+        self.assert_nothing_forbidden(["run", "--network=none", "--cap-add=CHOWN",
+                                       "--security-opt=no-new-privileges", "img"], "allowed")
 
 
 class Up(AgentctlCase):
@@ -806,6 +827,11 @@ class Reload(AgentctlCase):
         self.assertIn("reloaded", p.stdout)
         self.assertNotIn("config: section changed", p.stdout)
         self.assertTrue([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "ap-gateway"]])
+
+    def test_reload_with_more_log_after_the_reload_line(self):
+        # grep -q would exit at the match, and docker logs' SIGPIPE would fail the pipeline under pipefail.
+        (self.ap.state / "gateway-log-after").write_text("2026-12-14T10:00:01Z info request served\n" * 20000)
+        self.assertIn("reloaded", self.ap.run("reload", check=True).stdout)
 
     def test_reload_reports_config_section_change(self):
         cfg = self.ap.gw_dir / "config.yaml"
