@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
-#   tests/run.sh [--offline] [-v] [-j N] [PATTERN...]
+#   tests/run.sh [--all] [--offline] [-v] [-j N] [PATTERN...]
+#     --all       also run the tracker tests (real bd, ~55 s) when nothing they cover changed since main
 #     --offline   don't download the pinned agentgateway and bd binaries (their tests are skipped unless cached)
 #     -v          more output from the unit tests
 #     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
@@ -16,14 +17,18 @@ cd "$REPO"
 # shellcheck source=SCRIPTDIR/../versions.env
 source "$REPO/versions.env"
 
-OFFLINE=0
+OFFLINE=0 ALL=0 PATTERNS=0
 args=()
-for a in "$@"; do
-  case "$a" in
+while (( $# )); do
+  case "$1" in
     --offline) OFFLINE=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
-    *) args+=("$a") ;;
+    --all) ALL=1 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -j) args+=("$1" "${2:-}"); shift ;;
+    -*) args+=("$1") ;;
+    *) PATTERNS=1; args+=("$1") ;;
   esac
+  shift
 done
 CACHE=$REPO/tmp/test-cache   # gitignored (/tmp/), never installed (install.sh excludes /tmp)
 failed=()
@@ -172,8 +177,24 @@ find_bd() {
     rm -rf "$work"; note "bd download or checksum failed (offline?)" >&2; return 1
   fi
 }
+# The tracker tests take ~55 s of the suite's ~75 s, almost all of it bd (its embedded Dolt store costs
+# ~0.5 s a call), and orchestration/ is frozen until ADR 0032 retires it. So they run only when asked
+# (--all, a PATTERN, BD_TEST_BIN set) or when something they cover differs from main, committed or not.
+# Without a main to compare with (an agent's clone, say), they run.
+TRACKER_RE='^(orchestration/|tests/(support[.]py|runner[.]py|stubs/)|versions[.]env$)'
+tracker_tests_wanted() {
+  (( ALL || PATTERNS )) || [[ -n "${BD_TEST_BIN:-}" ]] && return 0
+  local base
+  base=$(git -C "$REPO" merge-base HEAD main 2>/dev/null) || return 0
+  # Not grep -q: it would exit at the first match, and git's SIGPIPE would fail the pipeline.
+  { git -C "$REPO" diff --name-only "$base"; git -C "$REPO" ls-files --others --exclude-standard; } \
+    | grep -E "$TRACKER_RE" >/dev/null
+}
 bold "bd $BD_VERSION"
-if bd=$(find_bd); then
+if ! tracker_tests_wanted; then
+  unset BD_TEST_BIN
+  note "SKIPPING the orchestrator tests that need a tracker: nothing they cover changed since main (--all runs them)"
+elif bd=$(find_bd); then
   export BD_TEST_BIN=$bd
   note "using $bd (sha256 ok)"
 else

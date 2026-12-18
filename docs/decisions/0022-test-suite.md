@@ -72,6 +72,12 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   of scripts that are run go to `tmp/scratch/`; agentctl's state, the stub logs and the tracker's
   database stay in the old TMPDIR (`AP_TEST_DATA_TMPDIR`, `data_mkdtemp()` in `tests/support.py`). Never
   put anything that is run, or whose not running a test asserts, in a data directory.
+  Amended 2026-12-18 (196 tests: ~75 s, of which the 35 tracker tests are ~55 s, almost all bd's own
+  start-up cost, ADR 0025): `tests/run.sh` runs the tracker tests only when something they cover
+  (`orchestration/`, `tests/support.py`, `tests/runner.py`, `tests/stubs/`, `versions.env`) differs from
+  `main`, committed or not; with `--all`, a PATTERN, or `BD_TEST_BIN` set; or when there's no `main` to
+  compare with. Otherwise about 25 s. `orchestration/` is frozen until ADR 0032 retires it, so they
+  rarely need to run. Run `tests/run.sh --all` before merging to `main`.
 
 ## Consequences
 - Run `tests/run.sh` before committing (CLAUDE.md). A dev agent can run it in the sandbox (step 2 of the

@@ -109,6 +109,16 @@ Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `orchestr
   all `ok`), seeding, `ready`/`blocked`/claim/unclaim/close/metadata, backup sync + restore into a fresh
   tracker, export, no network connections from init or seeding (`strace -e connect`), nothing written
   under the repo.
+- **bd is slow: about 0.5 s a call, reads included** (measured 2026-12-18, bd 1.4.0, dev host). Starting
+  the binary takes 0.07 s; the rest is the embedded Dolt store, which one `bd list` opens 9 times, each
+  time taking its lock files and rewriting the manifest twice with an fsync (18 rewrites, 54 fsyncs; seen
+  with strace). It costs about 0.7 s of CPU across many threads, so calls in parallel slow each other:
+  1.05 s on average with 8 at once. None of bd's flags avoids it, and the tracker already has backups and
+  git operations off. So: count bd calls in anything that loops (an orchestrator taking 10 steps spends
+  5 s in bd), prefer one call that returns JSON to several that each return a field, and don't put bd
+  behind anything latency-bound (an MCP tool an agent calls often) without measuring. The test suite
+  skips its tracker tests unless they're relevant (ADR 0022). `TODO`: check whether a newer bd, or its
+  server mode (one process, the store opened once), is faster; time `bd list` on a copied tracker.
 - TODO: verify a `git+ssh://` Dolt remote through the operator's ssh host alias, if one is chosen.
 - TODO: `bd ready --claim` holds the lock for one transaction; confirm under a real orchestrator loop.
 
