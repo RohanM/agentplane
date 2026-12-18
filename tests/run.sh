@@ -70,13 +70,10 @@ list_files() {
     find . -path ./.git -prune -o -path ./tmp -prune -o -type f -printf '%P\0'
   fi
 }
-# Archived Phase 0 records (docs/phase0/): kept as written, with paths from a spike directory that no
-# longer exists; not installed code.
-EXCLUDE_RE='^docs/phase0/'
 SHEBANG_RE='^#!.*[/ ](ba|da)?sh( |$)'
 scripts=() libs=()
 while IFS= read -r -d '' f; do
-  [[ -f "$f" && ! "$f" =~ $EXCLUDE_RE ]] || continue
+  [[ -f "$f" ]] || continue
   first=""
   [[ "$f" == *.sh ]] || { IFS= read -r -n 256 first <"$f" || true; } 2>/dev/null   # a builtin: no process per file
   if [[ "$f" == *.sh || "$first" =~ $SHEBANG_RE ]]; then

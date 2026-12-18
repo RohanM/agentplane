@@ -192,4 +192,5 @@ routes:
   - host: api.telegram.org:443
     policies:
       backendTLS: {}
-# Phase 1 TODO: confirm the real Telegram TLS route (tested only against a TLS mock), and multipart uploads (sendPhoto etc.).
+# TODO: multipart uploads (sendPhoto etc.) are untested; check with a ZeroClaw agent sending a file. The TLS route
+# works (verified 2026-12-13, docs/architecture.md §5 item 13).

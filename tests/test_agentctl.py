@@ -83,7 +83,7 @@ class AgentctlCase(unittest.TestCase):
             if c.args[:1] == ["run"]:
                 self.assertIn("--rm", c.argv, c)
                 self.assertEqual(opt(c.argv, "--network"), ["none"], c)
-                # Helper and check containers are limited too (open question 17).
+                # Helper and check containers are limited too (ADR 0031).
                 for flag in ("--memory", "--memory-swap", "--pids-limit"):
                     self.assertTrue(opt(c.argv, flag), f"{flag} missing from {c}")
 

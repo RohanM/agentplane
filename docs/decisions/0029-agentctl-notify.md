@@ -1,6 +1,6 @@
 # 0029: `agentctl notify`: a message to the operator, through the gateway
 
-Date: 2026-12-14 · Status: accepted (built and tested off the host; not yet run on the host). Step 7 of the
+Date: 2026-12-14 · Status: accepted. Step 7 of the
 [self-hosting MVP](../plans/self-hosting-mvp.md). Adds to 0007 and 0024 (a second, separate use of the bot).
 
 ## Context

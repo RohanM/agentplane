@@ -1,6 +1,6 @@
 # 0023: `agentctl kill-all`, the emergency stop, and `agentctl resume`
 
-Date: 2026-12-14 · Status: accepted (built and tested with stubs; not yet run on the host). **Amended by 0027:** other commands hold a gateway-config lock, which kill-all never takes; they put deny-all back if kill-all ran during their apply.
+Date: 2026-12-14 · Status: accepted. **Amended by 0027:** other commands hold a gateway-config lock, which kill-all never takes; they put deny-all back if kill-all ran during their apply.
 
 ## Context
 The architecture lists `kill-all` as "stop all agents and switch the gateway to deny-all". ADR 0011 makes it
@@ -71,6 +71,9 @@ everything at once, whatever the agents are doing.
 - Spawn's own message after a refused start says to `destroy` the half-made agent. After `resume`,
   `recreate` works too, and keeps it.
 - There is no `up <agent>` yet. `recreate` is the way back, which also re-renders the agent's config.
+- Kept by the operator, for now (quiz A7, A10, 2026-12-14): agents stay stopped after `resume`; SIGKILL with
+  no grace period; the gateway's admin (15000, loopback) and readiness (15021) ports stay up under the
+  deny-all config.
 - **`TODO` (not yet run on the host):**
   - `agentctl kill-all` with the live agents: it ends with `KILLED` and exits 0, the time is a few
     seconds, `status` shows the banner and every agent unit inactive, `docker ps` shows no

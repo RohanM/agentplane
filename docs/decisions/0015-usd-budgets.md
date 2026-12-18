@@ -1,6 +1,6 @@
 # 0015: Budgets in dollars, with a token backstop
 
-Date: 2026-12-13 · Status: accepted (live 2026-12-13)
+Date: 2026-12-13 · Status: accepted
 
 ## Context
 Each agent had one budget: `tokens_per_day`, 2M for `web` profiles and 1M for `sealed`. The first long

@@ -1,6 +1,6 @@
 # 0007: The Telegram bot token stays in the gateway, for every profile
 
-Date: 2026-12-08 · Status: accepted (Phase 0 item 3, tested against mocks). **Amended by 0024:** agents authenticate to the Telegram route with their own gateway token (`api_base_url` userinfo), and only agents with the Telegram channel may.
+Date: 2026-12-08 · Status: accepted. **Amended by 0024:** agents authenticate to the Telegram route with their own gateway token (`api_base_url` userinfo), and only agents with the Telegram channel may.
 
 ## Context
 ZeroClaw's Telegram channel takes `api_base_url`. Telegram puts the bot token in the URL path (`/bot<token>/<method>`, `/file/bot<token>/<path>`).
@@ -19,5 +19,6 @@ Phase 0 showed:
 - A prompt-injected `web` agent with shell and egress can't steal the token, and can't re-point or log out the bot.
 - Rotation: BotFather `/revoke`, update the env file, restart the gateway. Agents are untouched.
 - A new Telegram method ZeroClaw starts using needs an allowlist entry, and fails with a 403 until it has one.
-- Phase 1 still has to verify the real TLS upstream and multipart uploads (sendPhoto etc.).
+- Phase 1 still has to verify the real TLS upstream and multipart uploads (sendPhoto etc.). (The TLS
+  upstream was verified 2026-12-13, architecture.md §5 item 13; multipart uploads are still untested.)
 - Fallback, if this ever breaks: the token goes in the agent, for `web` profiles only.

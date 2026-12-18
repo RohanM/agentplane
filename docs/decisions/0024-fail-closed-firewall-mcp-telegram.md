@@ -1,6 +1,6 @@
 # 0024: Fail closed: firewall dependency, MCP default deny, Telegram route auth
 
-Date: 2026-12-14 · Status: accepted (built and checked off the host; not yet run on the host). Fixes review
+Date: 2026-12-14 · Status: accepted. Fixes review
 findings F1–F3 (`docs/reviews/2026-12-13-pi-reviewer.md`, written at `ab9833f`). **Amends 0010** (units
 `Require=` the firewall), **0016** (the firewall part of the agent units' dependencies) **and 0007** (agents
 authenticate to the Telegram route).

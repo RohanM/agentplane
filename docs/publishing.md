@@ -11,10 +11,10 @@ was not rewritten.
   accept that they stay visible.
 - **Licence.** The repository does not state a licence. Choose one and add a `LICENSE` file (there is a
   TODO in `README.md`).
-- **`DREAM.md` and `docs/plans/next-session.md`.** These were deliberately left untouched: `DREAM.md`
-  is the operator's own notes (it names the operator and other personal material), and
-  `docs/plans/next-session.md` still mentions the operator's login name and host details. Decide
-  whether to keep, edit or drop them before publishing.
+- **`DREAM.md`.** Deliberately left untouched: it is the operator's own notes (it names the operator and
+  other personal material). Decide whether to keep, edit or drop it before publishing.
+  `docs/plans/next-session.md`, which mentioned the operator's login name and host details, was deleted
+  on 2026-12-18; it stays in git history (see History).
 - **Remote visibility.** Decide the remote repository's visibility and settings (issues, wiki,
   actions, deploy keys) and check that no `site/` config or secrets are tracked. `site/` is gitignored;
   no `site/` directory was present in the working tree when this checklist was added.
@@ -22,8 +22,8 @@ was not rewritten.
 ## Re-check commands
 
 ```sh
-# Personal details still in the tree (expected until decided: DREAM.md, docs/plans/next-session.md,
-# and this file's own pattern below). -i also catches capitalised names.
+# Personal details still in the tree (expected until decided: DREAM.md, and this file's own pattern
+# below). -i also catches capitalised names.
 git grep -nIiE 'rohan|devnull@|RohanM|/home/rohan'
 
 # Author emails in history

@@ -1,14 +1,13 @@
 # 0030: Review by an Opus agent, then merge into `main` without the operator
 
-Date: 2026-12-14 · Status: accepted (built and tested with stubs and a scratch tracker; not yet run on the
-host). Step 7 of the [self-hosting MVP](../plans/self-hosting-mvp.md). **Amends 0026** (what happens after a
+Date: 2026-12-14 · Status: accepted. Step 7 of the [self-hosting MVP](../plans/self-hosting-mvp.md). **Amends 0026** (what happens after a
 successful run) and uses 0029 (`agentctl notify`). Leaves 0025's notes rule to its own amendment: results go
 in comments; only the reviewer's note goes into notes (below).
 
 ## Context
 `bin/orchestrate` (ADR 0026) takes one task through an agent and leaves the commits in
-`refs/agents/t-<id>/*` for the operator to review and merge. In the quiz (A2, A2b, A3,
-`docs/plans/next-session.md`) the operator decided:
+`refs/agents/t-<id>/*` for the operator to review and merge. In the quiz (A2, A2b, A3;
+`git show e0da3a3:docs/plans/next-session.md`) the operator decided:
 - After a successful run, a sandboxed Opus agent (profile `pi-claude`, ADR 0017) reviews the branch, fixes
   what it finds, and the work is **merged straight into `main`**, without blocking on the operator.
 - Rejected work or failing checks are not merged; they go to the operator.

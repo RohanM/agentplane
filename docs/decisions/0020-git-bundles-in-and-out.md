@@ -1,6 +1,6 @@
 # 0020: Git in and out of agents as bundles (`agentctl bundle-in` / `bundle-out`, `bin/agent-fetch`)
 
-Date: 2026-12-14 · Status: accepted (built; not yet run on the host)
+Date: 2026-12-14 · Status: accepted
 
 ## Context
 The self-hosting MVP (docs/plans/self-hosting-mvp.md, step 1) needs a git round trip: the operator sends
@@ -79,6 +79,8 @@ repository, under the operator's own config and hooks. The agent's `.git` never 
   re-send updates only `refs/remotes/operator/*`; non-repo path refused; garbage and branchless bundles
   refused and cleaned up; bundle-out → agent-fetch round trip; agent-fetch refusing a bad object, a tag,
   HEAD, an incremental bundle, `refs/heads/a;b`, an oversized bundle (both paths), and bad names.
+- Kept by the operator, for now (quiz A10, 2026-12-14): quarantine refs aren't pruned automatically, the
+  512 MiB fetch cap, and a re-send updating the operator's branches but not tags.
 
 ## Not yet run on the host
 `TODO`, on a pi agent and the ZeroClaw `assistant` (verifies git 2.39, read-only rootfs, tmpfs HOME,

@@ -1,6 +1,6 @@
 # 0013: Moving files into and out of a workspace (`agentctl push` / `pull`)
 
-Date: 2026-12-13 · Status: accepted (not yet run on the host)
+Date: 2026-12-13 · Status: accepted
 
 ## Context
 An agent's workspace (`/var/lib/agentplane/agents/<name>/workspace`) belongs to uid 10001, mode 0750,

@@ -1,7 +1,6 @@
 # 0027: Review findings F4–F15: install checks, pins, safe gateway changes
 
-Date: 2026-12-14 · Status: accepted (built and tested off the host with `tests/run.sh` and stubs; not yet run
-on the host). Fixes or triages findings F4–F15 and the doc/code inconsistencies of
+Date: 2026-12-14 · Status: accepted. Fixes or triages findings F4–F15 and the doc/code inconsistencies of
 `docs/reviews/2026-12-13-pi-reviewer.md` (written at `ab9833f`; ADRs 0016–0025 changed much since).
 **Amends 0010 and 0008** (where the Telegram token lives), **0023** (a lock that kill-all doesn't take)
 **and 0019** (recreate's compare-and-apply holds the lock).
@@ -59,7 +58,8 @@ IPv6 claim (F11). Already fixed before this: the firewall README's status, the M
   - F9's strace check; F11's runsc sysctl check; F10's question below.
 
 ## Questions for the operator
-Answered 2026-12-14 (operator quiz, `docs/plans/next-session.md` A5, A6, A9, A10): 1, leave the token in
+Answered 2026-12-14 (operator quiz A5, A6, A9, A10; the quiz is in git history:
+`git show e0da3a3:docs/plans/next-session.md`): 1, leave the token in
 the environment; 2, leave `run` unfiltered (accepted risk; no terminal advice written yet); 3, run the
 strace check first; 4, the base digest is enough until Phase 6. The questions as asked:
 

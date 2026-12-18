@@ -1,6 +1,6 @@
 # 0025: Task tracker on the host: Beads (`bd`)
 
-Date: 2026-12-14 · Status: accepted (built and dry-run off-host; not yet set up by the operator). **Amended by 0028:** the files moved to `orchestration/`. **Amended by 0026 and 0030:** results are comments; only the reviewer's note goes into notes.
+Date: 2026-12-14 · Status: accepted. **Amended 2026-12-18:** the seed data is removed (below). **Amended by 0028:** the files moved to `orchestration/`. **Amended by 0026 and 0030:** results are comments; only the reviewer's note goes into notes.
 
 ## Context
 The self-hosting MVP (plan step 5) needs a tracker that the operator uses by hand and the orchestrator
@@ -120,7 +120,7 @@ Runs as the operator with `BEADS_ACTOR=orchestrator`, and only through `orchestr
 - TODO: `bd ready --claim` holds the lock for one transaction; confirm under a real orchestrator loop.
 
 ## Open questions for the operator
-Answered 2026-12-14 (operator quiz, `docs/plans/next-session.md`):
+Answered 2026-12-14 (operator quiz, `git show e0da3a3:docs/plans/next-session.md`):
 - Off-host backup (A4): **local only** until the Phase 6 host backups exist. The repo will be public, so
   tracker data goes into it in no form (no Dolt remote on GitHub, no committed JSONL export).
 - `agent` as the opt-in label for the orchestrator (A10): **kept**, for now.

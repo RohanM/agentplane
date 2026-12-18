@@ -8,10 +8,30 @@ credentials, enforces per-agent allowlists and budgets, and logs every call. The
 it runs as the unmodified Claude Code CLI on the operator's subscription, so a Claude-enabled agent holds
 the operator's subscription token (ADR 0009, 0017).
 
-> Status: **running**. The gateway, resolver and first ZeroClaw agent are live (2026-12-13), and so is the first pi
-> agent, a `pi-claude` agent on the operator's Claude subscription, and `agentctl recreate`. Other later work
-> (`push`/`pull`, and ADR 0020 onwards) is built and tested off the host, not yet run on it.
-> Roadmap: `docs/architecture.md` §5. Unverified items are marked `TODO`.
+> Status: **running**; what has run on the host is [below](#on-the-host). Roadmap: `docs/architecture.md` §5.
+> Unverified items are marked `TODO`.
+
+## On the host
+
+Everything on `main` is built and passes `tests/run.sh` off the host. This table is the one place that says
+what has also run on the host; ADR status lines don't. Update it after a deploy or a host check. Each ADR's
+"not yet run on the host" list says what to check.
+
+| What (ADR) | On the host |
+|---|---|
+| Host setup, gateway, resolver, firewall, units (0001–0008, 0010, 0016) | Live since 2026-12-13 (firewall since 2026-12-09, Docker restart included). Not yet: a reboot, IPv6, Telegram file uploads (`docs/architecture.md` §5 items 11, 13). |
+| ZeroClaw `assistant` on `web`, USD budgets, `ps` (0011, 0014, 0015) | Live since 2026-12-13. `TODO`: confirm `recreate assistant` has run, for full autonomy (0011). |
+| pi agents (0012) | Live since 2026-12-13. |
+| `pi-claude` on the operator's token, `recreate` (0009, 0017, 0019) | `spawn`, `run` and `recreate` run 2026-12-16 (operator). Not yet: revoking a token, Claude Code pinning. |
+| `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, tracker, orchestrate, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
+| Persistent home (0018), agentplane as plumbing (0032) | Proposed; not built. |
+
+To bring the host up to `main`, stopping at the first failure: `tests/run.sh`; `sudo ./install.sh --check`,
+then `sudo ./install.sh` (it moves runsc to the pinned version, applies the atomic firewall and installs the
+units that require it; a second `--check` changes nothing); `sudo -u agentplane agentctl up` (the gateway is
+swapped while agents keep running, ADR 0027); `agentctl recreate` each agent (`assistant` gets its Telegram
+key, ADR 0024); `sudo tests/smoke.sh` (ADR 0031). Then `orchestration/bin/tasks-setup` and a first
+orchestrated task (ADR 0026).
 
 ## Requirements
 

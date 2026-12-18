@@ -1,6 +1,6 @@
 # 0021: Dev tools in the pi image, and a pi-dev profile
 
-Date: 2026-12-14 · Status: accepted (built; not yet run on the host). Step 2 of the
+Date: 2026-12-14 · Status: accepted. Step 2 of the
 [self-hosting MVP](../plans/self-hosting-mvp.md).
 
 ## Context
@@ -53,6 +53,8 @@ pi loads one context file per directory, the first of `AGENTS.override.md`, `AGE
 - pi reads context files from its working directory and the directories above it, not below. If the
   repo is cloned into a subdirectory of `/workspace` while pi runs in `/workspace`, pi won't load
   `CLAUDE.md` on its own; the task prompt must send the agent there (step 6, the orchestrator).
+- pi-dev keeps pi-web's budget, $5 and 200M tokens a day (quiz A8, 2026-12-14). Check `agentctl ps` after
+  the first orchestrated task.
 
 ## Not yet built on the host
 Checked off-host (2026-12-14): the agentgateway v1.8.1 asset matches `AGENTGATEWAY_SHA256` and reports

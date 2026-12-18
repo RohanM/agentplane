@@ -1,11 +1,12 @@
 # 0028: The boundary between agentplane and orchestration, and its contract
 
-Date: 2026-12-14 · Status: accepted (built and tested with stubs; not yet run on the host). Step 6a of the
+Date: 2026-12-14 · Status: accepted. Step 6a of the
 [self-hosting MVP](../plans/self-hosting-mvp.md). **Amends 0025 and 0026** (paths; how orchestrate asks
 the stack).
 
 ## Context
-The operator drew this line during the quiz (A2, [answers](../plans/next-session.md#answers)): agentplane
+The operator drew this line during the quiz (A2; the answers are in git history:
+`git show e0da3a3:docs/plans/next-session.md`): agentplane
 runs sandboxed agents; something else decides what they work on. Step 7 (a reviewer, merging, notifying)
 will grow that something else, so the line should exist before it does.
 

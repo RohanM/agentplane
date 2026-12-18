@@ -1,6 +1,9 @@
 # Plan: self-hosting MVP
 
-Date: 2026-12-14 · Status: steps 0–7 built (not yet run on the host); operator quiz done ([answers](next-session.md#answers))
+Date: 2026-12-14 · Status: done 2026-12-18. Steps 0–7 are built and on `main`. The unticked items below are
+still open. What has run on the host is in README's [On the host](../../README.md#on-the-host) table, not in
+the `[h]` marks here. The operator quiz (2026-12-14) is recorded in the ADRs it affected; the quiz itself is in
+git history (`git show e0da3a3:docs/plans/next-session.md`).
 
 **Goal:** agents on agentplane can develop agentplane. A task is picked from the tracker. An agent gets
 a checkout, does the work and runs the tests. The change comes back as git commits for review, and the
@@ -113,9 +116,9 @@ Status: `[ ]` not started, `[~]` in progress (branch), `[x]` done (on main), `[h
 - [x] ADR 0025: results are comments, not `--append-notes`; notes are only for the reviewer's note
 - [x] ADR 0027: record F14 (output left unfiltered), F10 (token stays in env), F5 (Debian packages not
   pinned until Phase 6)
-- [x] Resource limits on helper containers (open question 17)
+- [x] Resource limits on helper containers (ADR 0031)
 - [h] Before the repo goes public: check the tree and history for personal or site-specific details
-- [ ] Check `bin/claude-token` for a truncated token on first real use (open question 16)
+- [ ] Check `bin/claude-token` for a truncated token on first real use (ADR 0022)
 
 Unchanged by the quiz: one Telegram agent; tracker backups stay local until Phase 6; agents stay stopped
 after `resume`; pi-dev keeps $5 / 200M tokens a day (check `agentctl ps` after the first task).
@@ -131,7 +134,7 @@ Everything above marked done is on `main`; step 7 and `tests/smoke.sh` have not 
   while holding the Claude token); re-running checks outside the reviewer's word (ADR 0030)
 
 ## Order of work (proposed)
-1. **Deploy what's on main** (operator; [steps](next-session.md#part-b-deploying-to-the-host-the-operator-runs-these-offer-this-as-the-first-next-step)),
+1. **Deploy what's on main** (operator; steps in README's [On the host](../../README.md#on-the-host)),
    including one orchestrated task with today's behaviour. Nothing since ADR 0016 has run on the host.
 2. **Fix the flaky test** `test_agentctl.KillAll.test_kill_all_and_resume`: step 7 merges on passing tests.
 3. **6a**, the boundary.
@@ -140,6 +143,7 @@ Everything above marked done is on `main`; step 7 and `tests/smoke.sh` have not 
 
 ## Parallel work
 Branches from wave 1 are built by subagents, each in its own worktree. Each one is merged after review.
-A branch with a design choice that needs the operator is held, and its questions go in
-[open-questions.md](open-questions.md). ADR numbers are assigned per branch to avoid collisions:
+A branch with a design choice that needs the operator is held, and its questions went in
+`docs/plans/open-questions.md` (answered in the ADRs; deleted 2026-12-18, in git history at e0da3a3).
+ADR numbers are assigned per branch to avoid collisions:
 0020 bundles, 0021 dev image, 0022 tests, 0023 kill-all, 0024 F1–F3, 0025 tracker.

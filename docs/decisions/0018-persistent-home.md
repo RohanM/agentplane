@@ -1,6 +1,6 @@
 # 0018: A persistent HOME for agents
 
-Date: 2026-12-13 · Status: speculative (drafted, not to be built until there's signal it's worth it)
+Date: 2026-12-13 · Status: proposed. Not to be built until there's signal it's worth it.
 
 ## Context
 Agent containers run with a read-only root filesystem (CLAUDE.md invariant). What an agent can write:

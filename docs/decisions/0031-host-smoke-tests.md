@@ -1,7 +1,6 @@
 # 0031: Host smoke tests, `tests/smoke.sh`
 
-Date: 2026-12-14 · Status: accepted (written and shellchecked off the host; not yet run on the host).
-Plan step 3 (docs/plans/self-hosting-mvp.md). **Amends 0022** (the smoke tests and the helper containers'
+Date: 2026-12-14 · Status: accepted. Plan step 3 (docs/plans/self-hosting-mvp.md). **Amends 0022** (the smoke tests and the helper containers'
 limits) and replaces the temporary `git show 114da14:tests/firewall-check.sh`.
 
 ## Context
@@ -37,7 +36,7 @@ checks must not break what runs there.
   environment holds the Telegram token, ADR 0027 F10). `grep -r` doesn't follow an agent's symlinks.
 - **Valid-key checks cost nothing:** a scratch agent's key with a model outside its `allowedModels`
   must get 403 from the gateway (auth passed, no upstream call), and 401 after `destroy`.
-- **Helper containers get limits** (open question 17): `HELPER_LIMITS` (256 MiB, 256 pids, the
+- **Helper containers get limits** (an open question of the self-hosting plan): `HELPER_LIMITS` (256 MiB, 256 pids, the
   gateway's own) on `agent_chown`, `agent_wipe` and the gateway's and resolver's validation runs; the
   agent config checks keep the agent's limits. `tests/run.sh` now requires `--memory` and `--pids-limit`
   on every `docker run`.

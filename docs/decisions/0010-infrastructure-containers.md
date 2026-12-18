@@ -1,6 +1,6 @@
 # 0010: How the gateway and resolver containers are built, run and supervised
 
-Date: 2026-12-09 · Status: accepted (dry-run tested; first real run 2026-12-13). **Amended by 0016:** agent units `Want=` the gateway (no `Requires=`), so gateway restarts leave agents running. **Amended by 0024:** the units `Require=` the firewall unit and check its rules before each start. **Corrected by 0027:** `-e NAME` keeps the values off command lines, but Docker stores them in the container's config (`docker inspect ap-gateway`), readable by the docker group.
+Date: 2026-12-09 · Status: accepted. **Amended by 0016:** agent units `Want=` the gateway (no `Requires=`), so gateway restarts leave agents running. **Amended by 0024:** the units `Require=` the firewall unit and check its rules before each start. **Corrected by 0027:** `-e NAME` keeps the values off command lines, but Docker stores them in the container's config (`docker inspect ap-gateway`), readable by the docker group.
 
 ## Context
 Phase 2 adds the first long-running containers: the gateway (agentgateway) and the resolver (blocky). They

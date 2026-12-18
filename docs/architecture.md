@@ -41,7 +41,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
  │  • LLM  → gateway:4000           │       │  • LLM  → gateway:4000           │
  │  • MCP  → gateway:3000/mcp       │       │  • MCP  → gateway:3000/mcp       │
  │  • web_fetch/search/http: direct │       │    (fetch/search via MCP)        │
- │  • Telegram: direct or gateway   │       │  • Telegram → gateway:4100       │
+ │  • Telegram → gateway:4100       │       │  • Telegram → gateway:4100       │
  │  • DNS → ap-dns (logged)         │       │                                  │
  └──────┬───────────────────────────┘       └─────────────┬────────────────────┘
         │  DOCKER-USER firewall: drop RFC1918,            │
@@ -97,13 +97,13 @@ ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect d
 | `browser` | **Disable** | Opt-in anyway. Headless Chromium costs a lot of RAM. Revisit as an MCP Playwright container if needed. |
 | ZeroClaw `sandbox` backend | **`none`** | The container *is* the sandbox. ZeroClaw's docker backend would need the Docker socket, which is never allowed, and firejail/landlock inside gVisor add little. |
 
-Implementation: per profile, in `[tools]`, set `optional` to an explicit list (minimal plus the extras above). For `sealed`, also give the network tools empty allowed-domains lists. Exact keys to be confirmed against `zc-schema.json` (Phase 0).
+Implementation: the profile templates, `profiles/templates/{web,sealed}.config.toml`, set the tool selection per network mode.
 
 ## 5. Phases
 
 ### Phase 0: verification (done 2026-12-08)
 
-All tests ran against mocks with fake keys. The test configs and mock servers are in `docs/phase0/`.
+All tests ran against mocks with fake keys. The test configs and mock servers were in `docs/phase0/`, deleted 2026-12-18 (`git show e0da3a3:docs/phase0/README.md`).
 
 | # | Item | Result |
 |---|---|---|
@@ -135,95 +135,75 @@ Still to verify in Phase 1 (needs Docker/gVisor):
 13. Real Telegram through the gateway: the TLS route, and multipart uploads. **TLS route verified 2026-12-13** with the first agent (getUpdates, setMyCommands, sendChatAction, setMessageReaction, sendMessage: all 200). Multipart uploads still untested.
 14. `sandbox_backend="none"` behaves as intended.
 
-### Phase 1: host preparation (privileged; you run these)
+### Phase 1: host preparation (built: `install.sh`)
 
-Deliverable: `host/setup-host.sh`, reviewed by you before running with sudo. Idempotent.
+`sudo ./install.sh [--check] [--site DIR]`, run by the operator, idempotent (ADR 0002, 0006). It installs
+gVisor, pinned and held (ADR 0001, 0027); the `agentplane` system user, in the `docker` group (humans stay
+out of it); the directories; a root-owned copy of the repo's tracked files in `/opt/agentplane`; the sudoers
+drop-in (the operator runs `/usr/local/sbin/agentctl` as `agentplane`, never as root; `agentplane` may
+enable and disable only agentplane's units); the Docker networks with the site config's subnets (`ap-web`,
+`ap-sealed` and `ap-mcp` `--internal`, `ap-egress`); the agent-bridge firewall (`host/firewall/`, ADR
+0024); and the systemd units (ADR 0010, 0016).
 
-1. Install gVisor from its official apt repo. Register `runsc` in `/etc/docker/daemon.json` (`"runtimes": {"runsc": {"path": "/usr/bin/runsc"}}`) and restart Docker.
-2. Create the system user `agentplane` (no login shell, home `/var/lib/agentplane`) and add it to the `docker` group.
-3. Create directories:
-   - `/opt/agentplane/`: images, compose files and configs, owned by root, read-only to `agentplane`
-   - `/etc/agentplane/secrets/`: provider keys, Telegram token and MCP backend keys. `root:agentplane 0640`, mounted into the gateway only. Exception: `claude/operator.oauth_token`, passed by `agentctl` to Claude-enabled agents' containers only (ADR 0009, 0017).
-   - `/var/lib/agentplane/agents/<id>/{workspace,state}`, owned by uid 10001
-   - `/var/log/agentplane/`: gateway logs
-4. Create the Docker networks with fixed subnets: `ap-web` (bridge), `ap-sealed` (`--internal`), `ap-mcp` (`--internal`) and `ap-egress`.
-5. Install the `web` firewall rules from Phase 0 item 8, persisted via a systemd unit or `iptables-persistent`, so they're re-applied after Docker restarts. Run the resolver container (CoreDNS/blocky) on `ap-web` with query logs written to `/var/log/agentplane/dns.log`.
-6. Install `/usr/local/sbin/agentctl` (root-owned, 0755) and the sudoers drop-in:
-   ```
-   <operator> ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl
-   ```
-   This runs as `agentplane`, never as root.
-7. Verify the rules: from a throwaway `runsc` container on `ap-web`, confirm the LAN, host and metadata ranges are blocked and the internet is reachable.
+- `/etc/agentplane/secrets/` (`root:agentplane`): for the gateway alone (mounted, or passed by environment,
+  ADR 0027). The exception is
+  `claude/operator.oauth_token`, which agentctl passes to Claude-enabled agents by environment (ADR 0009,
+  0017).
+- `/var/lib/agentplane/agents/<name>/{workspace,state}`, owned by uid 10001; `/var/log/agentplane/`.
+- Verified from `runsc` containers on both bridges: item 11 above. `sudo tests/smoke.sh` repeats the
+  checks against the live install (ADR 0031).
 
-### Phase 2: gateway
+### Phase 2: gateway and resolver (built, ADR 0010)
 
-Built 2026-12-09 (ADR 0010): `images/gateway`, `images/resolver`, `agentctl up/down [gateway|resolver]`, units ordered after the firewall. Gateway routing verified against mocks.
+`images/gateway`, `images/resolver`, `agentctl up/down [gateway|resolver]`. The gateway runs
+on ap-web, ap-sealed, ap-mcp and ap-egress, with no host ports and admin on the container's loopback only.
 
-**First real run 2026-12-13:** `agentctl up gateway` built the image, validated the config and started `ap-gateway` (172.30.10.2 on ap-web, 172.30.20.2 on ap-sealed) under its unit, which is enabled. It listens on 3000, 4000 and 4100, admin on the container's loopback only. v1.8.1 warned that `config.logging.fields` is deprecated; the template now uses `frontendPolicies.accessLog` (checked with the pinned binary: no warnings, same 401 on a missing key). No traffic through it yet: real OpenCode Go, Claude Code and Telegram calls come with the first agent.
-
-- Release binaries in minimal images, checksums from `versions.env` (agentgateway v1.8.1, blocky v0.38.0).
-- Config rendered by `agentctl` to `/var/lib/agentplane/gateway/config.yaml` and validated before each start:
-  - `:4000` LLM route: OpenCode Go (key injected) and Anthropic (pass-through of each agent's Claude Code subscription token, no key; ADR 0009). Require a per-agent gateway token (`x-agentplane-token` header for Claude Code). JSON access logs. Token metrics.
-  - `:3000` MCP: per-agent bearer token, a CEL tool allowlist per agent, and tool arguments logged (a startup-only setting). There are no backends at first. Add `fetch` and `search` on `ap-mcp` when the first `sealed` agent is created, or a keyed search provider is wanted.
-  - `:4100` Telegram route, only if Phase 0 chooses the gateway option (it is always needed for `sealed`).
-  - Budgets/limits per the Phase 0 result.
+- Release binaries in minimal images, checksums from `versions.env`.
+- agentctl renders the config to `/var/lib/agentplane/gateway/config.yaml` and validates it before every
+  start and reload (ADR 0008, 0016):
+  - `:4000` LLM route: OpenCode Go (key injected) and Anthropic (pass-through of the operator's shared Claude
+    Code token, no key; ADR 0009, 0017). Each agent authenticates with its own gateway token
+    (`x-agentplane-token` for Claude Code). Per-agent `allowedModels`, daily USD and token budgets (ADR
+    0015). JSON access logs, token metrics.
+  - `:3000` MCP: per-agent bearer token, tools denied unless the profile allows them (ADR 0024), tool
+    arguments logged. No backends yet; `fetch` and `search` on `ap-mcp` come with the first `sealed` agent
+    that needs them.
+  - `:4100` Telegram: the bot token stays in the gateway (ADR 0007); only an agent with the Telegram channel
+    may use it, with its own key, and at most one such agent exists (ADR 0024).
   - `:4101` notify: `agentctl notify` only, not reachable from agents (ADR 0029).
-  - Metrics on `127.0.0.1:15020` and admin UI on loopback only.
-- Logs: the gateway logs JSON to stdout (`journalctl -u agentplane-gateway`, `agentctl logs gateway`). TODO: decide on a file under `/var/log/agentplane` with logrotate, or journald retention.
+- Logs: JSON to stdout (`journalctl -u agentplane-gateway`, `agentctl logs gateway`). TODO: decide on a file
+  under `/var/log/agentplane` with logrotate, or journald retention.
 - The resolver (`ap-dns`, blocky) runs on ap-web at `AP_WEB_RESOLVER_IP`, query log in `/var/log/agentplane/dns/`.
 - Supervised by `agentplane-gateway.service` / `agentplane-resolver.service` (`User=agentplane`, `docker start -a`), which `agentctl up` enables.
 
-### Phase 3: agent image and config
+### Phase 3: agents (built)
 
-**Built 2026-12-13; first run on the host the same day (Phase 5):** `agentctl spawn <profile> [name]` and `destroy <name> [--keep-workspace]`, with `bin/render.py` rendering the agent config and the gateway's per-agent keys (LLM key with `allowedModels` and daily USD and token budgets (ADR 0015), MCP key). Checked off-host: the rendered config parses in ZeroClaw v0.9.0; ZeroClaw doesn't write `config.toml` at startup, so it is mounted read-only; the gateway hot-reloads added and removed keys. ZeroClaw resets a malformed config section to defaults with only a warning (exit 0), so `spawn` fails on that warning. Not yet: Claude Code in the image (profiles refuse `claude_code.enabled: true`), and profiles with `mcp_tools` (needs MCP backends), so of the ZeroClaw profiles only `web` can be spawned (the pi profiles are ADR 0012, 0017).
+`agentctl spawn <profile> [name]` and `destroy`, with `bin/render.py` rendering the agent's config and its
+gateway keys. Two kinds, set by the profile's `kind` (ADR 0012): ZeroClaw (`images/zeroclaw`, the Telegram
+assistant) and pi (`images/pi`, coding agents, one-shot tasks with `agentctl run`). Claude Code runs only in
+pi agents, through pi-claude-bridge (`pi-claude`, ADR 0017); render.py refuses
+`claude_code.enabled` for ZeroClaw profiles. Profiles with `mcp_tools` need MCP backends, which don't exist
+yet.
 
-- `Dockerfile`: a slim Debian base. Add the ZeroClaw v0.9.0 release tarball (sha256 pinned), git, python3, ripgrep, jq and ca-certificates. Run as user 10001 with entrypoint `zeroclaw daemon`.
-- The config is generated per agent by `agentctl` from a profile template:
-  - A custom `opencode-go` provider with `uri=http://gateway:4000/v1`, `api_key=${AGENT_TOKEN}` and `native_tools=true`. No `anthropic` provider (ADR 0009).
-  - For Claude-enabled profiles: `[claude_code]`, with the container env holding `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL=http://gateway:4000` and the gateway token in `ANTHROPIC_CUSTOM_HEADERS`. The image installs the pinned Claude Code binary.
-  - `[[mcp.servers]] name="gw" transport="http" url="http://gateway:3000/mcp"` with header `Authorization=Bearer ${AGENT_TOKEN}`, plus an `mcp_bundles` entry.
-  - `[channels.telegram.home]` with `enabled=true`, and either `api_base_url=http://gateway:4100` or the bot token direct (per Phase 0). `[peer_groups.telegram_home] external_peers=["<your numeric Telegram ID>"]`.
-  - Autonomy: full (ADR 0011): `level = "full"`, `allowed_commands = ["*"]`, no approval gates. (Until 2026-12-13: supervised, with Telegram approvals and a shell allowlist.)
-  - The tool selection from §4 for the profile's network mode, and sandbox `none`.
-- Container flags (`--network` comes from the profile; DNS is a mounted `resolv.conf`, not `--dns`; no restart
-  policy: a systemd unit per agent supervises the container, ADR 0010):
-  ```
-  --runtime=runsc --network ap-web|ap-sealed --read-only --tmpfs /tmp
-  --cap-drop ALL --security-opt no-new-privileges --user 10001
-  --memory 1g --pids-limit 256
-  -v /var/lib/agentplane/agents/<id>/workspace:/workspace
-  -v /var/lib/agentplane/agents/<id>/state:/home/zc/.zeroclaw
-  ```
-- Never mount `/var/run/docker.sock`, `/etc/agentplane` or anything from the operator's home directory.
+- ZeroClaw's config: the `opencode-go` provider at `http://gateway:4000/v1` with the agent's token, the
+  gateway's MCP endpoint, `[channels.telegram.home]` at `http://gateway:4100` (ADR 0007, 0024), full autonomy
+  (ADR 0011), the tool selection from §4, sandbox `none`. Mounted read-only: ZeroClaw doesn't write it.
+  ZeroClaw resets a malformed section to defaults with only a warning, so `spawn` fails on that warning.
+- Container flags: see `BASE_FLAGS` in `lib/agentctl/common.sh` and CLAUDE.md's invariants. `runsc`,
+  read-only rootfs, `cap-drop ALL`, `no-new-privileges`, uid 10001, memory and pids limits from the profile,
+  only the agent's own workspace and state mounted. DNS is a mounted `resolv.conf`, not `--dns` (item 11).
+  No restart policy: a systemd unit per agent supervises the container (ADR 0010).
 
-### Phase 4: `agentctl`
+### Phase 4: `agentctl` (built)
 
-This is a small bash script (Python later if it grows). It accepts only fixed subcommands and profile names, never free-form Docker arguments.
-
-| Command | Action |
-|---|---|
-| `agentctl status [--json]` | gateway and agent containers, RAM, uptime; `--json`: the same state for scripts (kill switch, units, agents, installed profiles, the name rule; ADR 0028) |
-| `agentctl ps` | per agent, now: state, CPU, memory, context size, tokens and cost today, budget used (ADR 0014) |
-| `agentctl up [gateway\|<agent>]` / `down …` | start or stop; agents keep running across a gateway restart (ADR 0016) |
-| `agentctl reload` | re-render and hot-apply the gateway config (keys, budgets, model prices), no restart (ADR 0016) |
-| `agentctl logs <agent\|gateway> [-f]` | tail logs |
-| `agentctl diag <agent>` | connectivity checks from inside the agent (DNS, gateway ports) |
-| `agentctl attach <agent>` / `run <agent> [--json] [--in <repo>] < task` | pi agents only: join the agent's tmux session / run a one-shot task from stdin (ADR 0012) |
-| `agentctl spawn <profile> [name]` | new agent: generate a token, register it with the gateway (key + budget + tool allowlist), render the config, start the container |
-| `agentctl recreate <agent>` | rebuild the agent's container from its current profile, image and secrets (new Claude token, rebuilt image, memory/pids/model); keeps workspace, state and gateway token (ADR 0019) |
-| `agentctl destroy <name> [--keep-workspace]` | stop the agent, revoke its token at the gateway, remove its state |
-| `agentctl push <agent> < files.tgz` / `pull <agent> > files.tgz` | copy files into / out of the agent's `/workspace` as a gzipped tar; pulled archives are untrusted (ADR 0013) |
-| `agentctl bundle-in <agent> <repo> < x.bundle` / `bundle-out <agent> <repo> > x.bundle` | git into an agent (cloned to `/workspace/<repo>`) and its branches back as a bundle; fetch them with `bin/agent-fetch` into `refs/agents/<agent>/*` (ADR 0020) |
-| `orchestration/bin/orchestrate [--issue ID] [--profile P] [--no-review] [--dry-run]` (run by you, not agentctl) | one tracker task: claim, spawn `t-<id>`, `bundle-in`, `run --in agentplane`, `agent-fetch`, destroy (ADR 0026); then an Opus reviewer `r-<id>` reviews and fixes it, and approved work with passing checks is fast-forwarded into your `main` and the issue closed; anything else waits for you. You get a Telegram message either way (ADR 0030) |
-| `agentctl stats [--since 1d]` (not built yet) | tokens and calls per agent and model, from the gateway access log |
-| `agentctl notify < message` | a short plain-text message to your Telegram chat, sent through the gateway (the bot token stays there; ADR 0029) |
-| `agentctl kill-all` / `resume` | emergency stop: kill all agents and the gateway, gateway config deny-all, spawn/recreate/up refused until `resume` (ADR 0023) |
-
-Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode (`web`/`sealed`), the model(s), budget, ZeroClaw tool selection, MCP tool allowlist, memory limit and channel.
+A bash script with its code in `lib/agentctl/` (ADR 0002). It accepts only fixed subcommands and validated
+names, never free-form Docker arguments. The commands are listed in README's layout table and in
+`agentctl`'s usage; the ADRs give each one's design. Profiles live in `/opt/agentplane/profiles/<name>.yaml`
+and set the kind, network mode, models, budget, tools, memory and pids limits, and channel.
 
 ### Phase 5: first agent live
 
-**First agent live 2026-12-13:** `agentctl spawn web assistant`; a Telegram message got a reply. Gateway log for one short exchange: two `deepseek-v4.1-flash` calls (3,069 and 11,372 input tokens, 2,432 from cache; 19 output), both attributed to `assistant`, ~1.2 s each. Smoke tests below still to run.
+**First agent live 2026-12-13:** `agentctl spawn web assistant`; a Telegram message got a reply. Gateway log for one short exchange: two `deepseek-v4.1-flash` calls (3,069 and 11,372 input tokens, 2,432 from cache; 19 output), both attributed to `assistant`, ~1.2 s each. `tests/smoke.sh` (ADR 0031) automates most of the smoke tests below.
 
 1. Create the bot with BotFather and put the token in `/etc/agentplane/secrets/`.
 2. Run `agentctl spawn web assistant` and pair from Telegram (`/bind` code, or a pre-set numeric ID).
@@ -234,7 +214,7 @@ Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode
    - LAN, host and metadata access from the shell (should fail)
    - the lookups appear in the DNS log
    - a gateway call with a wrong token (should get 401)
-4. Check `agentctl ps` and the gateway logs (`agentctl stats` isn't built yet).
+4. Check `agentctl ps` and the gateway logs.
 
 ### Phase 6: operations
 
@@ -245,7 +225,7 @@ Profiles live in `/opt/agentplane/profiles/<name>.yaml` and set the network mode
 
 ### Phase 7: later (agent-plane growth)
 
-- **Gateway-mediated spawning:** a `spawn_agent` MCP tool on the gateway calls a tiny broker running as `agentplane`, which runs `agentctl spawn` with policy: maximum number of agents, budget no higher than the parent's remainder, an allowed profile list, and depth limits.
+- **Gateway-mediated spawning:** replaced by ADR 0032 (agentplane as plumbing: a broker, owners and named grants).
 - **GitHub:** a GitHub MCP server behind the gateway with a fine-grained token or GitHub App, plus a repo allowlist.
 - **Stronger isolation:** Kata Containers or Firecracker as an alternative runtime for higher-risk profiles. Same image, different `--runtime`.
 - **Rootless Docker** for `agentplane`, if the AppArmor userns trade-off is acceptable.
@@ -271,12 +251,11 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
 - **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
 - **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them. Units fail closed without them (ADR 0024).
-- **The gateway holds every secret but the Claude tokens.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
+- **The gateway holds every secret but the operator's Claude token.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
 - **A Claude-enabled agent holds the operator's subscription token** (ADR 0009, 0017). Claude Code's own tools can read it, and in `web` mode a prompt-injected agent can exfiltrate it. Mitigations: `sealed` mode for sensitive work (the per-call approval was dropped, ADR 0011). How to revoke a token quickly is still unknown.
 - **pi has no approvals or tool allowlist of its own**, and its extensions run with its full permissions (ADR 0012). Add only reviewed extensions, baked into the image.
 - **Subscription usage limits.** Plan limits assume ordinary, individual use. Several always-on Claude-enabled agents may hit them or draw enforcement.
 - **`agentplane` is effectively root** (docker group). Only systemd units and `agentctl` run as it.
-- **The Telegram bot token, if it ends up held by the agent (Phase 0 fallback),** could be used to impersonate the bot. It is revocable via BotFather.
 - **gVisor syscall compatibility:** some tools may misbehave under `runsc`. Fall back per profile to runc plus a tighter seccomp profile.
 
 ## 8. Open items
@@ -298,5 +277,5 @@ Current plan: [self-hosting MVP](plans/self-hosting-mvp.md) (agents developing a
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)
 - [ ] Gateway agent keys as `keyHash` instead of plaintext
 - [ ] pi agents (ADR 0012): first agent live 2026-12-13 (attach, run and prompt caching verified). Image tags now change with `images/` contents (ADR 0014). Next: our own pi package (extensions, skills, subagents; after nateberkopec/agent-stuff); MCP via the gateway; Go models on non-OpenAI APIs
-- [ ] `agentctl recreate assistant` to pick up full autonomy (ADR 0011) with its state kept (ADR 0019; not yet run on the host)
+- [ ] `agentctl recreate assistant` to pick up full autonomy (ADR 0011) with its state kept (ADR 0019)
 - [ ] Messaging between agents: deferred until the basics work (pi-messenger/pi-intercom need state shared between containers)

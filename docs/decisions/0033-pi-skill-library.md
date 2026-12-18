@@ -1,7 +1,6 @@
 # 0033: A standard skill library for pi agents
 
-Date: 2026-12-16 · Status: proposed; built with a test batch (the grilling skills), tested under stubs, not
-yet run on the host. Builds on 0032 (workflows live in skills), 0012 (its "Not yet: pi packages" item,
+Date: 2026-12-16 · Status: proposed. Builds on 0032 (workflows live in skills), 0012 (its "Not yet: pi packages" item,
 for skills only) and 0017.
 
 ## Context

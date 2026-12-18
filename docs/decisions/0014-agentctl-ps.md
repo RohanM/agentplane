@@ -1,6 +1,6 @@
 # 0014: `agentctl ps`, a live view of what agents are doing
 
-Date: 2026-12-13 · Status: accepted (built and run on the host 2026-12-13)
+Date: 2026-12-13 · Status: accepted
 
 ## Context
 The first long `agentctl run` (a repo review by a pi agent, 2026-12-13) showed how little we can see

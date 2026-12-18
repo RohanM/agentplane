@@ -1,6 +1,7 @@
 # 0022: An offline test suite, `tests/run.sh`
 
-Date: 2026-12-14 · Status: accepted (built; runs on the dev host without docker or sudo)
+Date: 2026-12-14 · Status: accepted. **Amended by 0031:** host smoke tests, `tests/smoke.sh`, for
+what needs root, Docker or gVisor; memory and pids limits on helper containers.
 
 ## Context
 Until now every check was ad hoc: `shellcheck` by hand, rendering with fake agents, `agentgateway
@@ -36,8 +37,7 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   1. **shellcheck -x** on every shell script, found each run (`git ls-files`, tracked and untracked: `*.sh`
      and sh/bash shebangs). `lib/agentctl/*.sh` are checked one by one with SC2034 off: they share
      variables across files, and `shellcheck -x bin/agentctl` doesn't report problems inside sourced
-     files (checked). It also checks that `bin/agentctl` sources every library file. `docs/phase0/` is
-     excluded: archived records with paths from a spike directory that no longer exists.
+     files (checked). It also checks that `bin/agentctl` sources every library file.
   2. **The pinned agentgateway binary:** `$AGENTGATEWAY_BIN`, or `agentgateway` on PATH, or the cache
      `tmp/test-cache/` (gitignored, never installed), or a download from the release in `versions.env`.
      Every candidate must match `AGENTGATEWAY_SHA256`. Offline, or with `--offline`, the validation

@@ -1,6 +1,6 @@
 # 0012: pi agents
 
-Date: 2026-12-13 · Status: accepted (first agent live 2026-12-13)
+Date: 2026-12-13 · Status: accepted
 
 ## Context
 [pi](https://pi.dev/) (github.com/earendil-works/pi, npm `@earendil-works/pi-coding-agent`, MIT) is a
