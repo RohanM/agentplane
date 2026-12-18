@@ -44,6 +44,9 @@ RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
  && echo "${CLAUDE_CODE_SHA256}  $cc" | sha256sum -c - \
  && test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 $cc --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)"
 COPY tmux.conf /etc/agentplane/tmux.conf
+# The skill library (ADR 0033), root-owned and on the read-only rootfs. Profiles choose skills by name;
+# agentplane-pi passes each as --skill.
+COPY skills /opt/agentplane/skills
 COPY --chmod=0755 agentplane-pi pi-session pi-loop agw-validate /usr/local/bin/
 RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
  && mkdir -p /workspace && chown pi:pi /workspace

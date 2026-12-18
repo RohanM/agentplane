@@ -17,7 +17,7 @@ cmd_spawn() {
   valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
   refuse_if_killed spawn
   load_site
-  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
+  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL="" P_SKILLS=""
   load_profile "$profile"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
@@ -83,7 +83,7 @@ cmd_recreate() {
   profile=$(<"$dir/profile")
   valid_profile "$profile"
   load_site
-  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
+  local P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL="" P_SKILLS=""
   load_profile "$profile"
   # The kind fixes the container and unit names and the state layout: a changed kind isn't a recreate.
   local other=pi; [[ "$P_KIND" == pi ]] && other=zeroclaw

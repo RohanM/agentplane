@@ -16,3 +16,6 @@ budget:                    # ADR 0015: per-agent gateway budgets, a guard agains
   usd_per_day: 5           # as pi-web. TODO: raise once a real dev task shows what one needs (agentctl ps)
   tokens_per_day: 200000000  # backstop if pricing fails; counts cache reads in full
 mcp_tools: []              # no gateway MCP backends yet; pi's MCP client is left unconfigured
+skills:                    # ADR 0033: from images/pi/skills/; grill-me runs only as /skill:grill-me.
+  - grill-me               # Not grilling: pi may load it unasked, and it waits for answers that a headless
+                           # run (orchestrate's implementer) never gets. grill-me reads it from the image.

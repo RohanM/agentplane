@@ -7,9 +7,23 @@
 # runs the Claude Code binary bundled with Anthropic's Agent SDK, and starts on that model. The Go model
 # stays selectable (/model). Claude Code's settings (token, gateway URL, CLAUDE_CONFIG_DIR on the state
 # volume) come from the container's environment, set by agentctl.
+#
+# AGENTPLANE_SKILLS (ADR 0033): the profile's skills, space-separated names from the library baked into
+# the image (checked by bin/render.py against images/pi/skills/). Each becomes --skill <dir>; a name that
+# isn't a valid, existing skill stops pi from starting rather than being dropped. AGENTPLANE_SKILLS_DIR
+# exists for the tests only.
 set -euo pipefail
 : "${AGENTPLANE_MODEL:?AGENTPLANE_MODEL is not set}"
+skills_dir=${AGENTPLANE_SKILLS_DIR:-/opt/agentplane/skills}
+skill_args=()
+read -r -a skills <<<"${AGENTPLANE_SKILLS:-}"
+for s in "${skills[@]}"; do
+  if [[ ! "$s" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ || ${#s} -gt 64 || ! -f "$skills_dir/$s/SKILL.md" ]]; then
+    echo "agentplane-pi: not a skill in $skills_dir: $s" >&2; exit 2
+  fi
+  skill_args+=(--skill "$skills_dir/$s")
+done
 if [[ -n "${AGENTPLANE_CLAUDE_MODEL:-}" ]]; then
-  exec pi -e /opt/pi/node_modules/pi-claude-bridge --provider claude-bridge --model "$AGENTPLANE_CLAUDE_MODEL" "$@"
+  exec pi -e /opt/pi/node_modules/pi-claude-bridge --provider claude-bridge --model "$AGENTPLANE_CLAUDE_MODEL" "${skill_args[@]}" "$@"
 fi
-exec pi --provider opencode-go --model "$AGENTPLANE_MODEL" "$@"
+exec pi --provider opencode-go --model "$AGENTPLANE_MODEL" "${skill_args[@]}" "$@"

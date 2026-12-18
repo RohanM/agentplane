@@ -20,7 +20,7 @@
 # agent_kind NAME: zeroclaw or pi, from the agent's profile. Falls back to the containers that exist
 # (an agent directory whose profile file is gone, e.g. a spawn that failed early).
 agent_kind() {
-  local prof="" P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL=""
+  local prof="" P_KIND="" P_NETWORK="" P_MEMORY="" P_PIDS="" P_MODEL="" P_CLAUDE_MODEL="" P_SKILLS=""
   [[ -r "$AGENTS_DIR/$1/profile" ]] && prof=$(<"$AGENTS_DIR/$1/profile")
   if [[ "$prof" =~ $NAME_RE && -f "$AP_OPT/profiles/$prof.yaml" ]]; then
     load_profile "$prof"; echo "$P_KIND"
@@ -78,7 +78,7 @@ agent_docker() {
 }
 
 # pi_docker VERB DIR ARGS...: docker with a pi agent's hardening and mounts (P_MEMORY, P_PIDS, P_MODEL,
-# P_CLAUDE_MODEL from the caller's profile). HOME is a tmpfs; pi's own directory is the state volume.
+# P_CLAUDE_MODEL, P_SKILLS from the caller's profile). HOME is a tmpfs; pi's own directory is the state volume.
 pi_docker() {
   local verb=$1 dir=$2; shift 2
   local claude=()
@@ -99,7 +99,7 @@ pi_docker() {
   docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
     --memory "$P_MEMORY" --memory-swap "$P_MEMORY" --pids-limit "$P_PIDS" \
     --tmpfs /home/pi:rw,mode=1777,size=256m \
-    -e "AGENTPLANE_MODEL=$P_MODEL" "${claude[@]}" \
+    -e "AGENTPLANE_MODEL=$P_MODEL" -e "AGENTPLANE_SKILLS=$P_SKILLS" "${claude[@]}" \
     -v "$dir/workspace:/workspace" \
     -v "$dir/state:/home/pi/.pi/agent" \
     -v "$dir/models.json$CFG_SUFFIX:/home/pi/.pi/agent/models.json:ro" \
@@ -117,13 +117,14 @@ claude_token() {
   printf '%s' "$t"
 }
 
-# load_profile NAME: set P_KIND, P_NETWORK, P_MEMORY, P_PIDS, P_MODEL, P_CLAUDE_MODEL (declared local by
-# the caller). P_CLAUDE_MODEL is empty unless the profile enables Claude Code (ADR 0017).
+# load_profile NAME: set P_KIND, P_NETWORK, P_MEMORY, P_PIDS, P_MODEL, P_CLAUDE_MODEL, P_SKILLS (declared
+# local by the caller). P_CLAUDE_MODEL is empty unless the profile enables Claude Code (ADR 0017); P_SKILLS
+# is the profile's skill names, space-separated, each checked by render.py (ADR 0033).
 load_profile() {
   local out k v
   out=$(render profile "$AP_OPT/profiles/$1.yaml") || exit 1
   while IFS='=' read -r k v; do
-    case "$k" in P_KIND|P_NETWORK|P_MEMORY|P_PIDS|P_MODEL|P_CLAUDE_MODEL) printf -v "$k" '%s' "$v" ;; esac
+    case "$k" in P_KIND|P_NETWORK|P_MEMORY|P_PIDS|P_MODEL|P_CLAUDE_MODEL|P_SKILLS) printf -v "$k" '%s' "$v" ;; esac
   done <<<"$out"
 }
 

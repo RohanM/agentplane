@@ -28,10 +28,14 @@ MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 MEMORY_RE = re.compile(r"^[1-9][0-9]{0,4}[mg]$")
 TELEGRAM_ID_RE = re.compile(r"^[1-9][0-9]{4,19}$")
 CLAUDE_TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
+# Agent Skills names (ADR 0033): lowercase letters and digits, single hyphens inside; at most 64 (checked apart).
+SKILL_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 CLAUDE_BLOCK_RE = re.compile(r"^# @CLAUDE_CODE_BEGIN@\n.*?^# @CLAUDE_CODE_END@\n", re.S | re.M)
 PRICE_RE = re.compile(r"^(0|[1-9][0-9]{0,3})(\.[0-9]{1,6})?$")
 # Model prices (ADR 0015), next to the gateway template: /opt/agentplane/gateway/model-catalog.json.
 CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.json"
+# The pi skill library (ADR 0033), baked into the pi image: a skill is a directory with a SKILL.md.
+SKILLS = Path(__file__).resolve().parent.parent / "images" / "pi" / "skills"
 # The gateway's OpenCode Go route is provider: openAI, which the cost catalog knows as `openai`.
 GO_PROVIDER = "openai"
 RATE_FIELDS = ("input", "cacheRead", "output")
@@ -163,6 +167,21 @@ def load_profile(path):
     if kind == "pi" and channel is not None:
         die(f"{where}: kind pi has no channel; remove channel: {channel!r}")
 
+    # ADR 0033: skills from the library in the pi image, by name. Absent or null: none.
+    skills = p.get("skills")
+    if skills is None:
+        skills = []
+    if not isinstance(skills, list):
+        die(f"{where}: skills must be a list of skill names, not {type(skills).__name__}")
+    if skills and kind != "pi":
+        die(f"{where}: skills need kind pi (the skill library is in the pi image, ADR 0033)")
+    for s in skills:
+        check(SKILL_RE, s, f"{where}: skills entry")
+        if len(s) > 64 or not (SKILLS / s / "SKILL.md").is_file():
+            die(f"{where}: no skill {s!r} in {SKILLS}")
+    if len(set(skills)) != len(skills):
+        die(f"{where}: skills lists a name twice")
+
     if p.get("mcp_tools"):
         # No MCP backends exist on the gateway yet, and the CEL variable for per-agent MCP rules is
         # unconfirmed (gateway/config.template.yaml TODO).
@@ -173,7 +192,7 @@ def load_profile(path):
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
         "claude": enabled, "claude_tools": claude_tools, "claude_model": claude_model,
-        "telegram": channel == "telegram",
+        "telegram": channel == "telegram", "skills": skills,
     }
 
 
@@ -181,7 +200,7 @@ def cmd_profile(path):
     p = load_profile(path)
     # Values are already pattern-checked; agentctl evals these lines.
     print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}\n"
-          f"P_CLAUDE_MODEL={p['claude_model']}")
+          f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}")
 
 
 def substitute(text, values):
