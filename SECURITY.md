@@ -111,7 +111,7 @@ Each holds while the trusted components above hold, unless it says otherwise.
 14. **An agent mounts only its own workspace and state** (ADR 0001, architecture.md Phase 3). Built.
 15. **Agents can't drive the plane.** Only the operator, through `agentctl`, can spawn, run or destroy
     agents (ADR 0002). Built. **Planned:** agents get spawn, run and messaging as gateway tools, limited by
-    grants and a no-escalation rule (ADR 0032, proposed on branch `docs-plumbing`).
+    grants and a no-escalation rule (ADR 0032, proposed).
 
 ### Network
 16. **`sealed` agents reach only the gateway** (`--internal` network, ADR 0004). Built.

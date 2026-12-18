@@ -1,7 +1,6 @@
 # Plan: GitHub through the gateway, with stand-in tokens for git and gh
 
-Date: 2026-12-18 · Status: proposed, not built. Builds ADR 0032's primitive 2 ("Git access, as a grant",
-branch `docs-plumbing`, not merged). The stand-in idea is from
+Date: 2026-12-18 · Status: proposed, not built. Builds ADR 0032's primitive 2 ("Git access, as a grant"). The stand-in idea is from
 [speedshop/agent-plane](https://github.com/speedshop/agent-plane) (`spec/6_capabilities.md`, `grants.env`),
 compared 2026-12-16.
 
