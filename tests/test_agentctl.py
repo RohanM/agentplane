@@ -787,6 +787,18 @@ class Names(AgentctlCase):
         self.assertEqual(self.ap.calls(), [])
         self.assertEqual(self.ap.run("--help", check=True).stdout.split()[0], "usage:")
 
+    def test_readme_and_usage_list_every_command(self):
+        # bin/agentctl's dispatch is what exists; README's layout table and the usage text must say the same.
+        text = (REPO / "bin" / "agentctl").read_text()
+        dispatch = sorted(c for alts in re.findall(r'(?m)^ +([a-z|-]+)\) +cmd_\w+ "\$@" ;;$', text)
+                          for c in alts.split("|"))
+        self.assertIn("kill-all", dispatch)
+        row = [line for line in (REPO / "README.md").read_text().splitlines() if line.startswith("| `bin/agentctl` |")]
+        self.assertEqual(len(row), 1, "README.md: no single `bin/agentctl` row in the layout table")
+        self.assertEqual(sorted(re.findall(r"`([a-z-]+)`", row[0].split("stack:", 1)[1])), dispatch, "README.md")
+        usage = self.ap.run("--help", check=True).stdout
+        self.assertEqual(sorted(re.findall(r"(?m)^  ([a-z][a-z-]*)", usage)), dispatch, "agentctl --help")
+
     def test_only_agentplane(self):
         p = self.ap.run("status", user="operator", check=False)
         self.assertIn("run as agentplane", p.stderr)
