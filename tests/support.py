@@ -50,7 +50,7 @@ def claude_token():
 
 
 class RenderCase(unittest.TestCase):
-    """Calls render.py functions in-process, turning die() into a checked failure."""
+    """Calls render.py functions in-process; a RenderError (exit 1 from the command line) is a checked failure."""
 
     @classmethod
     def setUpClass(cls):
@@ -61,7 +61,7 @@ class RenderCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def call(self, fn, *args, stdin=None):
-        """Run fn(*args); return its stdout. Fails the test if it dies."""
+        """Run fn(*args); return its stdout. Fails the test if it raises."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             if stdin is not None:
@@ -72,18 +72,17 @@ class RenderCase(unittest.TestCase):
         return out.getvalue()
 
     def dies(self, fn, *args, match=None, stdin=None):
-        """Assert fn(*args) dies (render: ... on stderr, exit 1); return the message."""
+        """Assert fn(*args) raises RenderError (render: <message> on stderr, exit 1, from the command line);
+        return the message."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            with self.assertRaises(SystemExit) as cm:
+            with self.assertRaises(self.render.RenderError) as cm:
                 if stdin is not None:
                     with _stdin(stdin):
                         fn(*args)
                 else:
                     fn(*args)
-        self.assertEqual(cm.exception.code, 1)
-        msg = err.getvalue()
-        self.assertTrue(msg.startswith("render: "), msg)
+        msg = str(cm.exception)
         if match:
             self.assertRegex(msg, match)
         return msg
