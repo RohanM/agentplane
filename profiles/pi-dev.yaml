@@ -6,11 +6,9 @@
 # Drive it with `agentctl attach <agent>` or `agentctl run <agent> < task.md`.
 kind: pi
 network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
-runtime: runsc
 memory: 2g                 # pi + shellcheck (~130 MiB on agentctl -x) + python tests + git, with headroom
 pids: 1024
-models:
-  provider: opencode-go    # pi's built-in OpenCode Go provider, base URL pointed at the gateway
+models:                    # pi's built-in OpenCode Go provider, base URL pointed at the gateway
   model: deepseek-v4.1-flash  # must be one pi reaches over openai-completions (ADR 0012); docs/models.md
 budget:                    # ADR 0015: per-agent gateway budgets, a guard against runaway agents (429 when hit)
   usd_per_day: 5           # as pi-web. TODO: raise once a real dev task shows what one needs (agentctl ps)

@@ -21,7 +21,7 @@ except ImportError:  # Python < 3.11
 
 GOOD = {
     "kind": "pi", "network": "sealed", "memory": "1g", "pids": 512,
-    "models": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+    "models": {"model": "deepseek-v4.1-flash"},
     "budget": {"usd_per_day": 5, "tokens_per_day": 200000000},
     "mcp_tools": [],
 }
@@ -184,6 +184,26 @@ class Profiles(RenderCase):
         self.dies(self.render.load_profile, self.profile(variant(kind=...)), match="needs channel: telegram")
         self.assertTrue(self.render.load_profile(self.profile(variant(kind="zeroclaw", channel="telegram")))["telegram"])
         self.assertFalse(self.render.load_profile(self.profile(GOOD))["telegram"])
+
+    def test_unknown_keys_refused(self):
+        # A typo, or a key nothing reads, fails at every level, naming the profile and the key.
+        cases = [
+            (variant(grant={"spawn": []}), r"^render: p\.yaml: unknown key grant \("),
+            (variant(runtime="runsc", autonomy="full"), r"^render: p\.yaml: unknown keys autonomy, runtime \("),
+            (variant(telegram_token="gateway"), "unknown key telegram_token"),
+            (variant(tools={"builtin": ["shell"]}), "unknown key tools"),
+            (variant(fetch_domains=[]), "unknown key fetch_domains"),
+            (variant(models={"model": "deepseek-v4.1-flash", "provider": "opencode-go"}), "unknown key models.provider"),
+            (variant(budget={"usd_per_day": 5, "tokens_per_day": 1, "usd_per_dya": 9}), "unknown key budget.usd_per_dya"),
+            (variant(claude_code={"enabled": False, "allowed_tools": ["Read"]}), "unknown key claude_code.allowed_tools"),
+            (variant(grant=1, budget={"usd_per_day": 5, "tokens_per_day": 1, "x": 1}), "unknown keys grant, budget.x"),
+            ("kind: pi\n1: x\n", "unknown key 1 "),
+        ]
+        for data, match in cases:
+            with self.subTest(data=data):
+                self.dies(self.render.load_profile, self.profile(data), match=match)
+        # the profile is named by its file
+        self.dies(self.render.load_profile, self.profile(variant(grant=1), name="pi-x.yaml"), match=r"^render: pi-x\.yaml: ")
 
     def test_mcp_tools_refused(self):
         self.dies(self.render.load_profile, self.profile(variant(mcp_tools=["fetch"])), match="mcp_tools")

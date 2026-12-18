@@ -91,6 +91,25 @@ def load_catalog():
     return {"providers": providers}
 
 
+# Every key a profile may have: a section maps to the set of its own keys, None marks a plain value.
+# load_profile refuses any other key at either level, so a typo (`grant:`, `usd_per_dya:`) fails instead of
+# passing unread. A ZeroClaw agent's tools and autonomy are set by its template, not by its profile.
+PROFILE_KEYS = {
+    "kind": None, "network": None, "memory": None, "pids": None, "channel": None, "skills": None,
+    "mcp_tools": None, "models": {"model"}, "budget": {"usd_per_day", "tokens_per_day"},
+    "claude_code": {"enabled", "model"},
+}
+
+
+def refuse_unknown_keys(p, where):
+    levels = [("", p, PROFILE_KEYS)]
+    levels += [(f"{k}.", p[k], sub) for k, sub in PROFILE_KEYS.items() if sub and isinstance(p.get(k), dict)]
+    unknown = [prefix + str(k) for prefix, keys, allowed in levels for k in keys if k not in allowed]
+    if unknown:
+        die(f"{where}: unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
+            "(render.py's PROFILE_KEYS lists the keys a profile may have)")
+
+
 def section(p, key, where):
     """A profile section that must be a mapping when present; absent or null is {}."""
     value = p.get(key)
@@ -110,6 +129,7 @@ def load_profile(path):
     if not isinstance(p, dict):
         die(f"{path}: not a mapping")
     where = path.name
+    refuse_unknown_keys(p, where)
 
     kind = p.get("kind", "zeroclaw")
     if kind not in ("zeroclaw", "pi"):
