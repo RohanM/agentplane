@@ -21,9 +21,11 @@ deletion and a few small fixes.
 | 12 | Deferred: `run --timeout`, `--as` and exit codes wait for the broker's design (ADR 0032 step 3). |
 
 Still to do on the host (the operator; unit tests can't prove these):
-- `sudo tests/smoke.sh scratch-agent`, and again with `--profile web`: the key works straight after spawn
-  without the old `sleep 2`, destroy revokes it. A `.smoke-*.lock` file left behind is expected.
-- `agentctl recreate` each existing agent: it should succeed and write `agents/<name>/kind`.
+- `sudo tests/smoke.sh scratch-agent`: the key works straight after spawn without the old `sleep 2`,
+  destroy revokes it. A `.smoke-*.lock` file left behind is expected. Not `--profile web`: it has the
+  Telegram channel, and while `assistant` holds the one bot, render refuses a second (ADR 0024).
+- `agentctl recreate` each existing agent: it should succeed and write `agents/<name>/kind`. Recreating
+  `assistant` is the ZeroClaw check.
 - `sudo tests/smoke.sh gateway-swap`, and `kill-all --allow-kill-all`: `up gateway`, resume and recreate
   under the single exit trap.
 - `agentctl destroy x` twice at once: the second is refused ("is working on agent x").
