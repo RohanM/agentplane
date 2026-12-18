@@ -21,6 +21,8 @@ deletion and a few small fixes.
 | 12 | Deferred: `run --timeout`, `--as` and exit codes wait for the broker's design (ADR 0032 step 3). |
 
 Still to do on the host (the operator; unit tests can't prove these):
+- First `sudo ./install.sh --check`, then `sudo ./install.sh`: agentctl runs from `/opt/agentplane`, so
+  every check below tests the installed copy. Installing also tests item 3 (only tracked files reach `/opt`).
 - `sudo tests/smoke.sh scratch-agent`: the key works straight after spawn without the old `sleep 2`,
   destroy revokes it. A `.smoke-*.lock` file left behind is expected. Not `--profile web`: it has the
   Telegram channel, and while `assistant` holds the one bot, render refuses a second (ADR 0024).
