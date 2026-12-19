@@ -5,8 +5,9 @@
 #
 # Claude-enabled profiles (ADR 0017) also set AGENTPLANE_CLAUDE_MODEL: pi loads pi-claude-bridge, which
 # runs the Claude Code binary bundled with Anthropic's Agent SDK, and starts on that model. The Go model
-# stays selectable (/model). Claude Code's settings (token, gateway URL, CLAUDE_CONFIG_DIR on the state
-# volume) come from the container's environment, set by agentctl.
+# stays selectable (/model). Claude Code's settings (gateway URL, CLAUDE_CONFIG_DIR on the state volume)
+# come from the container's environment, set by agentctl; its token is the image's placeholder, which the
+# gateway replaces (ADR 0034).
 #
 # AGENTPLANE_SKILLS (ADR 0033): the profile's skills, space-separated names from the library baked into
 # the image (checked by bin/render.py against images/pi/skills/). Each becomes --skill <dir>; a name that

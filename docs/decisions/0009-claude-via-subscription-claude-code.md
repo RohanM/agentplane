@@ -3,6 +3,8 @@
 Date: 2026-12-09 · Status: accepted. Amends 0003 and 0008, and the
 "no secrets in agent containers" invariant.
 **Amended by 0017:** one operator token, shared by every Claude-enabled agent, replaces one token per agent.
+**Amended by 0034:** the gateway does add the subscription token, on the `claude-*` route; agents hold only a
+placeholder, so no agent container holds a live credential (operator's decision on the terms, 2026-12-18).
 **Amended 2026-12-18** (maintenance plan item 6): ZeroClaw's `[claude_code]` tool path is deleted from the
 templates and render.py. It never ran: render.py refuses `claude_code.enabled` for ZeroClaw, whose image has
 no Claude Code. Claude runs only in pi agents (0017).

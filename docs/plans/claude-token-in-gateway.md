@@ -1,7 +1,8 @@
 # Plan: the Claude token moves out of the sandbox, into the gateway
 
-Date: 2026-12-18 · Status: proposed, not built. Terms decision made by the operator 2026-12-18 (step 0).
-Changes ADR 0009 and 0017 and the first two invariants in `CLAUDE.md`. Idea taken from
+Date: 2026-12-18 · Status: **built** 2026-12-19 off-host ([ADR 0034](../decisions/0034-claude-token-in-the-gateway.md));
+order of work steps 1 and 2 done, 3 and 4 (on the host) to do. Terms decision made by the operator
+2026-12-18 (step 0). Changes ADR 0009 and 0017 and the first two invariants in `CLAUDE.md`. Idea taken from
 [speedshop/agent-plane](https://github.com/speedshop/agent-plane) (`spec/6_capabilities.md`, "first-party
 pass-through subscription routes"), compared 2026-12-16.
 
@@ -152,6 +153,30 @@ changes. Add the mint date to `bin/claude-token`'s output and a `TODO` reminder 
 4. Since every running Claude agent has held the token: rotate it (`bin/claude-token`, `up gateway`) once
    step 3 passes. TODO: how to revoke the old one is still unknown (ADR 0009); minting a new one doesn't
    revoke it.
+
+## As built (2026-12-19)
+Where the build differs from the changes above, or settles their TODOs:
+- **One decision, in agentctl.** `claude_token_stored` (the token file exists) decides the gateway's mount,
+  `render.py gateway`'s new last argument (`yes` or `no`; render.py never reads the token) and the check
+  below. With `no`, the route renders `auth: null`, no key gets `claude-*`, and render.py warns, naming the
+  Claude agents (so `resume` refuses then, as for any warning).
+- **A missing file:** `--validate-only` fails, and a hot reload naming it is refused while the old config
+  keeps running ("Failed to reload config"; checked natively). A gateway started before the token was
+  stored has no mount, so `apply_gateway_config` refuses such a reload up front with "restart it: agentctl
+  up gateway" instead of timing out. This is also the state right after installing this change, until
+  step 3's `up gateway`.
+- **Hygiene rule built** (item 3): `LocalLLMModels.authorization` exists in v1.8.1 (unknown fields are
+  refused, and this one is accepted). Rule: `"user-agent" in request.headers &&
+  request.headers["user-agent"].startsWith("claude-cli/")`; another or no user agent gets 403. Claude Code
+  2.1.353 (the operator's own CLI, run natively with the placeholder through the gateway) sent
+  `claude-cli/2.1.353 (external, sdk-cli)`; the pinned 2.1.321 sent `claude-cli/2.1.321 (external, sdk-ts,
+  agent-sdk/0.3.321)` (ADR 0017). `TODO`: confirm on the host (`claude-live`).
+- **Expiry:** `agentctl status` warns when the token file is over 335 days old; `bin/claude-token` prints the
+  date it stored the token.
+- **Tests:** as planned, plus agentctl's invariants (no `CLAUDE_CODE_OAUTH_TOKEN` in any docker call's
+  environment, the token's value in no env and not in the gateway config) and the reload refusal. The native
+  test is `test_gateway_validate.ClaudeRoute`.
+- **Not built:** a `pi-claude-sealed` profile (item 6, "if wanted").
 
 ## Draft ADR (0034, amends 0009 and 0017)
 

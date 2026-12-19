@@ -10,13 +10,23 @@ render_gateway_config() {
 }
 
 # The normal config, whatever the kill switch says (resume checks it before lifting the switch). It holds
-# agentctl's notify key and the site's Telegram ID for the notify route (ADR 0029).
+# agentctl's notify key and the site's Telegram ID for the notify route (ADR 0029), and the claude-* route's
+# auth if the gateway gets the Claude token (ADR 0034).
 render_normal_gateway_config() {
   load_site
   ensure_notify_key
+  local claude=no
+  claude_token_stored && claude=yes
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" "$NOTIFY_KEY" \
-    "${TELEGRAM_USER_ID:-}"
+    "${TELEGRAM_USER_ID:-}" "$claude"
 }
+
+# The operator's Claude token (ADR 0017, 0034), from bin/claude-token. Only the gateway gets it: mounted
+# read-only when the file exists, and set as Authorization on the claude-* route. Whether it exists is
+# decided here alone: the mount, render.py's yes/no and the check before a hot reload all ask this.
+CLAUDE_TOKEN_FILE=$SECRETS/claude/operator.oauth_token
+GW_CLAUDE_TOKEN=/run/secrets/claude_oauth_token
+claude_token_stored() { [[ -f "$CLAUDE_TOKEN_FILE" ]]; }
 
 gateway_running() { [[ "$(docker inspect -f '{{.State.Running}}' ap-gateway 2>/dev/null)" == true ]]; }
 
@@ -79,6 +89,12 @@ apply_gateway_config() {
     kill_switch_wins
     return
   fi
+  # A gateway has the Claude token only if it was stored when the container was created, and would refuse
+  # a config that names the missing file (the old config stays). Say so now rather than time out below.
+  if ! killed && claude_token_stored && ! docker exec ap-gateway test -f "$GW_CLAUDE_TOKEN"; then
+    die "the running gateway has no Claude token (it was stored after the gateway started, or the gateway" \
+        "predates ADR 0034); restart it to load it: agentctl up gateway"
+  fi
   local since
   since=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   docker exec -i ap-gateway sh -c 'cat >/data/config.yaml.tmp && mv -f /data/config.yaml.tmp /data/config.yaml' \
@@ -101,13 +117,15 @@ apply_gateway_config() {
 # the token goes into a route path through $ENV (ADR 0008). Accepted by the operator (ADR 0027, F10):
 # agentplane can read the secret file anyway, so reading it from a file instead isn't pursued.
 gw_docker() {
-  local verb=$1; shift
+  local verb=$1 claude=(); shift
+  claude_token_stored && claude=(-v "$CLAUDE_TOKEN_FILE:$GW_CLAUDE_TOKEN:ro")
   SESSION_KEY=$(<"$GW_DIR/session_key") TELEGRAM_BOT_TOKEN=$(<"$SECRETS/telegram_bot_token") \
   docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \
     -e SESSION_KEY -e TELEGRAM_BOT_TOKEN \
     -v "$GW_DIR:/data" \
     -v "$GW_RESOLV:/etc/resolv.conf:ro" \
     -v "$SECRETS/opencode_go_api_key:/run/secrets/opencode_go_api_key:ro" \
+    "${claude[@]}" \
     "$@"
 }
 

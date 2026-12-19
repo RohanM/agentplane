@@ -13,8 +13,8 @@
 #                   sudoers, installed units, infra units running, kill switch
 #   hardening       every agentplane container: runsc, read-only, cap-drop ALL, no-new-privileges,
 #                   non-root, memory and pids limits, no docker.sock, secret mounts only in the gateway
-#   secrets         secret files' modes; no gateway secret, other agent's token, or (unless Claude-enabled)
-#                   Claude token in any agent's environment or in the host directories it mounts
+#   secrets         secret files' modes; no gateway secret, other agent's token, or Claude token (ADR 0034)
+#                   in any agent's environment or in the host directories it mounts
 #   sandbox         a throwaway agent-like container: gVisor, uid, no capabilities, read-only rootfs
 #   network-web     from ap-web: internet and gateway/resolver open; every host address, the LAN router,
 #                   metadata, other agents, outside DNS and the gateway's other ports blocked; no spoofing
@@ -26,6 +26,10 @@
 #   scratch-agent   spawns smoke-<id> (--profile, default pi-sealed), checks its container, that its key
 #                   gets past auth (403 for a model it may not use: no upstream call), destroys it, and
 #                   that the key is then refused (401). Two gateway hot reloads; no restarts.
+#   claude-live     spawns smoke-<id> on pi-claude, runs one one-word prompt, checks the gateway logged a 200
+#                   on a claude-* model for it (the gateway added the token, ADR 0034), that its token is the
+#                   image's placeholder, and that the DNS log shows no Anthropic lookup by it; destroys it.
+#                   Uses the operator's subscription (one short call).
 #   gateway-swap    agentctl up gateway with the gateway running (ADR 0027, F6): the gateway restarts
 #                   (calls in flight fail), the agents keep running
 #   firewall-reload systemctl reload agentplane-firewall: rules re-applied once each, agents keep running
@@ -62,7 +66,7 @@ FIREWALL=$AP_OPT/host/firewall/web-firewall.sh
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 SAFE_TESTS=(host hardening secrets sandbox network-web network-sealed dns-log gateway-auth)
-OPT_TESTS=(scratch-agent gateway-swap firewall-reload kill-all)
+OPT_TESTS=(scratch-agent claude-live gateway-swap firewall-reload kill-all)
 
 usage() { sed -n '2,7p' "$0"; }
 die() { echo "smoke: error: $*" >&2; exit 1; }
@@ -469,7 +473,8 @@ check_container() {
     case "$src" in
       *docker.sock*) problems+=("mounts $(printable "$src")") ;;
       "$SECRETS"/*)
-        [[ $c == ap-gateway && $src == "$SECRETS/opencode_go_api_key" ]] || problems+=("mounts secret $src") ;;
+        [[ $c == ap-gateway && ( $src == "$SECRETS/opencode_go_api_key" || $src == "$SECRETS/claude/operator.oauth_token" ) ]] \
+          || problems+=("mounts secret $src") ;;
     esac
   done < <(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$c")
   if (( ${#problems[@]} )); then fail "$c (${role:-?}): ${problems[*]}"
@@ -521,30 +526,27 @@ t_secrets() {
   local labels=() values=() l v
   while IFS=$'\t' read -r l v; do [[ -n $v ]] && { labels+=("$l"); values+=("$v"); }; done < <(secret_values)
   (( ${#values[@]} )) || { skip "no secret values found to look for"; return; }
-  local cs c name envs claude found i e mounts src pat hits
+  local cs c name envs found i e mounts src pat hits
   mapfile -t cs < <(docker ps -a --filter label=agentplane.role=agent --format '{{.Names}}' | sort)
   (( ${#cs[@]} )) || { skip "no agent containers"; return; }
   for c in "${cs[@]}"; do
     name=${c#*-}
     envs=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null) || { skip "$c: gone"; continue; }
-    claude=0; grep -q '^AGENTPLANE_CLAUDE_MODEL=' <<<"$envs" && claude=1
     found=()
     for i in "${!values[@]}"; do
       [[ ${labels[i]} == "token:$name" ]] && continue                 # its own gateway key
-      [[ ${labels[i]} == claude ]] && (( claude )) && continue        # ADR 0009/0017's one exception
       [[ $envs == *"${values[i]}"* ]] && found+=("${labels[i]}")
     done
     while IFS= read -r e; do
       case "${e%%=*}" in TELEGRAM_BOT_TOKEN|SESSION_KEY|*OPENCODE*|*API_KEY*) found+=("env:$(printable "${e%%=*}")") ;; esac
     done <<<"$envs"
-    if (( ${#found[@]} )); then fail "$c: environment holds: ${found[*]}"; else pass "$c: environment holds no secret but its own$( (( claude )) && echo ' and the Claude token')"; fi
+    if (( ${#found[@]} )); then fail "$c: environment holds: ${found[*]}"; else pass "$c: environment holds no secret but its own"; fi
     # The host directories it mounts (workspace, state, rendered config). grep -r doesn't follow the
     # agent's symlinks; the patterns come from a root-only file, never argv.
     pat=$TMPD/pat-$name
     : >"$pat"; chmod 0600 "$pat"
     for i in "${!values[@]}"; do
       [[ ${labels[i]} == "token:$name" ]] && continue
-      [[ ${labels[i]} == claude ]] && (( claude )) && continue
       printf '%s\n' "${values[i]}" >>"$pat"
     done
     hits=()
@@ -755,6 +757,56 @@ t_scratch_agent() {
   same_agents "$before" "destroy" "$name"
 }
 
+# claude-live (ADR 0034): the whole Claude path, once, with the real token in the gateway and only the
+# placeholder in the agent. TODO: on the first run, list any Claude Code feature that fails quietly with the
+# placeholder (it would call Anthropic outside the base URL: look for 401s in `agentctl logs smoke-<id>`).
+t_claude_live() {
+  section "claude-live (one Claude call from a scratch pi-claude agent, smoke-${RUNID:0:6})"
+  if killed; then skip "kill switch set: spawn is refused"; return; fi
+  [[ -s $SECRETS/claude/operator.oauth_token ]] || { skip "no Claude token stored (bin/claude-token)"; return; }
+  local name=smoke-${RUNID:0:6} out since ip n dns
+  SCRATCH=$name
+  if out=$(agentctl spawn pi-claude "$name" 2>&1); then pass "agentctl spawn pi-claude: $(tail -1 <<<"$out")"
+  else fail "agentctl spawn pi-claude failed: $(printable "$(tail -3 <<<"$out")")"; return; fi
+  # Not grep -q: it exits at the first match, and docker's SIGPIPE would fail the pipeline (pipefail).
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "pi-$name" \
+       | grep -x 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token' >/dev/null; then
+    pass "its CLAUDE_CODE_OAUTH_TOKEN is the image's placeholder"
+  else
+    fail "pi-$name: CLAUDE_CODE_OAUTH_TOKEN isn't the image's placeholder"
+  fi
+  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "pi-$name" || true)
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # agentctl() is a function, which timeout can't run: the same command, spelled out.
+  if out=$(printf 'Reply with the one word pong, and nothing else.\n' \
+           | (cd / && timeout 300 sudo -n -u agentplane "$AGENTCTL" run "$name") 2>&1); then
+    pass "agentctl run: $(printable "$(tail -1 <<<"$out" | cut -c1-60)")"
+  else
+    fail "agentctl run: $(printable "$(tail -3 <<<"$out")")"
+  fi
+  n=$(docker logs --since "$since" ap-gateway 2>&1 | python3 -I -c '
+import json, sys
+n = 0
+for line in sys.stdin:
+    try:
+        r = json.loads(line)
+    except ValueError:
+        continue
+    n += (isinstance(r, dict) and r.get("agentgateway.user") == sys.argv[1] and r.get("http.status") == 200
+          and str(r.get("gen_ai.request.model", "")).startswith("claude-"))
+print(n)' "$name" || true)
+  if (( ${n:-0} > 0 )); then pass "the gateway logged $n successful claude-* call(s) for $name"
+  else fail "no successful claude-* call for $name in the gateway log since $since (agentctl logs gateway)"; fi
+  # TODO: how soon blocky's csv log shows a query (see dns-log); the run above took a while.
+  dns=$(grep -rhE -- "(^|[^0-9.])${ip//./\\.}([^0-9.]|\$)" "$DNS_LOG" 2>/dev/null \
+        | grep -iE 'anthropic\.com|claude\.(ai|com)' | head -3 || true)
+  if [[ -z $ip ]]; then skip "no IP for pi-$name: DNS log not checked"
+  elif [[ -z $dns ]]; then pass "no lookup of an Anthropic host by $name ($ip) in $DNS_LOG"
+  else fail "$name looked up Anthropic hosts itself: $(printable "$dns")"; fi
+  if out=$(agentctl destroy "$name" 2>&1) && [[ $out == *revoked* ]]; then pass "agentctl destroy: key revoked"; SCRATCH=""
+  else fail "agentctl destroy: $(printable "$(tail -3 <<<"$out")")"; fi
+}
+
 t_gateway_swap() {
   section "gateway-swap (agentctl up gateway, with the gateway running)"
   if killed; then skip "kill switch set"; return; fi
@@ -839,7 +891,7 @@ t_kill_all() {
 # ================================================================= run
 echo "agentplane smoke tests, run $RUNID: ${tests[*]}"
 for t in "${tests[@]}"; do
-  case "$t" in host|hardening|secrets|firewall-reload) ;; *) probe_image; break ;; esac
+  case "$t" in host|hardening|secrets|firewall-reload|claude-live) ;; *) probe_image; break ;; esac
 done
 for t in "${tests[@]}"; do "t_${t//-/_}"; done
 section "Result"

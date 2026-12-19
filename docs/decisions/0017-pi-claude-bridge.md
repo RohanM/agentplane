@@ -2,6 +2,9 @@
 
 Date: 2026-12-13 · Status: accepted. Builds on 0012; amends 0009
 (one shared operator credential instead of one token per agent).
+**Amended by 0034:** the operator's token is mounted into the gateway, which sets it on the `claude-*` route;
+Claude-enabled agents get a placeholder `CLAUDE_CODE_OAUTH_TOKEN` from the pi image, and a new token needs
+`agentctl up gateway`, not `recreate`. Where this ADR says an agent holds or reads the token, read 0034.
 
 ## Context
 We want a pi agent to use Claude, billed to the operator's subscription, within ADR 0009's rules: only

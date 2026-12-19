@@ -5,7 +5,8 @@
 # reload), gateway-log (extra `docker logs ap-gateway` output), gateway-log-after (output after the reload
 # line), fail-create-NAME (creating container NAME
 # fails), fail-rename (rename fails), validate-sets-kill (kill-all runs while the gateway config is being
-# validated), notify-fails (agentctl notify's request is refused). Unknown verbs exit 99, so a new docker
+# validated), notify-fails (agentctl notify's request is refused), gw-no-claude-token (the running gateway
+# has no Claude token mounted). Unknown verbs exit 99, so a new docker
 # usage in agentctl shows up in the tests.
 # shellcheck source=SCRIPTDIR/_log.sh
 source "${0%/*}/_log.sh"   # not $(dirname): no process per call
@@ -57,6 +58,8 @@ case "${1:-}" in
       printf 'provider       model\nopencode-go    %s    128K\nclaude-bridge  %s    200K\n' "$last" "$last"
     fi ;;
   exec)
+    # flag gw-no-claude-token: the running gateway's container was created without the Claude token
+    if [[ "${2:-}" == ap-gateway && "${3:-}" == test ]]; then [[ ! -e "$S/gw-no-claude-token" ]]; exit; fi
     # flag no-repo-dir: `test -d /workspace/<repo>` (agentctl run --in) fails
     if [[ "${3:-}" == test && -e "$S/no-repo-dir" ]]; then exit 1; fi
     # agentctl notify: the fixed sh -c script posting to the gateway's notify listener. Its stdin (key line,

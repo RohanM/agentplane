@@ -34,6 +34,11 @@ cmd_status() {
   for u in gateway resolver; do
     printf '%-10s unit %s\n' "$u" "$(systemctl is-active "agentplane-$u.service" 2>/dev/null || true)"
   done
+  # A setup-token lasts a year and isn't refreshed (ADR 0034); the file's mtime is when it was stored.
+  if claude_token_stored && [[ -n "$(find "$CLAUDE_TOKEN_FILE" -mtime +335)" ]]; then
+    echo "warning: the Claude token was stored over 335 days ago and expires a year after it was minted:" \
+         "bin/claude-token, then agentctl up gateway"
+  fi
   local t k
   for t in "$AGENTS_DIR"/*/token; do
     [[ -e "$t" ]] || continue

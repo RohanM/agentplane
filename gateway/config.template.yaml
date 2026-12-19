@@ -3,16 +3,18 @@
 #
 # Secrets never appear in the rendered file:
 #   - provider keys: read from files  -> {file: /run/secrets/<name>}   (hot-reloads on change)
+#   - the operator's Claude token: a file -> /run/secrets/claude_oauth_token (ADR 0034; a restart to change)
 #   - Telegram token: env var          -> $TELEGRAM_BOT_TOKEN           (needs a restart to change)
 #   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
-# Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>
-# (never secrets/claude/). The env vars pass through agentctl's own environment (`docker -e NAME`), never
-# a command line; Docker does keep them in the container's config (`docker inspect`, review F10, ADR 0027).
+# Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>. The env
+# vars pass through agentctl's own environment (`docker -e NAME`), never a command line; Docker does keep
+# them in the container's config (`docker inspect`, review F10, ADR 0027).
 #
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
 # built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
 # every MCP tool (ADR 0024). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
 # @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: agentctl's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
+# @CLAUDE_AUTH@: the claude-* route's auth (ADR 0034), or null when the gateway has no Claude token.
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
   database:
@@ -41,9 +43,9 @@ llm:
   policies:
     apiKey:
       mode: strict
-      # Claude Code sends its subscription token in Authorization, so its gateway token comes in a custom
-      # header (ANTHROPIC_CUSTOM_HEADERS). ZeroClaw's OpenAI-style provider sends Authorization: Bearer.
-      # VERIFIED against mocks 2026-12-09: Authorization is left untouched; missing/wrong token -> 401.
+      # Claude Code sends its (placeholder, ADR 0034) token in Authorization, so its gateway token comes in a
+      # custom header (ANTHROPIC_CUSTOM_HEADERS). ZeroClaw's OpenAI-style provider sends Authorization: Bearer.
+      # VERIFIED against mocks 2026-12-09: this policy leaves Authorization untouched; missing/wrong token -> 401.
       location:
         expression: '"x-agentplane-token" in request.headers ? request.headers["x-agentplane-token"] : request.headers["authorization"].stripPrefix("Bearer ")'
       keys: @AGENT_LLM_KEYS@                  # rendered as a flow list: [] or [{...}, ...]
@@ -61,19 +63,27 @@ llm:
       # Claude (passthrough "detect") is logged too: once Claude is enabled, decide whether the built-in
       # catalog's Claude prices should count against the USD budget (ADR 0015).
   models:
-  # Claude: pass-through only (ADR 0009). No provider key: Claude Code's own subscription token
-  # (Authorization) and the OAuth anthropic-beta value reach Anthropic unchanged, and the agent's gateway
-  # token is stripped. VERIFIED 2026-12-09 against a mock and an HTTPS echo service: both headers forwarded
-  # as sent, x-agentplane-token removed, no x-api-key added, Host set to the upstream, path /v1/messages
-  # (also /v1/messages/count_tokens), and per-agent token usage still logged.
-  # Not yet tested: real Claude Code against real api.anthropic.com (Phase 2, live check).
+  # Claude (ADR 0009, 0034): Claude Code in the agent sends a placeholder token; the gateway replaces
+  # Authorization with the operator's subscription token, read from the file agentctl mounts. The OAuth
+  # anthropic-beta value and the rest pass through, and the agent's gateway token is stripped. Only keys
+  # allowed claude-* get here (403 for others), and render.py allows it to none when there's no token file
+  # (auth: null). VERIFIED 2026-12-19 natively (v1.8.1, mock upstream, Claude Code 2.1.353 with the
+  # placeholder): exactly one Authorization reaches the upstream, with the file's value; anthropic-beta and
+  # anthropic-version unchanged; x-agentplane-token removed; /v1/messages and /v1/messages/count_tokens;
+  # per-agent usage logged, neither token. A config naming a missing file fails --validate-only, and a hot
+  # reload of one is refused (the old config stays).
+  # The rule: only Claude Code's own user agent (claude-cli/<version> (external, ...)). Spoofable; it marks
+  # the intent and stops other clients by accident (403). Not yet tested against real api.anthropic.com.
   - name: "claude-*"
     provider: anthropic
-    passthrough: detect                             # forward unmodified; still extract usage
+    passthrough: detect                             # forward the request as sent; still extract usage
     params:
       baseUrl: "https://api.anthropic.com/v1"       # must end in /v1
     requestHeaders:
       remove: [x-agentplane-token]
+    authorization:
+      rules: ['"user-agent" in request.headers && request.headers["user-agent"].startsWith("claude-cli/")']
+    auth: @CLAUDE_AUTH@
   # OpenCode Go: ZeroClaw's main model (ADR 0009; docs/architecture.md Phase 0 item 4).
   # Chat completions: https://opencode.ai/inference/go/openai/v1/chat/completions (Bearer key).
   # Go requires, on every chat request:

@@ -294,12 +294,13 @@ class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
     NOTIFY_KEY = token(99)
 
-    def notify_args(self, chat_id="123456789"):
-        """cmd_gateway's last two arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029)."""
+    def notify_args(self, chat_id="123456789", claude="yes"):
+        """cmd_gateway's last three arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029),
+        and whether the gateway has the Claude token (ADR 0034)."""
         f = self.tmp / "notify_key"
         if not f.exists():
             f.write_text(self.NOTIFY_KEY)
-        return f, chat_id
+        return f, chat_id, claude
 
     def agent(self, name, profile, tok=None, token_file=True):
         d = self.tmp / "agents" / name
@@ -354,9 +355,9 @@ class Gateway(RenderCase):
             with self.subTest(key=bad):
                 self.write("bad_key", bad)
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                          self.tmp / "bad_key", "123456789", match="token")
+                          self.tmp / "bad_key", "123456789", "yes", match="token")
         self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, self.tmp / "nope",
-                  "123456789")
+                  "123456789", "yes")
 
     def test_keys_models_and_budgets_per_profile(self):
         toks = {n: token(i + 1) for i, n in enumerate(("aa", "bb", "cc", "dd"))}
@@ -394,6 +395,42 @@ class Gateway(RenderCase):
             if not line.lstrip().startswith("#"):
                 self.assertNotRegex(line, r"@[A-Z_]+@")
 
+    def claude_route(self, cfg):
+        route, = [m for m in cfg["llm"]["models"] if m["name"] == "claude-*"]
+        return route
+
+    def test_claude_token_in_the_gateway(self):
+        # ADR 0034: the gateway sets Authorization from the file agentctl mounts; only claude-cli may use it
+        self.agent("cl", "pi-claude")
+        self.agent("go", "pi-web")
+        cfg, err = self.gateway_warnings()
+        self.assertEqual(err, "")
+        r = self.claude_route(cfg)
+        self.assertEqual(r["auth"], {"key": {"value": {"file": "/run/secrets/claude_oauth_token"},
+                                             "location": {"header": {"name": "authorization", "prefix": "Bearer "}}}})
+        self.assertEqual(r["requestHeaders"], {"remove": ["x-agentplane-token"]})
+        self.assertEqual(r["authorization"]["rules"],
+                         ['"user-agent" in request.headers && request.headers["user-agent"].startsWith("claude-cli/")'])
+        keys = {k["metadata"]["name"]: k["allowedModels"] for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
+        self.assertEqual(keys, {"cl": ["deepseek-v4.1-flash", "claude-*"], "go": ["deepseek-v4.1-flash"]})
+
+    def test_no_claude_token_no_claude_keys(self):
+        # Fail closed for Claude only: no auth (the gateway would refuse a missing file), no key allowed
+        # claude-*, and a warning that names the agents it affects.
+        self.agent("cl", "pi-claude")
+        self.agent("go", "pi-web")
+        cfg, err = self.gateway_warnings(claude="no")
+        self.assertIsNone(self.claude_route(cfg)["auth"])
+        keys = {k["metadata"]["name"]: k["allowedModels"] for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
+        self.assertEqual(keys, {"cl": ["deepseek-v4.1-flash"], "go": ["deepseek-v4.1-flash"]})
+        self.assertRegex(err, r"^render: warning: no Claude token for the gateway: agents cl are left off")
+        shutil.rmtree(self.tmp / "agents" / "cl")   # no Claude agent: nothing to warn about
+        self.assertEqual(self.gateway_warnings(claude="no")[1], "")
+        for bad in ("", "true", "1", "/etc/agentplane/secrets/claude/operator.oauth_token"):
+            with self.subTest(claude=bad):
+                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                          *self.notify_args(claude=bad), match="claude-token must be yes or no")
+
     def test_bad_profile_yaml_dies(self):
         # A profile that exists but doesn't validate is the repo's error: the whole render stops.
         profiles = self.tmp / "profiles"
@@ -403,12 +440,12 @@ class Gateway(RenderCase):
         self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args(),
                   match="mcp_tools")
 
-    def gateway_warnings(self):
+    def gateway_warnings(self, claude="yes"):
         """Render the gateway config; return (config, stderr)."""
         (self.tmp / "agents").mkdir(exist_ok=True)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args())
+            self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(claude=claude))
         return yaml.safe_load(out.getvalue()), err.getvalue()
 
     def test_unusable_agent_dirs_fail_closed_per_agent(self):
@@ -464,7 +501,7 @@ class Gateway(RenderCase):
         base = self.TEMPLATE.read_text()
         # each placeholder on exactly one non-comment line
         for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@",
-                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@"):
+                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@"):
             with self.subTest(placeholder=ph, case="missing"):
                 t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
                                                    if ph not in l or l.lstrip().startswith("#")) + "\n")

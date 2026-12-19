@@ -3,7 +3,8 @@
 #     --build-arg CLAUDE_CODE_SHA256 --build-arg AGENTGATEWAY_VERSION --build-arg AGENTGATEWAY_ASSET \
 #     --build-arg AGENTGATEWAY_SHA256 -t agentplane/pi:<ver> .
 # Holds no secrets. agentctl mounts the agent's models.json (the gateway URL and the agent's gateway
-# token) read-only into the state directory at run time.
+# token) read-only into the state directory at run time. CLAUDE_CODE_OAUTH_TOKEN below is a placeholder:
+# the gateway replaces it with the operator's token on the claude-* route (ADR 0034).
 #
 # pi and every dependency come from package-lock.json: `npm ci` fails if any tarball's sha512 differs.
 # --ignore-scripts: no install scripts run (only protobufjs has one, a no-op for us).
@@ -52,9 +53,11 @@ RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
  && mkdir -p /workspace && chown pi:pi /workspace
 # PI_OFFLINE: no startup calls to pi.dev (version check, model catalog refresh). The rootfs is
 # read-only; HOME is a tmpfs and the agent directory (sessions, auth.json, models-store.json) is the
-# agent's state volume.
+# agent's state volume. The placeholder token has a setup-token's shape, so Claude Code runs as a
+# subscription client and sends the OAuth anthropic-beta value; Anthropic accepts no request with it.
 ENV PATH=/opt/pi/node_modules/.bin:$PATH \
     PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 \
+    CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token \
     PI_CODING_AGENT_DIR=/home/pi/.pi/agent \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     TERM=xterm-256color

@@ -28,7 +28,7 @@ Reporting a vulnerability: `TODO` (the operator chooses a contact before publish
 In order of value:
 1. The host and the operator's LAN.
 2. Credentials: the OpenCode Go key, the Telegram bot token, the operator's Claude subscription token, the
-   per-agent gateway tokens, the gateway's notify key (ADR 0006, 0017, 0029).
+   per-agent gateway tokens, the gateway's notify key (ADR 0006, 0034, 0029).
 3. The operator's git repos (`main` in their clone), which agent work is merged into (ADR 0020, 0030).
 4. Spend: OpenCode Go credit and the Claude subscription's plan limits (ADR 0015, 0009).
 5. Agent workspaces and conversation data, under `/var/lib/agentplane/agents/`.
@@ -42,8 +42,9 @@ In order of value:
 - **The `agentplane` user**, the only account in the `docker` group, which makes it effectively root.
   Only systemd units and `agentctl` run as it (architecture.md §7). Its sudo rights are limited to
   enabling and disabling agentplane's own units (`host/sudoers.d/agentplane`).
-- **The gateway** (agentgateway, pinned, ADR 0003). It holds every secret but the Claude token, checks
-  every agent's key, model, tool and route, and logs each call. Its compromise exposes those secrets.
+- **The gateway** (agentgateway, pinned, ADR 0003). It holds every secret, the Claude token included
+  (ADR 0034), checks every agent's key, model, tool and route, and logs each call. Its compromise exposes
+  those secrets.
 - **The firewall** (`host/firewall/web-firewall.sh`) is the LAN boundary for `web` agents (ADR 0004,
   0024).
 - **gVisor** is the isolation boundary between agents and the host (ADR 0001).
@@ -75,14 +76,16 @@ Each holds while the trusted components above hold, unless it says otherwise.
 1. **No real secret is in this repo or in an agent image.** Secrets live only in
    `/etc/agentplane/secrets/` (root:agentplane, 0640), and are mounted into the gateway alone (ADR 0006,
    0008). Built.
-2. **An agent holds only its own gateway token**, with one exception: an agent whose profile enables Claude
-   Code also holds the operator's Claude subscription token (ADR 0009, 0017). Built. **Planned:** the
-   gateway adds that token instead, and agents hold a placeholder
-   ([plan](docs/plans/claude-token-in-gateway.md); terms decision made 2026-12-18).
+2. **An agent holds only its own gateway token.** A Claude-enabled agent's `CLAUDE_CODE_OAUTH_TOKEN` is a
+   placeholder from the pi image; the gateway adds the operator's subscription token on the `claude-*`
+   route (ADR 0034; terms decision made by the operator 2026-12-18). Built 2026-12-19; not yet run on the
+   host (until then, running Claude agents still hold the real token: recreate them, then rotate it).
 3. **Agents never see the Telegram bot token or the OpenCode Go key.** The gateway injects them; agents use
    a dummy bot token and their own key (ADR 0007, 0003). Built; live since 2026-12-13.
-4. **No Anthropic API key exists anywhere,** and the subscription token is used only by the unmodified
-   Claude Code binary (ADR 0009). Built.
+4. **No Anthropic API key exists anywhere,** and the gateway adds the subscription token only to requests
+   on its Anthropic route from Claude-enabled agents' keys, meant for the unmodified Claude Code binary
+   (ADR 0009, 0034). Built. The route's `claude-cli/` user-agent rule is hygiene: an agent's other clients
+   could send it too (accepted risks).
 5. **A secret never appears in a command line** (`docker -e NAME`, `sudo tee`). Docker does keep the
    gateway's env vars in its container config, readable by the docker group, which is `agentplane` alone
    and can read the secret files anyway (ADR 0027 F10, accepted).
@@ -91,7 +94,7 @@ Each holds while the trusted components above hold, unless it says otherwise.
 6. **Each agent has its own gateway token.** The gateway refuses a missing or wrong key (401), and
    attributes every call to the agent in its log (ADR 0003). Built; live.
 7. **An agent reaches only the models its profile names** (`allowedModels`, 403 otherwise), and Claude only
-   if its profile enables Claude Code (ADR 0009, 0017). Built.
+   if its profile enables Claude Code and the gateway has the token (ADR 0009, 0017, 0034). Built.
 8. **MCP is default deny:** a tool is reachable only if a rule names it for that agent (ADR 0024 F2).
    Built; no MCP backends exist yet.
 9. **Only Telegram-enabled agents can use the Telegram route,** and only the bot methods on its list; no
@@ -155,11 +158,11 @@ Each holds while the trusted components above hold, unless it says otherwise.
 
 ## Accepted risks
 - **Exfiltration from `web` agents.** A `web` agent can send anything it can read (its workspace, its
-  conversation, and today the Claude token if it has one) anywhere on the internet (architecture.md §7).
-  Keep sensitive data in `sealed` agents.
-- **The shared Claude token** (ADR 0017): a leak from any Claude-enabled agent exposes the operator's
-  subscription, and revoking it stops every Claude agent. How to revoke a `setup-token` token quickly is
-  unknown (ADR 0009, `TODO`). Until the planned fix, keep `web` + Claude agents few.
+  conversation) anywhere on the internet (architecture.md §7). Keep sensitive data in `sealed` agents.
+- **The subscription through a Claude agent's key** (ADR 0034): any client in a Claude-enabled agent can
+  use the operator's subscription through the gateway, within the agent's budget, until its key is revoked.
+  It can't take the token away. How to revoke a `setup-token` token quickly is unknown (ADR 0009, `TODO`);
+  every Claude agent held the token before ADR 0034, so rotate it once that runs on the host.
 - **Exfiltration from `sealed` agents** through MCP fetch, once it exists, unless fetch is
   domain-allowlisted (architecture.md §7).
 - **Spend overshoot:** budgets are charged after the response; the Claude subscription's limits may be
@@ -168,7 +171,7 @@ Each holds while the trusted components above hold, unless it says otherwise.
   survives it except those about secrets the agent never held.
 - **`agentplane` is effectively root.** A bug in `agentctl` that lets argument injection through is a host
   compromise; hence fixed subcommands and validated names only (ADR 0002).
-- **The gateway holds every secret** but the Claude token. Its compromise exposes them all.
+- **The gateway holds every secret**, the Claude token included (ADR 0034). Its compromise exposes them all.
 - **Agents talk to each other** through anything both can reach (the internet in `web` mode, a shared MCP
   tool, the shared Telegram bot: ADR 0024's open question).
 - **`agentctl attach` output can't be filtered:** tmux in the container is agent-controlled (ADR 0027 F14).

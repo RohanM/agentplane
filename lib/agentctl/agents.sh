@@ -87,14 +87,14 @@ pi_docker() {
   local verb=$1 dir=$2; shift 2
   local claude=()
   if [[ -n "${P[claude_model]}" ]]; then
-    # ADR 0017: Claude Code (run by pi-claude-bridge) on the operator's setup-token, through the gateway's
-    # pass-through route; the agent's gateway token rides in x-agentplane-token. Both values reach docker
-    # by name from this process's environment, never as arguments (visible in ps).
+    # ADR 0017, 0034: Claude Code (run by pi-claude-bridge) through the gateway's claude-* route, which adds
+    # the operator's token; the container has only the image's placeholder CLAUDE_CODE_OAUTH_TOKEN. The
+    # agent's gateway token rides in x-agentplane-token, and reaches docker by name from this process's
+    # environment, never as an argument (visible in ps).
     local tf=$dir/token; [[ -f "$tf" ]] || tf=$dir/token.new
-    local -x CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS
-    CLAUDE_CODE_OAUTH_TOKEN=$(claude_token)
+    local -x ANTHROPIC_CUSTOM_HEADERS
     ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: $(<"$tf")"
-    claude=(-e CLAUDE_CODE_OAUTH_TOKEN -e ANTHROPIC_CUSTOM_HEADERS
+    claude=(-e ANTHROPIC_CUSTOM_HEADERS
             -e "AGENTPLANE_CLAUDE_MODEL=${P[claude_model]}"
             -e ANTHROPIC_BASE_URL=http://gateway:4000
             -e CLAUDE_CONFIG_DIR=/home/pi/.pi/agent/claude
@@ -111,8 +111,8 @@ pi_docker() {
 }
 
 # claude_token: print the operator's Claude Code token (ADR 0017), checked for shape. Minted once with
-# `claude setup-token` (Anthropic's sign-in flow) and shared by every Claude-enabled agent.
-CLAUDE_TOKEN_FILE=$SECRETS/claude/operator.oauth_token
+# `claude setup-token` (Anthropic's sign-in flow). Only the gateway gets it (ADR 0034): spawn and recreate
+# call this to refuse a Claude profile while the token is missing, rather than leave the agent to a 403.
 claude_token() {
   local t
   [[ -r "$CLAUDE_TOKEN_FILE" ]] || die "no Claude token: $CLAUDE_TOKEN_FILE (see site.example/secrets.README)"
