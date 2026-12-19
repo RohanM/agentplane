@@ -63,6 +63,15 @@ COPY tmux.conf /etc/agentplane/tmux.conf
 # The skill library (ADR 0033), root-owned and on the read-only rootfs. Profiles choose skills by name;
 # agentplane-pi passes each as --skill.
 COPY skills /opt/agentplane/skills
+# Every pi agent's standard set (agentplane-pi): pstack, vendored by bin/vendor-pstack, with the pi adapter
+# its skills are pointed at; the subagent tool's agents; and pi's own subagent extension, patched to start
+# subagents through agentplane-pi. A patch that no longer applies (a pi upgrade) fails the build.
+COPY pstack /opt/agentplane/pstack
+COPY pstack-pi.md /opt/agentplane/pstack/docs/harness/pi.md
+COPY subagents /opt/agentplane/subagents
+COPY subagent.patch /tmp/subagent.patch
+RUN git -C /opt/pi/node_modules/@earendil-works/pi-coding-agent/examples/extensions/subagent apply -p1 /tmp/subagent.patch \
+ && rm /tmp/subagent.patch
 COPY --chmod=0755 agentplane-pi pi-session pi-loop agw-validate /usr/local/bin/
 RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
  && mkdir -p /workspace && chown pi:pi /workspace
@@ -73,7 +82,7 @@ RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
 ENV PATH=/opt/pi/node_modules/.bin:$PATH \
     PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 \
     CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token \
-    PI_CODING_AGENT_DIR=/home/pi/.pi/agent \
+    PI_CODING_AGENT_DIR=/home/pi/.pi/agent AGENTPLANE_SUBAGENTS_DIR=/opt/agentplane/subagents \
     NPM_CONFIG_UPDATE_NOTIFIER=false GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 GH_TELEMETRY=0 \
     GH_PROMPT_DISABLED=1 \
     TERM=xterm-256color

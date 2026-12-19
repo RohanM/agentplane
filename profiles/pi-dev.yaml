@@ -8,6 +8,8 @@ kind: pi
 network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
 memory: 2g                 # pi + shellcheck (~130 MiB on agentctl -x) + python tests + git, with headroom
 pids: 1024
+subagents: 4               # pi's own subagents running at once, in this container (1-10; default 4). Each is
+                           # a pi process; raise memory with it. TODO: measure RSS per subagent
 models:                    # pi's built-in OpenCode Go provider, base URL pointed at the gateway
   model: deepseek-v4.1-flash  # must be one pi reaches over openai-completions (ADR 0012); docs/models.md
 budget:                    # ADR 0015: per-agent gateway budgets, a guard against runaway agents (429 when hit)

@@ -154,7 +154,7 @@ def load_catalog():
 # load_profile refuses any other key at either level, so a typo (`grant:`, `usd_per_dya:`) fails instead of
 # passing unread. A ZeroClaw agent's tools and autonomy are set by its template, not by its profile.
 PROFILE_KEYS = {
-    "kind": None, "network": None, "memory": None, "pids": None, "channel": None, "skills": None,
+    "kind": None, "network": None, "memory": None, "pids": None, "channel": None, "skills": None, "subagents": None,
     "mcp_tools": None, "models": {"model"}, "budget": {"usd_per_day", "tokens_per_day"},
     "claude_code": {"enabled", "model"},
     "grants": {"spawn", "spawn_max", "control", "git", "notify", "message", "triggers"},
@@ -330,6 +330,13 @@ def load_profile(path, _spawned_by=()):
             raise RenderError(f"{where}: no skill {s!r} in {SKILLS}")
     if len(set(skills)) != len(skills):
         raise RenderError(f"{where}: skills lists a name twice")
+    # How many of pi's own subagents (pi processes in the agent's container, images/pi/subagent.patch) run at
+    # once. Not a power: they share the agent's memory, pids and budget, which are. Size memory with it.
+    subagents = p.get("subagents", 4 if kind == "pi" else None)
+    if kind != "pi" and subagents is not None:
+        raise RenderError(f"{where}: subagents need kind pi (they are pi processes)")
+    if kind == "pi" and (not isinstance(subagents, int) or isinstance(subagents, bool) or not 1 <= subagents <= 10):
+        raise RenderError(f"{where}: subagents must be an integer from 1 to 10")
 
     if p.get("mcp_tools"):
         # No MCP backends exist on the gateway yet, and the CEL variable for per-agent MCP rules is
@@ -346,7 +353,7 @@ def load_profile(path, _spawned_by=()):
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
         "claude_model": claude_model,
-        "telegram": channel == "telegram", "skills": skills, "grants": grants,
+        "telegram": channel == "telegram", "skills": skills, "subagents": subagents, "grants": grants,
     }
     # The no-escalation rule, checked here, statically (ADR 0032): every profile in grants.spawn exists and
     # holds no more power than this one, and no profile can reach itself through spawn lists. So agentctl
@@ -370,7 +377,7 @@ def cmd_profile(path):
     g = p["grants"]
     # Values are already pattern-checked; agentctl reads these lines into P.
     print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}\n"
-          f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}\n"
+          f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}\nP_SUBAGENTS={p['subagents'] or ''}\n"
           f"P_SPAWN={' '.join(g['spawn'])}\nP_SPAWN_MAX={g['spawn_max']}\nP_CONTROL={' '.join(g['control'])}\n"
           f"P_NOTIFY={str(g['notify']).lower()}\nP_GIT={' '.join(f'{r}={lv}' for r, lv in g['git'].items())}")
 
