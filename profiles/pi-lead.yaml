@@ -1,0 +1,24 @@
+# Profile: the first spawner (ADR 0032). A pi agent on Claude, as pi-claude, that runs a task through
+# children it spawns: an implementer (pi-dev) and a Claude reviewer (pi-claude), ADR 0030. The operator drives
+# it with `agentctl run <agent> < issue.md`; its children are named <agent>-<suffix>, owned by it, and are
+# destroyed with it. It must dominate every profile in grants.spawn (render.py checks it), so its limits and
+# budget are at least pi-claude's.
+kind: pi
+network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+memory: 2g
+pids: 1024
+models:                    # OpenCode Go, still configured: the gateway key allows it, and /model can switch to it
+  model: deepseek-v4.1-flash
+claude_code:
+  enabled: true
+  model: claude-opus-5-5
+budget:                    # ADR 0015; must be at least pi-claude's, which it spawns
+  usd_per_day: 300
+  tokens_per_day: 500000000
+mcp_tools: []
+skills: []                 # the orchestrate skill comes in step 5 of ADR 0032
+grants:                    # ADR 0032: what it may do through agentctl --as (the broker)
+  spawn: [pi-dev, pi-claude]
+  spawn_max: 3             # live children at once
+  git: {agentplane: merge} # does nothing until the git route (ADR 0032 step 4); repo names from GITHUB_REPOS
+  notify: true             # agentctl notify to the operator (ADR 0029)
