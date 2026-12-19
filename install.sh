@@ -31,6 +31,9 @@ AP_OPT=/opt/agentplane
 AP_ETC=/etc/agentplane
 AP_LOG=/var/log/agentplane
 HUMAN_USER="${SUDO_USER:-}"
+BROKER_USER=agentplane-broker
+BROKER_ENV=$AP_ETC/broker.env
+BROKER_RESTART=0   # set when bin/broker.py or its unit changes: a running broker is restarted at the end
 
 log()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 ok()   { printf '    ok: %s\n' "$*"; }
@@ -183,6 +186,7 @@ install_files() {
     git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" ls-files -z --others --ignored --exclude-standard --directory
   } | while IFS= read -r -d '' f; do printf '/%s\0' "$f"; done >"$untracked" \
     || die "can't list the files git doesn't track; install from a git clone"
+  cmp -s "$REPO_DIR/bin/broker.py" "$AP_OPT/bin/broker.py" 2>/dev/null || BROKER_RESTART=1
   run rsync -a --delete --delete-excluded --chown=root:root --chmod=D755,F644 \
     --exclude /.git --exclude /tests --exclude /.claude --exclude /orchestration \
     --from0 --exclude-from="$untracked" \
@@ -303,11 +307,40 @@ install_units() {
   for unit in "$REPO_DIR"/host/systemd/*; do
     if cmp -s "$unit" "/etc/systemd/system/$(basename "$unit")" 2>/dev/null; then ok "$(basename "$unit")"; else
       run install -m 0644 "$unit" /etc/systemd/system/
+      if [[ "$(basename "$unit")" == agentplane-broker.service ]]; then BROKER_RESTART=1; fi
     fi
   done
   run systemctl daemon-reload
   run systemctl enable agentplane-firewall.service   # re-applies rules on every docker (re)start
-  # Gateway/agent units are enabled by `agentctl up`, not here.
+  # Gateway/agent units are enabled by `agentctl up`, not here; the broker's by install_broker.
+}
+
+# The broker (ADR 0032): a host service, not a container. Its own system user, in neither the docker nor the
+# agentplane group: it can't read the secrets, site.env or agents' state, and reaches agentctl only through
+# its sudoers rule. broker.env gives it NET_MCP_SUBNET (systemd reads it as root). Restarted only when
+# something it runs changed: a restart marks its running jobs lost.
+install_broker() {
+  log "Broker ($BROKER_USER, agentplane-broker.service)"
+  if id "$BROKER_USER" >/dev/null 2>&1; then
+    ok "user exists"
+    ! id -nG "$BROKER_USER" | grep -qwE "docker|$AP_USER" \
+      || die "$BROKER_USER is in the docker or $AP_USER group; it must be in neither (ADR 0032): gpasswd -d"
+  else
+    run useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BROKER_USER"
+  fi
+  local tmp; tmp="$(mktemp)"
+  printf 'NET_MCP_SUBNET=%s\n' "$NET_MCP_SUBNET" >"$tmp"
+  if cmp -s "$tmp" "$BROKER_ENV" 2>/dev/null; then ok "$BROKER_ENV"; else
+    run install -m 0644 -o root -g root "$tmp" "$BROKER_ENV"
+    BROKER_RESTART=1
+  fi
+  rm -f "$tmp"
+  if systemctl is-enabled --quiet agentplane-broker.service 2>/dev/null \
+     && systemctl is-active --quiet agentplane-broker.service; then
+    if (( BROKER_RESTART )); then run systemctl restart agentplane-broker.service; else ok "running"; fi
+  else
+    run systemctl enable --now agentplane-broker.service
+  fi
 }
 
 preflight
@@ -322,5 +355,6 @@ install_sudoers
 create_networks
 install_firewall
 install_units
+install_broker
 check_config
 log "Done$( (( CHECK )) && echo ' (check mode: nothing changed)')."

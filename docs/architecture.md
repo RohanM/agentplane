@@ -51,7 +51,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
     internet            gateway (agentgateway) ◄── secrets: /etc/agentplane/secrets
                         on ap-web, ap-sealed, ap-mcp, ap-egress; no host ports
                               │
-                  Anthropic · OpenCode Go · Telegram · MCP backends (on ap-mcp)
+                  Anthropic · OpenCode Go · Telegram · the broker (host, via ap-mcp)
 ```
 
 Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`, uid 10001, a memory and pids limit, and only its own `/workspace` + state volumes.
@@ -164,8 +164,9 @@ on ap-web, ap-sealed, ap-mcp and ap-egress, with no host ports and admin on the 
     (`x-agentplane-token` for Claude Code). Per-agent `allowedModels`, daily USD and token budgets (ADR
     0015). JSON access logs, token metrics.
   - `:3000` MCP: per-agent bearer token, tools denied unless the profile allows them (ADR 0024), tool
-    arguments logged. No backends yet; `fetch` and `search` on `ap-mcp` come with the first `sealed` agent
-    that needs them.
+    arguments logged. One backend: the broker, agents' lifecycle tools (ADR 0032), a host service on the
+    host's `ap-mcp` address. `fetch` and `search` come with the first `sealed` agent that needs them, on a
+    network of their own (only the gateway may share `ap-mcp` with the broker).
   - `:4100` Telegram: the bot token stays in the gateway (ADR 0007); only an agent with the Telegram channel
     may use it, with its own key, and at most one such agent exists (ADR 0024).
   - `:4101` notify: `agentctl notify` only, not reachable from agents (ADR 0029).

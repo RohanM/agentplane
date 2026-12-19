@@ -33,7 +33,7 @@ Single checks, while you work:
 shellcheck -x bin/agentctl install.sh uninstall.sh bin/claude-token host/firewall/*.sh \
   images/pi/{agentplane-pi,pi-loop,pi-session,agw-validate}
 python3 bin/render.py profile profiles/pi-web.yaml           # any render.py command (needs PyYAML: installed)
-mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes >/tmp/gw.yaml
+mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes 172.30.30.0/24 >/tmp/gw.yaml
 agw-validate /tmp/gw.yaml    # the pinned agentgateway's --validate-only, with dummy secrets
 ```
 

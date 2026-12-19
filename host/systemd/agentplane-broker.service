@@ -1,0 +1,27 @@
+[Unit]
+Description=agentplane broker: agents' lifecycle tools, through the gateway (ADR 0032)
+# The broker listens on the host's ap-mcp address (Docker's bridge), which the firewall opens to that bridge
+# alone; so, like the gateway, it starts only once the firewall is in place, and checks it first (ADR 0024).
+# Until Docker has created the bridge the address doesn't exist and the bind fails: Restart= retries.
+After=docker.service network-online.target agentplane-firewall.service
+Requires=agentplane-firewall.service
+
+[Service]
+Type=simple
+User=agentplane-broker
+Group=agentplane-broker
+# NET_MCP_SUBNET, copied from site.env by install.sh (the broker can't read site.env's directory).
+EnvironmentFile=/etc/agentplane/broker.env
+ExecStartPre=+/opt/agentplane/host/firewall/web-firewall.sh --check
+ExecStart=/usr/bin/python3 -I /opt/agentplane/bin/broker.py ${NET_MCP_SUBNET}
+# The jobs database (bin/broker.py DB). Logs: journalctl -u agentplane-broker, one JSON line per tool call.
+StateDirectory=agentplane-broker
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+# No NoNewPrivileges, ProtectSystem and the like: the broker's children inherit them, and its children are
+# sudo (setuid) and agentctl, which writes /var/lib/agentplane and runs docker. The broker's limits are the
+# user it runs as (in neither the docker nor the agentplane group) and its sudoers rule.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Remove agentplane from this host. Run as root.
 #   sudo ./uninstall.sh [--purge] --yes
-#   Without --purge, keeps /var/lib/agentplane (workspaces, memory), /var/log/agentplane
-#   and /etc/agentplane (secrets).
+#   Without --purge, keeps /var/lib/agentplane (workspaces, memory), /var/lib/agentplane-broker (the
+#   broker's jobs), /var/log/agentplane and /etc/agentplane (secrets).
 set -euo pipefail
 
 PURGE=0 YES=0
@@ -25,11 +25,13 @@ systemctl daemon-reload
 echo "==> networks"
 for n in ap-web ap-sealed ap-mcp ap-egress; do docker network rm "$n" 2>/dev/null || true; done
 echo "==> firewall"
-# parent chain : bridge : our chain  (must match host/firewall/web-firewall.sh)
-for spec in DOCKER-USER:br-ap-web:AP-WEB-EGRESS INPUT:br-ap-web:AP-WEB-INPUT \
-            DOCKER-USER:br-ap-sealed:AP-SEALED-FWD INPUT:br-ap-sealed:AP-SEALED-INPUT; do
-  IFS=: read -r parent br ch <<<"$spec"
-  while iptables -w -D "$parent" -i "$br" -j "$ch" 2>/dev/null; do :; done
+# parent chain | match | our chain  (must match host/firewall/web-firewall.sh)
+for spec in "DOCKER-USER|-i br-ap-web|AP-WEB-EGRESS" "INPUT|-i br-ap-web|AP-WEB-INPUT" \
+            "DOCKER-USER|-i br-ap-sealed|AP-SEALED-FWD" "INPUT|-i br-ap-sealed|AP-SEALED-INPUT" \
+            "INPUT|-p tcp --dport 3100|AP-BROKER-INPUT"; do
+  IFS='|' read -r parent match ch <<<"$spec"
+  # shellcheck disable=SC2086   # match is several words, and none is a glob
+  while iptables -w -D "$parent" $match -j "$ch" 2>/dev/null; do :; done
   iptables -w -F "$ch" 2>/dev/null || true; iptables -w -X "$ch" 2>/dev/null || true
 done
 for br in br-ap-web br-ap-sealed; do
@@ -42,7 +44,8 @@ rm -f /etc/sudoers.d/agentplane /usr/local/sbin/agentctl
 rm -rf /opt/agentplane
 if (( PURGE )); then
   echo "==> purge: state, logs, secrets, user"
-  rm -rf /var/lib/agentplane /var/log/agentplane /etc/agentplane
+  rm -rf /var/lib/agentplane /var/lib/agentplane-broker /var/log/agentplane /etc/agentplane
   userdel agentplane 2>/dev/null || true
+  userdel agentplane-broker 2>/dev/null || true
 fi
 echo "Done. gVisor (runsc) left installed."

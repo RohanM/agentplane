@@ -9,12 +9,14 @@ templates need no quoting or escaping.
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id> <claude-token: yes|no>
+                 <net-mcp-subnet>
   notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
   status-json    <profiles-dir> <killed-since|->       agentctl status --json (states on stdin; ADR 0028)
   dominates      <profile.yaml> <other-profile.yaml>   exit 0 if the first holds at least the second's power (ADR 0032)
 """
 import base64
+import ipaddress
 import json
 import re
 import sys
@@ -52,6 +54,11 @@ OPTIONAL_RATE_FIELDS = ("cacheWrite",)
 # crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
 # list always holds this never-matching allow rule: no rules from profiles means deny-all, never allow-all.
 MCP_DENY_ALL = ["false"]
+# The broker (ADR 0032): every agent may list and call its tools; agentctl decides what each call may do. It
+# listens on the host's address on the ap-mcp bridge (bin/broker.py listen_addr), port BROKER_PORT, which
+# host/firewall/web-firewall.sh opens to that bridge alone.
+BROKER_RULE = 'mcp.tool.target == "broker"'
+BROKER_PORT = 3100
 # agentctl notify (ADR 0029): the gateway's notify route accepts exactly {"chat_id": <the site's ID>, "text":
 # <1..4096 characters>}. agentctl sends at most NOTIFY_MAX_BYTES of UTF-8, control characters removed.
 NOTIFY_MAX_BYTES = 2000
@@ -424,7 +431,19 @@ def notify_chat_id(telegram_id):
     return int(telegram_id)
 
 
-def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token):
+def broker_url(subnet):
+    """The broker's MCP URL, from the site's NET_MCP_SUBNET: the subnet's first address, which Docker gives the
+    bridge (install.sh creates ap-mcp with --subnet alone). bin/broker.py binds the same address."""
+    try:
+        net = ipaddress.IPv4Network(subnet)
+    except ValueError:
+        raise RenderError(f"invalid NET_MCP_SUBNET (site.env): {subnet!r}")
+    if net.prefixlen > 30:
+        raise RenderError(f"NET_MCP_SUBNET (site.env) is too small for a bridge: {subnet}")
+    return f"http://{net.network_address + 1}:{BROKER_PORT}/mcp"
+
+
+def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token, mcp_subnet):
     llm_keys, mcp_keys, telegram_keys = [], [], []
     # claude_token: yes if agentctl gives the gateway the operator's Claude token (ADR 0034). Without it,
     # no key may use claude-* (fail closed for Claude only; the gateway would refuse a missing file).
@@ -475,7 +494,8 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
-                               ("@MCP_RULES@", MCP_DENY_ALL), ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
+                               ("@MCP_RULES@", MCP_DENY_ALL + [BROKER_RULE]), ("@BROKER_URL@", broker_url(mcp_subnet)),
+                               ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
                                ("@AGENT_TELEGRAM_KEYS@", telegram_keys), ("@NOTIFY_KEYS@", notify_keys),
                                ("@NOTIFY_CHAT_ID@", chat_id),
                                ("@CLAUDE_AUTH@", CLAUDE_AUTH if claude else None)):
@@ -738,7 +758,7 @@ def cmd_status_json(profiles_dir, killed_since):
 
 
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 6),
+            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 7),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
             "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2)}
 

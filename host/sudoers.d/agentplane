@@ -12,3 +12,7 @@ agentplane ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now agentplane-gatew
 # regex (sudo >= 1.9.10), not a `*` glob: a glob also matches spaces, which would let extra unit names
 # through. The name class has no space or dot.
 agentplane ALL=(root) NOPASSWD: /usr/bin/systemctl ^(enable|disable) --now agentplane-(agent|pi)@[a-z][a-z0-9-]*[.]service$
+# The broker (ADR 0032, bin/broker.py) may run agentctl as agentplane, as an agent (--as) and only for the
+# lifecycle subcommands its tools map to; agentctl decides what that agent may do. The arguments are names
+# alone (free text goes on stdin), in the order the broker passes them. Same anchored-regex form as above.
+agentplane-broker ALL=(agentplane) NOPASSWD: /usr/local/sbin/agentctl ^--as [a-z][a-z0-9-]* (spawn [a-z][a-z0-9-]* [a-z0-9][a-z0-9-]*|run [a-z][a-z0-9-]*( --json)?( --in [a-z][a-z0-9-]*)?|status --json|destroy [a-z][a-z0-9-]*|bundle-(in|out) [a-z][a-z0-9-]* [a-z][a-z0-9-]*|notify)$

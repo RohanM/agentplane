@@ -6,19 +6,22 @@ import shlex
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
-from support import REPO, SITE_ENV, data_mkdtemp
+from support import REPO, SITE_ENV, data_mkdtemp, load_render
 
 FW = str(REPO / "host" / "firewall" / "web-firewall.sh")
 WEB_GW, WEB_DNS, SEALED_GW = "172.30.10.2", "172.30.10.3", "172.30.20.2"   # from SITE_ENV
 GW_PORTS = (3000, 4000, 4100)
+BROKER = "172.30.30.1"                                                    # NET_MCP_SUBNET's first address
 
 
 def parse(text):
-    """iptables-restore input -> ({chain: [rule argv]}, {(parent, bridge): chain})."""
+    """iptables-restore input -> ({chain: [rule argv]}, [(parent, match argv, chain)]), the jumps in the order a
+    packet meets them (each is inserted at the top of its parent)."""
     lines = text.splitlines()
     assert lines[0] == "*filter" and lines[-1] == "COMMIT", text
-    chains, jumps = {}, {}
+    chains, jumps = {}, []
     for line in lines[1:-1]:
         if line.startswith(":"):
             chains[line[1:].split()[0]] = []
@@ -26,34 +29,38 @@ def parse(text):
         a = shlex.split(line)
         if a[0] == "-A":
             chains[a[1]].append(a[2:])
-        elif a[:3] == ["-I", a[1], "1"] and a[3] == "-i" and a[5] == "-j":
-            jumps[(a[1], a[4])] = a[6]
+        elif a[0] == "-I" and a[2] == "1" and a[-2] == "-j":
+            jumps.insert(0, (a[1], a[3:-2], a[-1]))
         else:
             raise AssertionError(f"unexpected line: {line}")
     return chains, jumps
 
 
-def verdict(rules, dst, proto, port):
-    """The verdict for a new connection to dst:port, or RETURN if it falls off the chain. Fails on any match it
+def matches(opts, iface, dst, proto, port):
+    """Whether a new connection arriving on iface for dst:port matches these options. Fails on any option it
     doesn't model (a source match among them: no rule may trust a source address on an agent bridge)."""
+    for k in set(opts) - {"-i", "-d", "-p", "--dport", "--dports", "-m"}:
+        raise AssertionError(f"unmodelled match {k} in {opts}")
+    assert opts.get("-m", "multiport") == "multiport", opts        # multiport: --dports below
+    if "-i" in opts and opts["-i"] != iface:
+        return False
+    if "-d" in opts and ipaddress.ip_address(dst) not in ipaddress.ip_network(opts["-d"]):
+        return False
+    if "-p" in opts and opts["-p"] != proto:
+        return False
+    ports = opts.get("--dport") or opts.get("--dports")
+    return not ports or str(port) in ports.split(",")
+
+
+def verdict(rules, *packet):
+    """The verdict of one chain for a new connection, or RETURN if it falls off the chain."""
     for r in rules:
         opts = dict(zip(r[::2], r[1::2]))
         if "--ctstate" in opts:
             continue                      # matches only ESTABLISHED,RELATED: not a new connection
         target = opts.pop("-j")
-        if target == "LOG":
-            continue
-        opts.pop("-m", None)              # multiport: --dports below
-        for k in set(opts) - {"-d", "-p", "--dport", "--dports"}:
-            raise AssertionError(f"unmodelled match {k} in {r}")
-        if "-d" in opts and ipaddress.ip_address(dst) not in ipaddress.ip_network(opts["-d"]):
-            continue
-        if "-p" in opts and opts["-p"] != proto:
-            continue
-        ports = opts.get("--dport") or opts.get("--dports")
-        if ports and str(port) not in ports.split(","):
-            continue
-        return target
+        if target != "LOG" and matches(opts, *packet):
+            return target
     return "RETURN"
 
 
@@ -85,9 +92,23 @@ class Firewall(unittest.TestCase):
         p = self.dry_run(SITE_ENV)
         self.assertEqual(p.returncode, 0, p.stderr)
         chains, jumps = parse(p.stdout)
-        self.assertEqual(set(jumps), {("DOCKER-USER", "br-ap-web"), ("INPUT", "br-ap-web"),
-                                      ("DOCKER-USER", "br-ap-sealed"), ("INPUT", "br-ap-sealed")})
-        return lambda parent, br, dst, proto, port: verdict(chains[jumps[(parent, br)]], dst, proto, port)
+        self.assertEqual({(parent, " ".join(m), ch) for parent, m, ch in jumps},
+                         {("DOCKER-USER", "-i br-ap-web", "AP-WEB-EGRESS"), ("INPUT", "-i br-ap-web", "AP-WEB-INPUT"),
+                          ("DOCKER-USER", "-i br-ap-sealed", "AP-SEALED-FWD"),
+                          ("INPUT", "-i br-ap-sealed", "AP-SEALED-INPUT"),
+                          ("INPUT", "-p tcp --dport 3100", "AP-BROKER-INPUT")})
+        self.assertEqual(len(jumps), 5)
+
+        def v(parent, iface, *packet):
+            """Our verdict for a new connection arriving on iface, through every jump in parent that it meets;
+            RETURN: none of our chains decided (Docker's rules and the chain's policy do)."""
+            for par, match, ch in jumps:
+                if par == parent and matches(dict(zip(match[::2], match[1::2])), iface, *packet):
+                    target = verdict(chains[ch], iface, *packet)
+                    if target != "RETURN":
+                        return target
+            return "RETURN"
+        return v
 
     def test_web_drops_private_and_metadata(self):
         v = self.rules()
@@ -128,8 +149,37 @@ class Firewall(unittest.TestCase):
             for proto, port in (("tcp", 22), ("udp", 53), ("tcp", 4000)):
                 self.assertEqual(v("INPUT", br, host, proto, port), "DROP", (br, proto, port))
 
+    def test_broker_port_is_the_gateway_networks_alone(self):
+        # ADR 0032: the broker trusts the gateway's header, so only br-ap-mcp (the gateway) may connect
+        v = self.rules()
+        self.assertEqual(v("INPUT", "br-ap-mcp", BROKER, "tcp", 3100), "ACCEPT")
+        for iface in ("lo", "br-ap-web", "br-ap-sealed", "br-ap-egress", "docker0", "eno1", "tailscale0"):
+            for dst in (BROKER, "127.0.0.1", "192.168.1.10"):
+                with self.subTest(iface=iface, dst=dst):
+                    self.assertEqual(v("INPUT", iface, dst, "tcp", 3100), "DROP")
+        self.assertEqual(v("INPUT", "br-ap-mcp", "192.168.1.10", "tcp", 3100), "DROP")
+        self.assertEqual(v("INPUT", "eno1", "192.168.1.10", "tcp", 22), "RETURN")   # nothing else changes
+        self.assertEqual(v("INPUT", "br-ap-web", BROKER, "tcp", 22), "DROP")
+
+    def test_broker_firewall_render_agree(self):
+        # one address and port in three places: what the broker binds, the gateway's target, the open port
+        import test_broker
+        subnet = re.search(r"^NET_MCP_SUBNET=(.*)$", SITE_ENV, re.M).group(1)
+        addr, port = test_broker.load_broker().listen_addr(subnet)
+        self.assertEqual((addr, port), (BROKER, 3100))
+        self.assertEqual(load_render().broker_url(subnet), f"http://{addr}:{port}/mcp")
+        self.assertIn(f"BROKER_PORT={port} ", Path(FW).read_text())
+
+    def test_uninstall_removes_every_jump(self):
+        # uninstall.sh keeps its own copy of the list (it can't rely on /opt/agentplane still being there)
+        _, jumps = parse(self.dry_run(SITE_ENV).stdout)
+        text = (REPO / "uninstall.sh").read_text()
+        listed = set(re.findall(r'"((?:DOCKER-USER|INPUT)\|[^"|]+\|AP-[A-Z-]+)"', text))
+        self.assertEqual(listed, {f"{parent}|{' '.join(m)}|{ch}" for parent, m, ch in jumps})
+
     def test_bad_site_env_is_refused(self):
         cases = {
+            "NET_MCP_SUBNET": "172.30.30/24",
             "AP_WEB_GATEWAY_IP": "172.30.99.2",           # outside its subnet
             "AP_SEALED_GATEWAY_IP": "172.30.20.200",      # inside the dynamic range
             "NET_WEB_SUBNET": "172.30.10.0/33",
