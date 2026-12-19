@@ -22,6 +22,9 @@ ensure_notify_key() {
 # shellcheck disable=SC2016  # expanded by the container's sh, not here
 NOTIFY_SH='IFS= read -r k && exec curl -fsS -m 20 -o /dev/null -H "x-agentplane-notify: $k" -H "content-type: application/json" --data-binary @- http://127.0.0.1:4101/sendMessage'
 
+# NOTIFY_FROM: the calling agent, for agentctl --as (ADR 0032). Its name goes before the message, so a
+# message from an agent can't pass for one from the operator's own tools.
+NOTIFY_FROM=""
 cmd_notify() {
   [[ $# -eq 0 ]] || die "usage: agentctl notify < message"
   [[ ! -t 0 ]] || die "give the message on stdin: echo 'text' | agentctl notify"
@@ -32,7 +35,8 @@ cmd_notify() {
   local tmp
   tmp_dir; tmp=$TMP_DIR/request
   { cat "$NOTIFY_KEY"; echo; } >"$tmp"
-  render notify-body "${TELEGRAM_USER_ID:-}" >>"$tmp" || die "message refused (above); nothing sent"
+  { [[ -z "$NOTIFY_FROM" ]] || printf '%s: ' "$NOTIFY_FROM"; cat; } \
+    | render notify-body "${TELEGRAM_USER_ID:-}" >>"$tmp" || die "message refused (above); nothing sent"
   timeout 30 docker exec -i ap-gateway sh -c "$NOTIFY_SH" <"$tmp" \
     || die "sending failed (the gateway refused it, or Telegram didn't answer): agentctl logs gateway"
   say "notified"

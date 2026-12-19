@@ -741,15 +741,23 @@ class Formatting(RenderCase):
 class StatusJson(RenderCase):
     def test_fields_and_bad_lines_skipped(self):
         lines = ["service\tgateway\tactive", "service\tresolver\t", "service\tevil\tactive",
-                 "agent\tok\tpi\tpi-web\ttrue\tactive\tpi-ok\ttrue",
-                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent",
-                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue", "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue",
-                 "agent\tshort\tpi", "garbage"]
+                 "agent\tok\tpi\tpi-lead\ttrue\tactive\tpi-ok\ttrue\toperator",
+                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent\tok",
+                 "agent\tbadowner\tpi\tpi-web\ttrue\tactive\tpi-badowner\ttrue\t../x",
+                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue\toperator",
+                 "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue\toperator",
+                 "agent\told\tpi\tpi-web\ttrue\tactive\tpi-old\ttrue", "agent\tshort\tpi", "garbage"]
         out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "-", stdin="\n".join(lines) + "\n"))
         self.assertEqual(out["services"], {"gateway": {"unit": "active"}, "resolver": {"unit": "unknown"}})
-        self.assertEqual([a["name"] for a in out["agents"]], ["ok", "noprof"])
+        self.assertEqual([a["name"] for a in out["agents"]], ["ok", "noprof", "badowner"])
         self.assertEqual(out["agents"][1], {"name": "noprof", "kind": "zeroclaw", "profile": None, "complete": False,
-                                            "unit": "unknown", "container": "zc-noprof", "state": "absent"})
+                                            "unit": "unknown", "container": "zc-noprof", "state": "absent",
+                                            "owner": "ok", "grants": None})
+        # ADR 0032: the owner, and the grants of the agent's profile
+        self.assertEqual((out["agents"][0]["owner"], out["agents"][0]["grants"]),
+                         ("operator", {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
+                                       "git": {"agentplane": "merge"}, "notify": True}))
+        self.assertIsNone(out["agents"][2]["owner"])
         self.assertIn("pi-dev", out["profiles"])
         self.assertEqual((out["killed"], out["killed_since"]), (False, None))
         out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "2026-12-14T00:00:00Z", stdin=""))

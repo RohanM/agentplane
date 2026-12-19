@@ -709,19 +709,26 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
 def cmd_status_json(profiles_dir, killed_since):
     """agentctl status --json (ADR 0028): the stack's state for scripts, one JSON object on stdout.
     stdin, tab-separated, from agentctl: `service NAME UNIT_STATE` and
-    `agent NAME KIND PROFILE COMPLETE UNIT_STATE CONTAINER RUNNING` (PROFILE `-` if unknown; RUNNING
-    true, false or absent). killed_since: the kill switch's time, or `-` when it isn't set.
-    The contract (schema 1) is in ADR 0028: fields may be added, never renamed or removed."""
+    `agent NAME KIND PROFILE COMPLETE UNIT_STATE CONTAINER RUNNING OWNER` (PROFILE `-` if unknown; RUNNING
+    true, false or absent; OWNER an agent or `operator`). killed_since: the kill switch's time, or `-` when
+    it isn't set. The contract (schema 1) is in ADR 0028: fields may be added, never renamed or removed."""
+    def grants(prof):
+        try:
+            return load_profile(Path(profiles_dir) / f"{prof}.yaml")["grants"] if NAME_RE.match(prof) else None
+        except RenderError:
+            return None
+
     services, agents = {}, []
     for line in sys.stdin.read().splitlines():
         f = line.split("\t")
         if f[0] == "service" and len(f) == 3 and f[1] in ("gateway", "resolver"):
             services[f[1]] = {"unit": f[2] or "unknown"}
-        elif f[0] == "agent" and len(f) == 8 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi"):
-            _, name, kind, prof, complete, unit, container, running = f
+        elif f[0] == "agent" and len(f) == 9 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi"):
+            _, name, kind, prof, complete, unit, container, running, owner = f
             agents.append({"name": name, "kind": kind, "profile": prof if NAME_RE.match(prof) else None,
                            "complete": complete == "true", "unit": unit or "unknown", "container": container,
-                           "state": {"true": "running", "false": "stopped"}.get(running, "absent")})
+                           "state": {"true": "running", "false": "stopped"}.get(running, "absent"),
+                           "owner": owner if NAME_RE.match(owner) else None, "grants": grants(prof)})
     profiles = sorted(p.stem for p in Path(profiles_dir).glob("*.yaml") if NAME_RE.match(p.stem))
     killed = killed_since != "-"
     json.dump({"schema": 1, "killed": killed, "killed_since": killed_since if killed else None,

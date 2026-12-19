@@ -40,10 +40,15 @@ source "$AP_OPT/lib/agentctl/commands.sh"
 source "$AP_OPT/lib/agentctl/killswitch.sh"
 # shellcheck source=SCRIPTDIR/../lib/agentctl/notify.sh
 source "$AP_OPT/lib/agentctl/notify.sh"
+# shellcheck source=SCRIPTDIR/../lib/agentctl/policy.sh
+source "$AP_OPT/lib/agentctl/policy.sh"
 
 usage() {
   cat <<'EOF'
-usage: agentctl <command> [args]
+usage: agentctl [--as <agent>] <command> [args]
+  --as <agent>                 on an agent's behalf (the broker, ADR 0032): only spawn <profile> <suffix>,
+                               run, status --json, destroy, bundle-in, bundle-out and notify, as its grants
+                               allow; a refusal exits 3. spawn names the agent <agent>-<suffix>, owned by it
   status [--json]              gateway, resolver and agents: state, RAM; --json: for scripts (ADR 0028)
   ps                           per agent, now: CPU, memory, context, tokens and cost today, budget
   up   [gateway|resolver]      build/render/(re)create and start (default: both); agents keep running
@@ -54,7 +59,7 @@ usage: agentctl <command> [args]
   spawn <profile> [name]       create and start a new agent
   recreate <agent>             rebuild the agent's container from its current profile and image
                                (e.g. a rebuilt image); keeps workspace, state and gateway token
-  destroy <name> [--keep-workspace]
+  destroy <name> [--keep-workspace]   also destroys every agent it owns, children first (ADR 0032)
   attach <agent>               pi agents: join the agent's tmux session (pi's terminal UI); Ctrl-b d detaches
   run <agent> [--json] [--in <repo>] < task   pi agents: one-shot task from stdin, output to stdout;
                                --in starts pi in /workspace/<repo> (loads its CLAUDE.md)
@@ -81,7 +86,12 @@ on_exit() {
 }
 trap on_exit EXIT
 
+if [[ "${1:-}" == --as ]]; then
+  [[ $# -ge 3 ]] || { usage >&2; exit 2; }
+  AS=$2; shift 2
+fi
 cmd="${1:-}"; shift || true
+[[ -z "$AS" ]] || { as_command "$cmd" "$@"; exit; }
 case "$cmd" in
   status)   cmd_status "$@" ;;
   ps)       cmd_ps "$@" ;;

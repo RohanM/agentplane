@@ -4,7 +4,8 @@
 # agent_lock NAME: take the agent's lock, held until this agentctl exits, or refuse at once if another
 # agentctl holds it. spawn, recreate and destroy take it before they look at the agent's files, so two of
 # them can't interleave on one agent (two spawns of one name could leave the first agent registered with the
-# second's key). The lock file sits beside the agent's directory, which destroy removes (a lock on a deleted
+# second's key). destroy also takes the lock of each agent it cascades to, and an --as spawn the caller's
+# (ADR 0032). The lock file sits beside the agent's directory, which destroy removes (a lock on a deleted
 # file locks nothing), and is never removed; render.py and kill-all look only at directories. Taken before
 # gw_lock, never while holding it, so the two can't deadlock. kill-all never takes it (ADR 0023).
 agent_lock() {
@@ -48,8 +49,10 @@ cmd_spawn() {
   [[ ! -d "$dir/workspace" ]] || say "reusing the kept workspace in $dir/workspace"
   local s
   for s in workspace state; do [[ -d "$dir/$s" ]] || install -d -m 0750 "$dir/$s"; done
+  rm -f "$dir/destroying"   # from a destroy of a failed spawn that stopped part-way
   printf '%s\n' "$profile" >"$dir/profile"
   printf '%s\n' "${P[kind]}" >"$dir/kind"
+  printf '%s\n' "$OWNER" >"$dir/owner"   # ADR 0032; policy.sh
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
   agent_chown "$dir"
@@ -149,16 +152,43 @@ destroy_failed() {
        "then rerun: agentctl destroy $DESTROYING (or agentctl kill-all to shut the gateway now)" >&2
 }
 
+# destroy <name>: the agent and, depth-first, every agent it owns (ADR 0032), children before their owner.
+# --keep-workspace keeps only the named agent's workspace.
 cmd_destroy() {
   [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl destroy <name> [--keep-workspace]"
-  local name=$1 keep=0
+  local name=$1 keep=0 n
   case "${2:-}" in "") ;; --keep-workspace) keep=1 ;; *) die "unknown option: $2" ;; esac
   valid_name "$name"; reserved_name "$name"
   agent_lock "$name"
-  local dir=$AGENTS_DIR/$name kind c unit
+  [[ -d "$AGENTS_DIR/$name" ]] || docker container inspect "$(agent_container "$name" "$(agent_kind "$name")")" \
+    >/dev/null 2>&1 || die "no such agent: $name"
+  doom "$name"
+  (( ${#DOOMED[@]} == 1 )) || say "destroying $name and what it owns, children first: ${DOOMED[*]}"
+  for n in "${DOOMED[@]}"; do
+    if [[ "$n" == "$name" ]]; then destroy_one "$n" "$keep"; else destroy_one "$n" 0; fi
+  done
+}
+
+# doom NAME: NAME's lock is held. Mark NAME as being destroyed (from now on its --as calls are refused, and
+# those of what it owns), take the lock of each agent it owns and doom that one, then add NAME to DOOMED,
+# after its children. Every lock is taken before anything is removed, and before gw_lock; an agent's
+# --as spawn holds its lock, so it can't gain a child meanwhile. A lock that's held stops the destroy with
+# nothing removed; the marks stay, and rerunning it continues.
+DOOMED=()
+doom() {
+  local c
+  local -a kids
+  [[ ! -d "$AGENTS_DIR/$1" ]] || : >"$AGENTS_DIR/$1/destroying"
+  mapfile -t kids < <(children "$1")
+  for c in "${kids[@]}"; do agent_lock "$c"; doom "$c"; done
+  DOOMED+=("$1")
+}
+
+# destroy_one NAME KEEP: stop and remove one agent; its lock is held. KEEP=1 keeps its workspace.
+destroy_one() {
+  local name=$1 keep=$2 dir=$AGENTS_DIR/$1 kind c unit
   kind=$(agent_kind "$name")
   c=$(agent_container "$name" "$kind"); unit=$(agent_unit "$name" "$kind")
-  [[ -d "$dir" ]] || docker container inspect "$c" >/dev/null 2>&1 || die "no such agent: $name"
   svc_stop "$unit"
   docker rm -f "$c" >/dev/null 2>&1 || true
   # A destroy killed half-way through the revocation left the token aside: put it back first.
@@ -176,7 +206,8 @@ cmd_destroy() {
     say "gateway key for $name revoked"
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
-  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/profile" "$dir/kind" "$dir/resolv.conf"
+  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/profile" "$dir/kind" "$dir/resolv.conf" \
+        "$dir/owner" "$dir/destroying"
   local subs=(state) wipe=() s
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do
