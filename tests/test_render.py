@@ -1101,15 +1101,16 @@ class GitHubToken(unittest.TestCase):
                 self.assertIn(match, p.stderr)
 
     def test_creds(self):
-        tok = "ghs_" + "A1b2" * 9
+        tok = "ghs_" + "A1b2-c3.d" * 43   # 391 characters, the shape GitHub sends since late 2026
         p = self.run_cmd("github-creds", stdin=json.dumps({"token": tok, "expires_at": "2026-12-19T12:00:00Z"}))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, f"{tok}\n{base64.b64encode(f'x-access-token:{tok}'.encode()).decode()}\n")
         for answer, match in ((json.dumps({"message": "Bad credentials\x1b[31m"}), "it said: Bad credentials[31m"),
                               (json.dumps({"token": "ghp_" + "x" * 36}), "40 characters, starting 'ghp_'"),
                               (json.dumps({"token": tok + "\nx"}), "other characters: newline"),
-                              (json.dumps({"token": tok + ".x", "expires_at": "z"}),
+                              (json.dumps({"token": tok + " x", "expires_at": "z"}),
                                "fields: expires_at, token; a token not of the shape"),
+                              (json.dumps({"token": "ghs_" + "x" * 1001}), "1005 characters"),
                               (json.dumps({"token": 5}), "no message; fields: token)"),
                               ("{}", "no message; fields: none)"),
                               ("[1]", "no installation token"), ("<html>", "it said: <html>"),

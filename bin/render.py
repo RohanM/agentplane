@@ -108,7 +108,9 @@ GITHUB_RULE = 'apiKey.user == "{name}" && !request.path.matches("/[.][.]?(/|$)")
 # The installation token agentctl github-token asks for: the App's permissions (ADR 0032), for the mapped
 # repos only, even if the App was given more.
 GITHUB_PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
-GITHUB_TOKEN_RE = re.compile(r"^ghs_[A-Za-z0-9_]{20,250}$")
+# Since late 2026 GitHub sends longer tokens (390 characters seen) with "-" and "."; none of these characters
+# need quoting in a header or in git's Basic credential.
+GITHUB_TOKEN_RE = re.compile(r"^ghs_[A-Za-z0-9_.-]{20,1000}$")
 
 
 class RenderError(Exception):
@@ -674,7 +676,7 @@ def cmd_github_creds():
             said = f"(no message; fields: {', '.join(sorted(map(str, answer))) or 'none'}"
             if isinstance(token, str):
                 odd = sorted({"newline" if c == "\n" else "other" if not c.isprintable() else c
-                              for c in token if not (c.isascii() and (c.isalnum() or c == "_"))})
+                              for c in token if not (c.isascii() and (c.isalnum() or c in "_.-"))})
                 said += (f"; a token not of the shape {GITHUB_TOKEN_RE.pattern}: {len(token)} characters,"
                          f" starting {token[:4]!r}, other characters: {', '.join(odd) or 'none'}")
             said += ")"

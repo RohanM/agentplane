@@ -34,7 +34,7 @@ MCP_SUBNET = "172.30.30.0/24"
 CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
 PLACEHOLDER = "sk-ant-oat01-agentplane-placeholder-not-a-token"   # images/pi/Dockerfile
 GITHUB_REPOS = "agentplane=acme/agentplane tools=acme/tools"
-GITHUB_TOKEN = "ghs_" + "R" * 36            # the App's installation token, as the gateway reads it from its files
+GITHUB_TOKEN = "ghs_" + "R-r.R" * 77           # the App's installation token, as the gateway reads it from its files
 
 
 def gateway_tls(gw_dir):
@@ -738,7 +738,7 @@ class GitHubRoute(AgwCase):
                 self.assertFalse([v for _, v in headers if any(a in v for a in agent_values)])
         self.assertIn(("GET", "/repos/acme/agentplane/pulls?state=open"), [(m, p) for m, p, _ in MockGitHub.seen])
         # a new token takes effect without a restart (agentctl github-token)
-        new = "ghs_" + "N" * 36
+        new = "ghs_" + "N-n.N" * 77
         (self.github / "api_token").write_text(new)
         for _ in range(50):
             self.assertEqual(self.request("GET", "/api/v3/meta", "r"), 200)

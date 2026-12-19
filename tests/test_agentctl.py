@@ -1490,7 +1490,7 @@ class Notify(AgentctlCase):
         self.ap.run("notify", stdin=b"hi", check=True)
 
 
-GH_TOKEN = "ghs_" + "T0k" * 12   # an installation token, as GitHub would answer
+GH_TOKEN = "ghs_" + "T0k-x.y" * 55  # an installation token, as GitHub would answer
 
 
 class GitHub(AgentctlCase):
