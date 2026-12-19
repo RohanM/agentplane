@@ -323,6 +323,37 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
 - Set the rulesets above on the repo.
 - Optionally, measure memory under load (step 1) so the caps can be retuned.
 
+## Built (2026-12-19): step 2
+- **`render.py`:** `grants` in the profile schema (`spawn`, `spawn_max`, `control`, `git`, `notify`;
+  `message` and `triggers` refused). `load_profile` applies the no-escalation rule statically: each profile
+  in `grants.spawn` exists, holds no more power than this one (`POWER`, `escalations()`), and no spawn list
+  leads back to the profile itself. `render.py dominates A B` answers agentctl's control check.
+  `status-json` gains `owner` and `grants`.
+- **`agentctl`:** `lib/agentctl/policy.sh` (`--as`, owners, the control check, `spawn_max`, `MAX_AGENTS`).
+  spawn writes `owner`; destroy cascades (`doom` and `destroy_one` in `lifecycle.sh`).
+- **`pi-lead`**, with `skills: []` until step 5. Its git grant is checked for form and counts for
+  dominance, but does nothing until the git route (step 4).
+- **Site config:** `MAX_AGENTS=6`; `GITHUB_REPOS`, which nothing reads until step 4.
+- **Implementation choices (mine):**
+  - The Telegram `channel` is a dimension too: like `notify`, it reaches the operator. So a pi profile
+    can't spawn a ZeroClaw one.
+  - `operator` is a reserved name. An agent with that name would own every agent the operator spawned.
+  - `--as A notify` puts `A: ` before the text, so a message from an agent can't pass for one from the
+    operator's own tools.
+  - Control patterns compare by what they name: `lead-*` dominates `lead-impl-*` and `lead-x`.
+  - A live agent is a directory holding `profile`. A spawn that failed part-way counts towards
+    `spawn_max` and `MAX_AGENTS` until it is destroyed; the refusal lists it.
+  - `--as` spawns run one at a time (`$AP_HOME/spawn.lock`, waited for up to 5 minutes), so two can't both
+    pass a limit. Each also holds the caller's agent lock, so it and a destroy of the caller exclude each
+    other.
+  - destroy takes the lock of, and marks, every agent in the tree, top-down, before it removes any. If a
+    lock is held it stops with nothing removed; the marks stay, so the tree can't act until a rerun.
+  - With `--as`, `status --json` lists what the control grants name whether or not the caller dominates
+    it; `run` and `destroy` check dominance. `--as` takes only `status --json`.
+  - Refusals by policy exit 3, with `agentctl: refused:`. Usage and name errors keep exit 1 or 2; a
+    name over 31 characters is a name error.
+  - `--keep-workspace` keeps only the named agent's workspace; what it owns is removed in full.
+
 ## Open questions
 - **Broker transport:** how the gateway reaches a host service (a listener on a bridge address, firewalled
   to the gateway only, or a Unix socket mounted into the gateway). `TODO`: check agentgateway's support for
