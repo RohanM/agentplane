@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the unittest suites in tests/test_*.py and orchestration/tests/test_*.py in parallel, one test per job (ADR 0022).
 
-  python3 tests/runner.py [-v] [-j N] [PATTERN...]   PATTERN: substring of a test id, e.g. agentctl.Spawn
-    -j N   N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
+  python3 tests/runner.py [-v] [-j N] [--strict] [PATTERN...]   PATTERN: substring of a test id, e.g. agentctl.Spawn
+    -j N       N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
+    --strict   a skipped test is a failure (CI: a missing binary or tool must not pass unseen)
 
 Prints one line per test class (its time is the sum of its tests'), then the failures in full. Exits 1 if anything failed or nothing ran.
 Longest first: each test's time is kept in tmp/test-cache/durations.json (gitignored), and the slowest start
@@ -85,7 +86,8 @@ def schedule(tests, durations):
 
 def main(argv):
     verbose = "-v" in argv
-    argv = [a for a in argv if a != "-v"]
+    strict = "--strict" in argv
+    argv = [a for a in argv if a not in ("-v", "--strict")]
     jobs = os.environ.get("AP_TEST_JOBS", "")
     if "-j" in argv:
         i = argv.index("-j")
@@ -111,10 +113,10 @@ def main(argv):
     for (cid, _), r in zip(tests, per_test):
         by_class.setdefault(cid, []).append(r)
     results = [merge(cid, rs) for cid, rs in by_class.items()]
-    failed = [r for r in results if not r["ok"]]
+    failed = [r for r in results if not r["ok"] or (strict and r["skipped"])]
     total = sum(r["run"] for r in results)
     for r in results:
-        status = "ok  " if r["ok"] else "FAIL"
+        status = "FAIL" if r in failed else "ok  "
         extra = ""
         if r["skipped"]:
             extra += f", {len(r['skipped'])} skipped: {r['skipped'][0]}"
@@ -124,7 +126,7 @@ def main(argv):
         if verbose and r["ok"]:
             print(r["detail"])
     for r in failed:
-        print(f"\n======== {r['id']}\n{r['detail']}")
+        print(f"\n======== {r['id']}\n{r['detail'] or 'skipped (--strict): ' + '; '.join(dict.fromkeys(r['skipped']))}")
     print(f"  {total} tests in {len(results)} classes; {len(failed)} class(es) failed")
     return 1 if failed or total == 0 else 0
 

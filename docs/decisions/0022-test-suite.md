@@ -78,6 +78,10 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   `main`, committed or not; with `--all`, a PATTERN, or `BD_TEST_BIN` set; or when there's no `main` to
   compare with. Otherwise about 25 s. `orchestration/` is frozen until ADR 0032 retires it, so they
   rarely need to run. Run `tests/run.sh --all` before merging to `main`.
+  Amended 2026-12-19 (ADR 0032, the required check): `--strict` makes a skipped test a failure. CI
+  (`.github/workflows/checks.yml`) runs `tests/run.sh --all --strict` on GitHub's `ubuntu-24.04` runner,
+  as its non-root user, so a failed download of the pinned binaries, a missing tool or a run as root
+  fails the check rather than passing it with tests skipped.
 
 ## Consequences
 - Run `tests/run.sh` before committing (CLAUDE.md). A dev agent can run it in the sandbox (step 2 of the

@@ -1,0 +1,37 @@
+# The required check on main (ADR 0032, "Git and GitHub"): tests/run.sh, the suite of ADR 0022.
+# The ruleset on main requires the status check named "tests" (this job).
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # every push to main gets its run
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # What run.sh needs beyond the runner image: shellcheck and PyYAML (it exits without them), and jq
+      # (test_tasks_setup skips without it). git, curl, tar and sha256sum are in the image.
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck python3-yaml jq
+
+      # run.sh downloads the agentgateway and bd releases pinned in versions.env and checks their sha256.
+      # --all: the tracker tests too (CLAUDE.md: --all before merging to main). --strict: any skipped
+      # test fails the run, so a failed download or a missing tool can't pass unseen.
+      - name: tests/run.sh --all --strict
+        run: tests/run.sh --all --strict

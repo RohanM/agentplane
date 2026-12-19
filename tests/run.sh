@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
-#   tests/run.sh [--all] [--offline] [-v] [-j N] [PATTERN...]
+#   tests/run.sh [--all] [--offline] [--strict] [-v] [-j N] [PATTERN...]
 #     --all       also run the tracker tests (real bd, ~55 s) when nothing they cover changed since main
+#     --strict    a skipped test fails the run (CI, .github/workflows/checks.yml: a failed download fails)
 #     --offline   don't download the pinned agentgateway and bd binaries (their tests are skipped unless cached)
 #     -v          more output from the unit tests
 #     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
@@ -23,7 +24,7 @@ while (( $# )); do
   case "$1" in
     --offline) OFFLINE=1 ;;
     --all) ALL=1 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     -j) args+=("$1" "${2:-}"); shift ;;
     -*) args+=("$1") ;;
     *) PATTERNS=1; args+=("$1") ;;
