@@ -1173,6 +1173,31 @@ class AsAgent(PolicyCase):
                 self.assertRegex(p.stderr, "invalid name|reserved name")
         self.assertFalse([c for c in self.ap.calls(m) if c.prog in ("docker", "sudo")])
 
+    def agent_files(self):
+        """Every file under the agents' directory but the agent locks (made on first use, never removed)."""
+        return sorted(str(f.relative_to(self.ap.agents)) for f in self.ap.agents.rglob("*")
+                      if not f.name.endswith(".lock"))
+
+    def test_no_spawn_onto_a_leftover_directory(self):
+        # A kept workspace (destroy --keep-workspace) or what a failed spawn left: an agent may not spawn onto
+        # it, which would let it read or wipe the files and take them over. The operator still may.
+        self.spawn("pi-web", "lead-kept")
+        (self.ap.agents / "lead-kept" / "workspace" / "secret").write_text("the operator's")
+        self.ap.run("destroy", "lead-kept", "--keep-workspace", check=True)
+        failed = self.ap.agents / "lead-half"
+        (failed / "workspace").mkdir(parents=True)
+        (failed / "owner").write_text("operator\n")
+        for suffix in ("kept", "half"):
+            with self.subTest(suffix=suffix):
+                before = self.agent_files()
+                self.refused("--as", "lead", "spawn", "pi-dev", suffix,
+                             match=f"lead-{suffix} is left from an earlier agent")
+                self.assertEqual(self.agent_files(), before)
+        self.assertEqual((self.ap.agents / "lead-kept" / "workspace" / "secret").read_text(), "the operator's")
+        self.assertEqual((failed / "owner").read_text(), "operator\n")
+        p = self.ap.run("spawn", "pi-dev", "lead-kept", check=True)
+        self.assertIn("reusing the kept workspace", p.stdout)
+
     def test_bundles_in_and_out_of_itself(self):
         m = self.ap.mark()
         self.ap.run("--as", "lead", "bundle-in", "lead", "repo", stdin=b"bundle", check=True)

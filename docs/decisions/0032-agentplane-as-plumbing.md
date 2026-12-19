@@ -390,6 +390,9 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   - Refusals by policy exit 3, with `agentctl: refused:`. Usage and name errors keep exit 1 or 2; a
     name over 31 characters is a name error.
   - `--keep-workspace` keeps only the named agent's workspace; what it owns is removed in full.
+  - An `--as` spawn is refused onto any agent directory that exists (a kept workspace, or what a failed spawn
+    left): it would read or wipe files its caller never owned, and record the caller as their owner. Only the
+    operator's spawn reuses one (fixed 2026-12-19).
 
 ## Built (2026-12-19): step 4, GitHub through the gateway
 The GitHub plan's stages 1 and 2 (`docs/plans/github-stand-in-tokens.md`), with "Git and GitHub" above

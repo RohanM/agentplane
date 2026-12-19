@@ -35,6 +35,10 @@ cmd_spawn() {
   agent_lock "$name"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
+  # A directory without a token is a kept workspace or a failed spawn. Only the operator's spawn reuses it: an
+  # agent's would read or wipe files it never owned, and record itself as their owner (ADR 0032).
+  [[ -z "$AS" || ! ( -e "$dir" || -L "$dir" ) ]] \
+    || refuse "$name is left from an earlier agent (a kept workspace or a failed spawn); only the operator may spawn onto it or destroy it"
   for k in zeroclaw pi; do
     c=$(agent_container "$name" "$k")
     ! docker container inspect "$c" >/dev/null 2>&1 || die "container $c already exists (agentctl destroy $name)"
