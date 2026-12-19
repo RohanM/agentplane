@@ -161,7 +161,10 @@ repo; the org audit log, if the repo is in an org.
   works through the gateway, push is refused (403), a direct clone with the stand-in from `web` fails.
 
 ## Open questions for the operator
-1. App (recommended), machine user, or the operator's own fine-grained PAT.
-2. Merge policy: who approves (operator, a reviewer App, or no approvals with checks only).
-3. Per-agent branch prefixes: accept the gap, or try body inspection.
-4. Which repos and owners go in the site config first.
+Answered 2026-12-19; ADR 0032's "Decisions for implementation" has the detail and wins over this plan
+where they differ.
+1. A GitHub App.
+2. No required approvals: checks only, and an agent with a `merge` grant merges the reviewed `sha`.
+3. Accept the gap. agentplane enforces repos and levels (read, push, merge) only; body inspection is
+   dropped, and the REST write list becomes a coarse mapping by level.
+4. `agentplane=RohanM/agentplane` only, granted to `pi-lead` alone.

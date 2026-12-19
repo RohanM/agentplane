@@ -1,6 +1,7 @@
 # 0032: agentplane as plumbing: primitives and capabilities, with workflows in skills
 
-Date: 2026-12-16 · Status: proposed. **Amends 0028** (the
+Date: 2026-12-16 · Status: **accepted for steps 0–5** of the order of work (2026-12-19, with the decisions in
+"Decisions for implementation" below); messages and triggers stay proposed. **Amends 0028** (the
 boundary becomes platform vs skills). **Reframes 0026 and 0030**: orchestrate, review and merge become the
 first workflow to be rebuilt as a skill. **Replaces** architecture.md §5 Phase 7's "gateway-mediated
 spawning" sketch.
@@ -68,8 +69,9 @@ is a workflow and belongs in a skill. A feature request is first sorted: primiti
    to be woken besides Telegram.
 5. **Ownership and control.** Every agent has an **owner**: the agent that spawned it, or the operator.
    An owner may control (run, destroy, send-in, fetch-out) what it owns. Other agents may control it only
-   through a `control` grant that names it (below). When an owner is destroyed, what it owned passes to
-   the operator, as orphaned processes pass to init; nothing is destroyed with it. Ownership is a record,
+   through a `control` grant that names it (below). When an owner is destroyed, everything it owns is
+   destroyed with it, depth-first (amended 2026-12-19; this first said orphans pass to the operator, as
+   orphaned processes pass to init). Ownership is a record,
    not a group: there are no accounts, and no tree is enforced. Per-agent budgets (ADR 0015) stay as they
    are. **Labels** (tags set at spawn, inherited by what an agent spawns) are for later: summed cost and
    stopping a group without `kill-all`. A group concept (accounts) waits until a budget has to be enforced
@@ -125,8 +127,9 @@ The operator stays unrestricted: `sudo -u agentplane agentctl` keeps every subco
 ### Where things run
 - **The broker** is a host service under its own system user, allowed by sudoers to run only
   `agentctl`'s agent-facing subcommands as `agentplane`. It is not a container: it needs `agentctl`, and
-  the Docker socket is never mounted into a container (CLAUDE.md invariant). It keeps the mailboxes,
-  triggers and the ownership record in SQLite under `/var/lib/agentplane/broker/`.
+  the Docker socket is never mounted into a container (CLAUDE.md invariant). It keeps run jobs, and later
+  the mailboxes and triggers, in SQLite under `/var/lib/agentplane/broker/`. The ownership record is a
+  file in the agent's directory, kept by `agentctl` (see "Decisions for implementation").
 - **Identity:** the gateway authenticates the agent's key and passes the agent's name to the broker in a
   header it sets itself (and strips from the request). The broker accepts calls only from the gateway and
   trusts no other source of identity.
@@ -183,17 +186,152 @@ that want it; agentplane doesn't depend on it.
 5. Port orchestrate, with review and merge, to a skill using 3 and 4.
 6. Messages, then triggers.
 
+## Decisions for implementation (operator, 2026-12-19)
+Settled with the operator before building, one by one. Where a line says "(mine)", it's an implementation
+choice made without them, recorded so it can be overruled. These decisions win over the sections above
+where they differ.
+
+### Scope and order of this round
+0. **The Claude token moves into the gateway first** (`docs/plans/claude-token-in-gateway.md`, ADR 0034).
+   Once agents spawn Claude-enabled agents, each child would otherwise hold the real token. With it in the
+   gateway, spawning hands out no secret, and the git route reuses the same injection pattern.
+1. **Memory:** the caps below start conservative, `TODO: measure under load` (a pi-dev agent running
+   `tests/run.sh`, read with `agentctl ps`), then retune.
+2. **Grants, ownership, `--as`, naming and destroy cascade** in `render.py` and `agentctl`.
+3. **The broker and the lifecycle MCP tools**, with the `pi-lead` profile.
+4. **The git route**: the GitHub plan's stages 1 and 2 (git, and REST by level), the `merge` grant, and an
+   Actions workflow.
+5. **The orchestrate skill** (review and merge included) for `pi-lead`.
+
+Messages and triggers (step 6) are a later pass, specified when a skill needs them. Until then
+`render.py` refuses the `message` and `triggers` grants, as it refuses `mcp_tools` until MCP backends exist.
+
+### The first spawner: `pi-lead`
+A new profile, driven by the operator with `agentctl run pi-lead < issue.md`, as `orchestrate` is today:
+```yaml
+kind: pi
+network: web
+memory: 2g
+pids: 1024
+claude_code: {enabled: true, model: claude-opus-5-5}
+budget: {usd_per_day: 300, tokens_per_day: 500000000}   # must dominate pi-claude's
+skills: [orchestrate]
+grants:
+  spawn: [pi-dev, pi-claude]   # implementer, Claude reviewer (ADR 0030)
+  spawn_max: 3
+  git: {agentplane: merge}
+  notify: true
+```
+Only `pi-lead` holds a git grant. Its children get the repo with `send-in` and hand work back with
+`fetch-out`; `pi-lead` pushes, opens the pull request and merges. A Telegram coordinator comes later, as
+grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills, ADR 0033).
+
+### Grants and the no-escalation rule
+- Keys: `spawn`, `spawn_max`, `control`, `git`, `notify` (and later `message`, `triggers`). The profile
+  schema stays closed: an unknown key is an error.
+- **`spawn_max`** (required with `spawn`): the most live agents this agent may own at once.
+- **Git levels:** none < read < push < **merge**. `merge` adds the merge call on that repo.
+- **Dimensions** as in the table above, plus `spawn_max` (≤) and git's `merge` level. "Claude token" reads
+  as "Claude access" (`claude_code.enabled`) once the token is in the gateway. **Skills are not a
+  dimension** (mine): a skill is instructions, not power.
+- **No cycles in the spawn graph:** `render.py` refuses a profile that can reach itself through `spawn`
+  lists, a self-loop included. Workers can still have subagents (A spawns B spawns C); depth is finite and
+  the total is bounded by the `spawn_max` values along each path.
+
+### Limits
+- **Per agent:** `spawn_max`. At the limit, spawn is refused with the agent's live children and their
+  ages, so a skill can see what to destroy.
+- **Per host:** `MAX_AGENTS` in the site config, 6 to start (`TODO: measure`). It counts every live agent,
+  the operator's included, and refuses only spawns by agents.
+- No cap on Claude-enabled agents of its own yet: with one spawner, `spawn_max` bounds it.
+- The operator stays unrestricted.
+
+### Ownership, lifetimes, names
+- **The record** (mine): `agents/<name>/owner`, holding the owner's name or `operator`, written by spawn
+  beside `profile` and `kind`. `agentctl` reads it for policy and the cascade; the broker keeps no copy.
+- **Destroy cascades,** depth-first, children before their owner, for the operator too: `agentctl destroy
+  pi-lead` also destroys its children, and prints what it is about to remove. Work nobody fetched is
+  lost, so skills fetch before they destroy. `kill-all` is unchanged: it stops, and destroys nothing.
+  Implementation notes (mine): destroy first marks the agent as being destroyed, and `--as` calls from a
+  marked agent are refused, so a child can't spawn while its owner is going. Each child's `agent_lock` is
+  taken in turn; if one is held, the destroy stops there and says so, and rerunning it continues.
+- **No expiry.** Skills clean up after themselves. An idle timeout is a later grant, if leaks appear.
+- **Names:** an agent gives a suffix and `agentctl --as` builds `<caller>-<suffix>` (`lead` spawns
+  `impl`: `lead-impl`). Over 31 characters is refused. Names the operator gives are used as given. So
+  `control: [lead-*]` names a whole subtree.
+
+### What agents can see and do
+- **MCP tools** on the gateway's `:3000` route, one per `agentctl` subcommand (mine): `spawn`, `run`,
+  `result`, `status`, `destroy`, `send-in`, `fetch-out`, and `notify` with the grant. Not offered: `logs`
+  (the next to add if debugging children is hard), `push`/`pull`, and the operator's commands (`recreate`,
+  `attach`, `diag`, `ps`, `kill-all`, `resume`, `up`, `down`, `reload`).
+- **`status`** shows the caller, what it owns at any depth, and what its `control` grants name. Nothing
+  else. `status --json` gains `owner` and `grants` (schema 1 additions; `labels` later).
+- **`run` returns at once** (mine): the broker starts `agentctl --as <caller> run <agent> [--in <repo>]`
+  with the input on stdin, stores the output in a job, and returns its id; `result(job)` gives state and
+  output, size-capped. One running job per target agent; input size-limited.
+- **`send-in` and `fetch-out` stay inside the broker** (mine): `bundle-out <caller> <repo> | bundle-in
+  <child> <repo>`, and the reverse. The model never handles the bytes; they arrive as quarantine refs
+  (ADR 0020).
+- **The operator is not told about each spawn or destroy.** The broker logs every call to the journal
+  (caller, tool, arguments, outcome, refusals included); `status` shows owners. Skills report outcomes
+  through `notify`.
+
+### The broker (mine, unless noted)
+- A stdlib Python service (`http.server`, `sqlite3`), so no new pin, under the system user
+  `agentplane-broker`. State in `/var/lib/agentplane/broker/broker.db`.
+- sudoers lets that user run only `agentctl --as <name> <agent-facing subcommand> …`, as an anchored
+  regex like the existing unit rule. The operator's rule is unchanged.
+- `agentctl` subcommands accept `--as <agent>` (a validated name). Without it the caller is the operator.
+  With it, `agentctl` checks the caller's grants, ownership and `spawn_max`, and refuses calls from an
+  agent being destroyed or after `kill-all`.
+- **Transport**: settled by a prototype against the pinned agentgateway (a Unix socket mounted into the
+  gateway if supported, otherwise a bridge listener firewalled to the gateway).
+
+### Git and GitHub
+- **The boundary** (operator): agentplane enforces which repos an agent reaches and at what level (read,
+  push, merge). Everything finer (branches, approvals, required checks, races between agents) is GitHub's.
+  A gap below that line is fixed with a GitHub setting or a separate repo, not with a parser in the
+  gateway. So the GitHub plan's ref-name body inspection is dropped, and its REST allowlist becomes a
+  coarse mapping: read is GET on the repo (plus `user`, `rate_limit`, `meta`); push adds creating and
+  updating pull requests and comments; merge adds `PUT /repos/<owner>/<repo>/pulls/<n>/merge`. GraphQL
+  stays refused until the plan's stage 3, so skills use `gh api` REST calls.
+- **Credential: a GitHub App** (operator), with 1-hour installation tokens minted by `agentctl
+  github-token` on a timer, as in the plan. Permissions: contents and pull requests read-write, metadata
+  read, **no `workflows`**.
+- **Merge policy: checks only, no required approvals** (operator). `pi-lead`'s skill has a Claude reviewer
+  check the branch (ADR 0030), then merges through the `merge` grant, passing the reviewed commit as
+  `sha`, so GitHub refuses the merge if the branch moved after review.
+- **Rulesets on `main`:** require a pull request and the required check, block force pushes and deletion,
+  0 approvals, no bypass for the App. Branches outside `agents/**` may be created or updated only by the
+  operator. The App may not create or delete tags.
+- **Per-agent branch prefixes are not enforced** (operator): any agent with push on a repo can overwrite
+  another's `agents/**` branch there. Merging only the reviewed `sha` keeps that from reaching `main`. In
+  this round only `pi-lead`'s tree pushes.
+- **The required check:** an Actions workflow running `tests/run.sh`, installing shellcheck, python3-yaml
+  and the agentgateway binary pinned in `versions.env`.
+- **Site config:** `GITHUB_REPOS="agentplane=RohanM/agentplane"` (short name used in grants = owner/repo),
+  `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`. Only `agentplane` to start.
+- **ADR 0030's accepted risk moves further:** an agent-reviewed, CI-checked commit reaches `main` on GitHub
+  with no human in the loop. It reaches the operator's machine only when they pull and run `install.sh`.
+
+### The operator's part
+- Create the GitHub App (permissions above), install it on `RohanM/agentplane` only, put its private key at
+  `/etc/agentplane/secrets/github/app.pem` (root:agentplane 0640) and its ids in `site/site.env`.
+- Set the rulesets above on the repo.
+- Optionally, measure memory under load (step 1) so the caps can be retuned.
+
 ## Open questions
 - **Broker transport:** how the gateway reaches a host service (a listener on a bridge address, firewalled
   to the gateway only, or a Unix socket mounted into the gateway). `TODO`: check agentgateway's support for
-  Unix-socket backends.
+  Unix-socket backends; settled by a prototype in step 3.
 - **Group budgets (when labels land):** agentgateway budgets are per key. Can a budget be keyed on label
   metadata, so the gateway enforces a summed cap? `TODO`: check with the pinned binary. Otherwise the
   broker sums from the access log and refuses new spawns past the cap (soft). If neither works well, that
   is the signal to revisit accounts.
 - **Handing over ownership:** may an owner give an agent to another agent (a coordinator passing a worker
-  on), or only the operator? Not needed for the first skills.
-- **Git over the gateway:** `TODO`: check agentgateway proxies git's smart HTTP (streamed, large bodies,
-  long pushes) and that a CEL rule can tell upload-pack from receive-pack.
-- **GitHub credential:** a fine-grained personal token or a GitHub App (short-lived installation tokens,
-  per-repo, its own identity on commits). Decide when the git route is built.
+  on), or only the operator? With destroy cascading, it would also be how a child outlives its owner. Not
+  needed for the first skills.
+- **Git over the gateway:** checked natively with the pinned binary (GitHub plan, 2026-12-18). `TODO`: the
+  same under `runsc`, and against github.com itself.
+- ~~**GitHub credential**~~: a GitHub App (operator, 2026-12-19; above).
