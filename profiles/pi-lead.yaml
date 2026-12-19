@@ -20,5 +20,5 @@ skills: [orchestrate]      # ADR 0032 step 5: start it with `/skill:orchestrate 
 grants:                    # ADR 0032: what it may do through agentctl --as (the broker)
   spawn: [pi-dev, pi-claude]
   spawn_max: 3             # live children at once
-  git: {agentplane: merge} # does nothing until the git route (ADR 0032 step 4); repo names from GITHUB_REPOS
+  git: {agentplane: merge} # GitHub through the gateway (ADR 0032 step 4); repo names from GITHUB_REPOS (site.env)
   notify: true             # agentctl notify to the operator (ADR 0029)

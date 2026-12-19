@@ -90,5 +90,6 @@ cmd_diag() {
     done
     for p in 4000 4100 3000; do
       echo "gateway:$p -> HTTP $(curl -s -m5 -o /dev/null -w "%{http_code}" "http://gateway:$p/")"
-    done'
+    done
+    echo "gateway:4200 -> HTTP $(curl -sk -m5 -o /dev/null -w "%{http_code}" "https://gateway:4200/") (TLS; 401 without a git grant)"'
 }

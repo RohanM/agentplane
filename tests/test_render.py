@@ -58,10 +58,10 @@ class Profiles(RenderCase):
         self.assertEqual(out.splitlines(), [
             "P_KIND=pi", "P_NETWORK=web", "P_MEMORY=2g", "P_PIDS=1024", "P_MODEL=deepseek-v4.1-flash",
             "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me",
-            "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false"])
+            "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false", "P_GIT="])
         out = self.call(self.render.cmd_profile, PROFILES / "pi-lead.yaml")
-        self.assertEqual(out.splitlines()[-4:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
-                                                 "P_NOTIFY=true"])
+        self.assertEqual(out.splitlines()[-5:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
+                                                 "P_NOTIFY=true", "P_GIT=agentplane=merge"])
         out = self.call(self.render.cmd_profile, PROFILES / "web.yaml")
         self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
         self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
@@ -273,6 +273,10 @@ class Grants(RenderCase):
         for grants, match in cases:
             with self.subTest(grants=grants):
                 self.dies(self.render.load_profile, self.profile("p", grants=grants), match=match)
+        # ADR 0032 step 4: what an agent with a git grant gets is in the pi image only
+        self.dies(self.render.load_profile, self.profile("z", kind="zeroclaw", channel="telegram", network="web",
+                                                         grants={"git": {"agentplane": "read"}}),
+                  match="grants.git needs kind pi")
 
     def test_spawn_only_what_it_dominates(self):
         # The parent is GOOD (sealed, 1g, 512 pids, $5, no Claude, no grants) plus a spawn grant; the child
@@ -468,13 +472,16 @@ class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
     NOTIFY_KEY = token(99)
 
-    def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24"):
-        """cmd_gateway's last four arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029),
-        whether the gateway has the Claude token (ADR 0034), and the site's NET_MCP_SUBNET (ADR 0032)."""
+    REPOS = "agentplane=Acme/agent.plane tools=acme/tools"
+
+    def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24", repos=REPOS):
+        """cmd_gateway's last five arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029),
+        whether the gateway has the Claude token (ADR 0034), and the site's NET_MCP_SUBNET and GITHUB_REPOS
+        (ADR 0032)."""
         f = self.tmp / "notify_key"
         if not f.exists():
             f.write_text(self.NOTIFY_KEY)
-        return f, chat_id, claude, subnet
+        return f, chat_id, claude, subnet, repos
 
     def agent(self, name, profile, tok=None, token_file=True):
         d = self.tmp / "agents" / name
@@ -530,9 +537,9 @@ class Gateway(RenderCase):
             with self.subTest(key=bad):
                 self.write("bad_key", bad)
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                          self.tmp / "bad_key", "123456789", "yes", "172.30.30.0/24", match="token")
+                          self.tmp / "bad_key", "123456789", "yes", "172.30.30.0/24", self.REPOS, match="token")
         self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, self.tmp / "nope",
-                  "123456789", "yes", "172.30.30.0/24")
+                  "123456789", "yes", "172.30.30.0/24", self.REPOS)
 
     def test_keys_models_and_budgets_per_profile(self):
         toks = {n: token(i + 1) for i, n in enumerate(("aa", "bb", "cc", "dd"))}
@@ -689,11 +696,119 @@ class Gateway(RenderCase):
         _, cfg = self.gateway()
         self.assertEqual([k["metadata"]["user"] for k in cfg["gateways"]["telegram"]["apiKey"]["keys"]], ["one"])
 
+    def github(self, cfg):
+        """The GitHub listener's keys by user, and its rules."""
+        gw = cfg["gateways"]["github"]
+        keys = {}
+        for k in gw["apiKey"]["keys"]:
+            keys.setdefault(k["metadata"]["user"], []).append(k["key"])
+        return keys, gw["authorization"]["rules"]
+
+    def git_profiles(self, **grants):
+        """A profiles dir with PROFILES' profiles plus g-<name>, kind pi with grants.git = each value."""
+        profiles = self.tmp / "profiles"
+        if not profiles.exists():
+            shutil.copytree(PROFILES, profiles)
+        for name, git in grants.items():
+            (profiles / f"g-{name}.yaml").write_text(yaml.safe_dump(variant(grants={"git": git})))
+        return profiles
+
+    def test_github_listener(self):
+        # ADR 0032 step 4: TLS on 4200 with agentctl's certificate; only agents with a git grant hold a key,
+        # in both forms (gh's token, git's Basic x-access-token); deny-all first; one rule per agent and repo
+        lead, other = token(1), token(2)
+        self.agent("lead", "pi-lead", lead)
+        self.agent("aa", "pi-web", other)
+        _, cfg = self.gateway()
+        gw = cfg["gateways"]["github"]
+        self.assertEqual(gw["port"], 4200)
+        self.assertEqual(gw["tls"], {"cert": "/data/tls/gateway.crt", "key": "/data/tls/gateway.key"})
+        self.assertEqual(gw["apiKey"]["mode"], "strict")
+        keys, rules = self.github(cfg)
+        self.assertEqual(keys, {"lead": [base64.b64encode(f"x-access-token:{lead}".encode()).decode(), lead]})
+        self.assertEqual(rules[0], "false")
+        self.assertEqual(len(rules), 2)
+        self.assertTrue(rules[1].startswith('apiKey.user == "lead" && !request.path.matches("/[.][.]?(/|$)") && ('))
+        self.assertIn("(?i:Acme/agent[.]plane)", rules[1])
+        for rule in rules:                                 # no escapes to get wrong between YAML, JSON and CEL
+            self.assertNotIn("\\", rule)
+        # the routes: git to github.com, REST to api.github.com without /api/v3, each with the gateway's file
+        routes = {r["name"]: r for r in cfg["routes"] if "github" in r["gateways"]}
+        self.assertEqual(sorted(routes), ["github-api", "github-git"])
+        for r in routes.values():
+            self.assertEqual(r["gateways"], ["github"])
+        git, api = routes["github-git"], routes["github-api"]
+        self.assertEqual(git["backends"], [{"host": "github.com:443", "policies": {"backendTLS": {}}}])
+        self.assertEqual(api["backends"], [{"host": "api.github.com:443", "policies": {"backendTLS": {}}}])
+        self.assertEqual(git["policies"]["backendAuth"]["key"], {
+            "value": {"file": "/tmp/github/git_basic"}, "location": {"header": {"name": "authorization", "prefix": "Basic "}}})
+        self.assertEqual(api["policies"]["backendAuth"]["key"], {
+            "value": {"file": "/tmp/github/api_token"}, "location": {"header": {"name": "authorization", "prefix": "Bearer "}}})
+        self.assertEqual(api["policies"]["urlRewrite"], {"authority": {"full": "api.github.com"}, "path": {"prefix": "/"}})
+        self.assertEqual(api["matches"], [{"path": {"pathPrefix": "/api/v3/"}}])
+        # no agent token on any other GitHub line, and no listener but github routes to GitHub
+        self.assertEqual([r["name"] for r in cfg["routes"] if "github.com" in json.dumps(r)], ["github-git", "github-api"])
+
+    def test_github_no_grants_is_deny_all(self):
+        self.agent("aa", "pi-web")
+        _, cfg = self.gateway()
+        self.assertEqual(self.github(cfg), ({}, ["false"]))
+        (self.tmp / "agents" / "aa" / "profile").write_text("pi-lead\n")
+        cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                                       *self.notify_args(repos="agentplane=acme/agentplane")))
+        self.assertEqual(len(self.github(cfg)[1]), 2)
+
+    def test_github_rules_per_level(self):
+        # Each level allows its requests and the levels' before it; the native test (test_gateway_validate
+        # GitHubRoute) checks what the gateway does with them.
+        profiles = self.git_profiles(r={"agentplane": "read"}, p={"agentplane": "push"},
+                                     m={"agentplane": "merge", "tools": "read"})
+        for name in "rpm":
+            self.agent(name, f"g-{name}", token(ord(name)))
+        cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles,
+                                       *self.notify_args()))
+        keys, rules = self.github(cfg)
+        self.assertEqual(sorted(keys), ["m", "p", "r"])
+        by = {}
+        for rule in rules[1:]:
+            by.setdefault(rule.split('"')[1], []).append(rule)
+        self.assertEqual({n: len(r) for n, r in by.items()}, {"m": 2, "p": 1, "r": 1})
+        read, push = by["r"][0], by["p"][0]
+        merge, tools = sorted(by["m"], key=lambda r: "tools" in r)
+        self.assertIn("git-upload-pack", read)
+        self.assertIn('request.uri.matches("^[^?]*[?]service=git-upload-pack$")', read)
+        for absent in ("git-receive-pack", '"POST" && request.path.matches("^/api/v3/', "PATCH", "PUT", "/merge"):
+            self.assertNotIn(absent, read)
+        self.assertIn("git-receive-pack", push)
+        self.assertIn('request.method == "POST" && request.path.matches("^/api/v3/repos/(?i:Acme/agent[.]plane)/pulls$")', push)
+        self.assertNotIn("/merge", push)
+        self.assertIn('request.method == "PUT" && request.path.matches("^/api/v3/repos/(?i:Acme/agent[.]plane)/pulls/[0-9]+/merge$")', merge)
+        self.assertTrue(read in tools.replace("acme/tools", "Acme/agent[.]plane").replace('"m"', '"r"'))
+        self.assertNotIn("graphql", json.dumps(rules))
+
+    def test_github_repos_checked(self):
+        # a grant on a repo GITHUB_REPOS doesn't map is refused, like a bad map
+        profiles = self.git_profiles(x={"other": "read"})
+        self.agent("x", "g-x")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args(),
+                  match=r"agent x's profile g-x grants git on other, which isn't in GITHUB_REPOS")
+        shutil.rmtree(self.tmp / "agents" / "x")
+        self.agent("lead", "pi-lead")
+        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(repos=""),
+                  match="grants git on agentplane, which isn't in GITHUB_REPOS")
+        for bad in ("agentplane", "agentplane=acme", "agentplane=acme/", "Agentplane=acme/x", "a=-acme/x",
+                    "a=acme/x/y", "a=acme/..", "a=acme/.", "a=ac me/x", "a=acme/x a=acme/y", "a=acme/x;rm",
+                    "a=acme/" + "x" * 101):
+            with self.subTest(repos=bad):
+                self.dies(self.render.github_repos, bad, match="GITHUB_REPOS")
+        self.assertEqual(self.render.github_repos(" a=acme/x.y  b=Acme-2/_z \n"), {"a": "acme/x.y", "b": "Acme-2/_z"})
+
     def test_placeholder_rules(self):
         base = self.TEMPLATE.read_text()
         # each placeholder on exactly one non-comment line
         for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@",
-                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@", "@BROKER_URL@"):
+                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@", "@BROKER_URL@", "@GITHUB_KEYS@",
+                   "@GITHUB_RULES@"):
             with self.subTest(placeholder=ph, case="missing"):
                 t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
                                                    if ph not in l or l.lstrip().startswith("#")) + "\n")
@@ -949,6 +1064,42 @@ class NotifyBody(unittest.TestCase):
         p = self.body(b"hi", chat_id="0")
         self.assertEqual(p.returncode, 1)
         self.assertIn(b"TELEGRAM_USER_ID", p.stderr)
+
+
+class GitHubToken(unittest.TestCase):
+    """render.py github-request and github-creds (agentctl github-token, ADR 0032 step 4), through the CLI."""
+
+    def run_cmd(self, *args, stdin=""):
+        return subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), *args],
+                              input=stdin, capture_output=True, text=True)
+
+    def test_request(self):
+        p = self.run_cmd("github-request", "agentplane=Acme/agentplane tools=acme/tools t2=acme/tools")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), {"repositories": ["agentplane", "tools"], "permissions": {
+            "contents": "write", "pull_requests": "write", "metadata": "read"}})
+        for repos, match in (("", "empty"), ("a=acme/x b=other/y", "several owners"), ("a=acme", "GITHUB_REPOS")):
+            with self.subTest(repos=repos):
+                p = self.run_cmd("github-request", repos)
+                self.assertEqual((p.returncode, p.stdout), (1, ""))
+                self.assertIn(match, p.stderr)
+
+    def test_creds(self):
+        tok = "ghs_" + "A1b2" * 9
+        p = self.run_cmd("github-creds", stdin=json.dumps({"token": tok, "expires_at": "2026-12-19T12:00:00Z"}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, f"{tok}\n{base64.b64encode(f'x-access-token:{tok}'.encode()).decode()}\n")
+        for answer, match in ((json.dumps({"message": "Bad credentials\x1b[31m"}), "it said: Bad credentials[31m"),
+                              (json.dumps({"token": "ghp_" + "x" * 36}), "no installation token"),
+                              (json.dumps({"token": tok + "\nx"}), "no installation token"),
+                              (json.dumps({"token": 5}), "no installation token"),
+                              ("[1]", "no installation token"), ("<html>", "it said: <html>"),
+                              ("", "it said: (nothing)")):
+            with self.subTest(answer=answer):
+                p = self.run_cmd("github-creds", stdin=answer)
+                self.assertEqual((p.returncode, p.stdout), (1, ""))
+                self.assertIn(match, p.stderr)
+                self.assertNotIn(tok, p.stderr)
 
 
 class Cli(unittest.TestCase):

@@ -3,12 +3,15 @@
 tests/run.sh finds or downloads the binary (versions.env pins it) and passes it in AGENTGATEWAY_BIN; without
 it these tests are skipped. The binary runs natively, offline, on a config rendered from fake agents.
 """
+import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,17 @@ CHAT_ID = "123456789"
 MCP_SUBNET = "172.30.30.0/24"
 CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
 PLACEHOLDER = "sk-ant-oat01-agentplane-placeholder-not-a-token"   # images/pi/Dockerfile
+GITHUB_REPOS = "agentplane=acme/agentplane tools=acme/tools"
+GITHUB_TOKEN = "ghs_" + "R" * 36            # the App's installation token, as the gateway reads it from its files
+
+
+def gateway_tls(gw_dir):
+    """The gateway's certificate and CA as agentctl makes them (lib/agentctl/github.sh ensure_gateway_tls), in
+    gw_dir/tls; returns that path."""
+    subprocess.run(["bash", "-c", 'set -euo pipefail; die() { echo "$*" >&2; exit 1; }; say() { :; }; '
+                    f'GW_DIR={gw_dir}; SECRETS=/nonexistent; source "$1"; ensure_gateway_tls', "_",
+                    str(REPO / "lib" / "agentctl" / "github.sh")], check=True, timeout=60)
+    return Path(gw_dir) / "tls"
 
 
 def pinned_sha256():
@@ -54,25 +68,35 @@ class AgwCase(unittest.TestCase):
         self.key.write_text("fake-key\n")
         self.claude = self.tmp / "claude_oauth_token"
         self.claude.write_text(CLAUDE_TOKEN)
+        # the GitHub token's files (the gateway's tmpfs, ADR 0032 step 4), and its certificate
+        self.github = self.tmp / "github"
+        self.github.mkdir()
+        (self.github / "api_token").write_text(GITHUB_TOKEN)
+        (self.github / "git_basic").write_text(base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode())
+        self.tls = gateway_tls(self.tmp)
 
-    def rendered(self, agents, raw=False, claude="yes"):
+    def rendered(self, agents, raw=False, claude="yes", profiles=PROFILES):
         d = self.tmp / "agents"
         d.mkdir()
+        self.tokens = {}
         for name, profile in agents:
             (d / name).mkdir()
             (d / name / "profile").write_text(profile + "\n")
-            (d / name / "token").write_text(token() + "\n")
+            self.tokens[name] = token()
+            (d / name / "token").write_text(self.tokens[name] + "\n")
         self.notify_key = token()
         (self.tmp / "notify_key").write_text(self.notify_key)
         p = subprocess.run(["python3", "-I", str(REPO / "bin" / "render.py"), "gateway",
-                            str(REPO / "gateway" / "config.template.yaml"), str(d), str(PROFILES),
-                            str(self.tmp / "notify_key"), CHAT_ID, claude, MCP_SUBNET],
+                            str(REPO / "gateway" / "config.template.yaml"), str(d), str(profiles),
+                            str(self.tmp / "notify_key"), CHAT_ID, claude, MCP_SUBNET, GITHUB_REPOS],
                            capture_output=True, text=True, check=True)
-        # Secret files the gateway reads at load time; /run/secrets doesn't exist here.
+        # Files the gateway reads at load time; /run/secrets, /tmp/github and /data don't exist here.
         text = (p.stdout.replace("/run/secrets/opencode_go_api_key", str(self.key))
-                .replace("/run/secrets/claude_oauth_token", str(self.claude)))
+                .replace("/run/secrets/claude_oauth_token", str(self.claude))
+                .replace("/tmp/github/", f"{self.github}/").replace("/data/tls/", f"{self.tls}/"))
         code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
-        self.assertFalse([l for l in code if "/run/secrets/" in l], "a new secret file: give the test a fake one")
+        self.assertFalse([l for l in code if re.search("/run/secrets/|/tmp/github/|/data/tls/", l)],
+                         "a new file the gateway reads: give the test a fake one")
         return p.stdout if raw else text
 
     def validate(self, text):
@@ -121,7 +145,7 @@ class GatewayValidate(AgwCase):
         bindir.mkdir()
         (bindir / "agentgateway").symlink_to(BIN)
         good = self.tmp / "good.yaml"
-        good.write_text(self.rendered([("a", "web"), ("b", "pi-claude")], raw=True))   # /run/secrets as rendered
+        good.write_text(self.rendered([("a", "web"), ("b", "pi-claude"), ("c", "pi-lead")], raw=True))   # as rendered
         bad = self.tmp / "bad.yaml"
         bad.write_text(good.read_text().replace("mode: strict", "mode: bogus", 1))
         env = {"PATH": f"{bindir}:/usr/bin:/bin"}
@@ -140,6 +164,14 @@ class GatewayValidate(AgwCase):
         self.assertNotEqual(p.returncode, 0)
         p = self.validate(text.replace("mode: strict", "mode: bogus", 1))
         self.assertNotEqual(p.returncode, 0)
+
+    def test_missing_github_token_file_is_refused(self):
+        # why images/gateway/gateway-start makes the files before the gateway starts
+        text = self.rendered([])
+        (self.github / "git_basic").unlink()
+        p = self.validate(text)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("git_basic", p.stdout + p.stderr)
 
 
 def free_port():
@@ -494,6 +526,309 @@ class BrokerRoute(AgwCase):
         self.assertEqual((self.tmp / "job.out").read_text(), "the answer\n")
         calls = [json.loads(c.read_text())["argv"] for c in sorted((self.tmp / "calls").glob("*.json"))]
         self.assertEqual(calls, [["--as", "lead", "run", "lead-impl", "--in", "web"]])
+
+
+class MockGitHub(BaseHTTPRequestHandler):
+    """github.com and api.github.com in one: git smart HTTP through `git http-backend` over ROOT (bare repos),
+    and a JSON echo for anything else. Records what reaches it (method, path, headers, repeats kept)."""
+    root = None
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def body(self):
+        if self.headers.get("Transfer-Encoding") == "chunked":
+            out = b""
+            while (size := int(self.rfile.readline().strip(), 16)):
+                out += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+            return out
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def handle_any(self):
+        body = self.body()
+        MockGitHub.seen.append((self.command, self.path, self.headers.items()))
+        path, _, query = self.path.partition("?")
+        if path.endswith(("/info/refs", "/git-upload-pack", "/git-receive-pack")):
+            env = {"GIT_PROJECT_ROOT": str(self.root), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
+                   "QUERY_STRING": query, "REQUEST_METHOD": self.command, "REMOTE_USER": "app",
+                   "CONTENT_TYPE": self.headers.get("Content-Type", ""), "PATH": "/usr/bin:/bin",
+                   "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                   "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""), "GIT_CONFIG_NOSYSTEM": "1",
+                   "HOME": str(self.root)}
+            out = subprocess.run(["git", "http-backend"], input=body, env=env, capture_output=True).stdout
+            head, _, out = out.partition(b"\r\n\r\n")
+            status, headers = 200, []
+            for line in head.decode().split("\r\n"):
+                k, _, v = line.partition(":")
+                if k.lower() == "status":
+                    status = int(v.split()[0])
+                else:
+                    headers.append((k, v.strip()))
+        else:
+            status, headers = 200, [("Content-Type", "application/json")]
+            out = json.dumps({"method": self.command, "path": self.path}).encode()
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+
+@unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
+class GitHubRoute(AgwCase):
+    """ADR 0032 step 4: the rendered GitHub listener and routes, run natively against a mock GitHub, with the
+    certificate agentctl makes. The listener's port and the backends change (the mock, without TLS); the keys,
+    rules, rewrites and credential files are as rendered. Then real git, configured as agentctl configures an
+    agent (github.sh GITHUB_AGENT_FLAGS)."""
+
+    def setUp(self):
+        super().setUp()
+        profiles = self.tmp / "profiles"
+        shutil.copytree(PROFILES, profiles)
+        base = yaml.safe_load((PROFILES / "pi-web.yaml").read_text())
+        for level in ("read", "push"):
+            (profiles / f"g-{level}.yaml").write_text(yaml.safe_dump({**base, "grants": {"git": {"agentplane": level}}}))
+        # lead: pi-lead, merge on agentplane; none: no git grant
+        cfg = yaml.safe_load(self.rendered([("r", "g-read"), ("p", "g-push"), ("lead", "pi-lead"), ("none", "pi-web")],
+                                           profiles=profiles))
+        self.root = self.tmp / "repos"
+        for repo in ("agentplane", "other", "agentplanex"):
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / "acme" / f"{repo}.git")], check=True)
+        seed = self.tmp / "seed"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(seed)]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+        (seed / "README").write_text("hello\n")
+        subprocess.run(git + ["add", "README"], check=True)
+        subprocess.run(git + ["commit", "-qm", "seed"], check=True)
+        for repo in ("agentplane", "other"):
+            subprocess.run(git + ["push", "-q", str(self.root / "acme" / f"{repo}.git"), "main"], check=True)
+        MockGitHub.root, MockGitHub.seen = self.root, []
+        mock = ThreadingHTTPServer(("127.0.0.1", 0), MockGitHub)
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        self.addCleanup(mock.server_close)
+        self.addCleanup(mock.shutdown)
+        listener = cfg["gateways"]["github"]
+        listener["port"] = self.port = free_port()
+        routes = [r for r in cfg["routes"] if r["gateways"] == ["github"]]
+        self.assertEqual([r["name"] for r in routes], ["github-git", "github-api"])
+        for r in routes:
+            self.assertEqual(r["backends"][0]["policies"], {"backendTLS": {}})
+            r["backends"] = [{"host": f"127.0.0.1:{mock.server_address[1]}"}]
+        test_cfg = {"config": {**{f"{k}Addr": f"127.0.0.1:{free_port()}" for k in ("admin", "readiness", "stats")},
+                               "logging": {"format": "json"}},
+                    "gateways": {"github": listener}, "routes": routes, "frontendPolicies": cfg["frontendPolicies"]}
+        (self.tmp / "github.yaml").write_text(yaml.safe_dump(test_cfg))
+        self.log = self.tmp / "agw.log"
+        log = open(self.log, "w")
+        self.addCleanup(log.close)
+        self.gw = subprocess.Popen([BIN, "-f", str(self.tmp / "github.yaml")], cwd=self.tmp, stdout=log,
+                                   stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin"})
+        self.addCleanup(self.gw.wait, 10)
+        self.addCleanup(self.gw.terminate)
+        self.ctx = ssl.create_default_context(cafile=str(self.tls / "ca" / "gateway-ca.pem"))
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.fail("the gateway didn't listen: " + self.log.read_text())
+
+    def request(self, method, path, agent=None, scheme="token", host="gateway"):
+        """The status of one request to the gateway as `host` (TLS name and Host), with agent's token in the form
+        gh (token) or git (basic) sends it."""
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ctx, timeout=10)
+        conn.sock = self.ctx.wrap_socket(socket.create_connection(("127.0.0.1", self.port), timeout=10),
+                                         server_hostname=host)
+        headers = {"host": f"{host}:{self.port}"}
+        if agent:
+            t = self.tokens[agent]
+            headers["authorization"] = {"token": f"token {t}", "bearer": f"Bearer {t}", "basic": "Basic " +
+                                        base64.b64encode(f"x-access-token:{t}".encode()).decode()}[scheme]
+        conn.request(method, path, body=b"{}" if method in ("POST", "PUT", "PATCH") else None, headers=headers)
+        status = conn.getresponse().status
+        conn.close()
+        return status
+
+    def test_levels(self):
+        refs = "/acme/agentplane.git/info/refs?service=git-"
+        api = "/api/v3/repos/acme/agentplane"
+        cases = [
+            # who, method, path, status
+            (None, "GET", refs + "upload-pack", 401),
+            ("none", "GET", refs + "upload-pack", 401),          # no git grant: no key here
+            ("none", "GET", api, 401),
+            ("r", "GET", refs + "upload-pack", 200),
+            ("r", "GET", "/acme/agentplane/info/refs?service=git-upload-pack", 200),
+            ("r", "GET", "/api/v3/repos/ACME/AgentPlane", 200),   # GitHub ignores case
+            ("r", "GET", refs + "receive-pack", 403),
+            ("r", "GET", refs + "receive-pack&x=?service=git-upload-pack", 403),
+            ("r", "POST", "/acme/agentplane.git/git-receive-pack", 403),
+            ("r", "GET", "/acme/other.git/info/refs?service=git-upload-pack", 403),
+            ("r", "GET", "/acme/agentplanex.git/info/refs?service=git-upload-pack", 403),
+            ("r", "GET", api, 200),
+            ("r", "GET", api + "/pulls?state=open", 200),
+            ("r", "GET", "/api/v3/user", 200),
+            ("r", "GET", "/api/v3/rate_limit", 200),
+            ("r", "GET", "/api/v3/meta", 200),
+            ("r", "GET", "/api/v3/repos/acme/other", 403),
+            ("r", "GET", "/api/v3/repos/acme/agentplanex", 403),
+            ("r", "GET", api + "/../../acme/other", 403),        # dot segments, sent as they are
+            ("r", "GET", api + "/%2e%2e/%2e%2e/acme/other", 403),
+            ("r", "GET", api + "/..%2f..%2facme/other", 403),
+            ("r", "GET", api + "/\\..\\other", 403),
+            ("r", "GET", "/api/v3/user/repos", 403),
+            ("r", "POST", api + "/pulls", 403),
+            ("r", "POST", "/api/graphql", 403),
+            ("r", "GET", "/api/graphql", 403),
+            ("p", "GET", refs + "receive-pack", 200),
+            ("p", "POST", api + "/pulls", 200),
+            ("p", "PATCH", api + "/pulls/12", 200),
+            ("p", "POST", api + "/issues/12/comments", 200),
+            ("p", "POST", api + "/pulls/12/comments", 200),
+            ("p", "PATCH", api + "/issues/comments/7", 200),
+            ("p", "PUT", api + "/pulls/12/merge", 403),
+            ("p", "DELETE", api + "/git/refs/heads/main", 403),
+            ("p", "PATCH", api, 403),                            # repo settings
+            ("p", "POST", "/api/v3/repos/acme/other/pulls", 403),
+            ("p", "POST", api + "/pulls/12/merge", 403),
+            ("lead", "PUT", api + "/pulls/12/merge", 200),
+            ("lead", "PUT", "/api/v3/repos/acme/other/pulls/12/merge", 403),
+            ("lead", "PUT", api + "/pulls/x/merge", 403),
+            ("lead", "DELETE", api, 403),
+            ("lead", "PUT", api + "/collaborators/someone", 403),
+        ]
+        for who, method, path, want in cases:
+            for scheme in ("token", "basic", "bearer") if who == "r" and want == 200 else ("token",):
+                with self.subTest(who=who, method=method, path=path, scheme=scheme):
+                    n = len(MockGitHub.seen)
+                    self.assertEqual(self.request(method, path, who, scheme), want)
+                    self.assertEqual(len(MockGitHub.seen), n + (want == 200), "a refused request reached GitHub")
+        # What GitHub saw: the gateway's credential alone (one Authorization), the real host, REST without
+        # /api/v3, and no agent token anywhere.
+        basic = "Basic " + base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode()
+        agent_values = {t for t in self.tokens.values()} | {base64.b64encode(f"x-access-token:{t}".encode()).decode()
+                                                            for t in self.tokens.values()}
+        for method, path, headers in MockGitHub.seen:
+            with self.subTest(seen=(method, path)):
+                auth = [v for k, v in headers if k.lower() == "authorization"]
+                host = [v for k, v in headers if k.lower() == "host"]
+                if path.startswith("/api/") or "/info/refs" not in path and "/git-" not in path:
+                    self.assertEqual((auth, host), ([f"Bearer {GITHUB_TOKEN}"], ["api.github.com"]))
+                    self.assertFalse(path.startswith("/api/v3/"))
+                else:
+                    self.assertEqual((auth, host), ([basic], ["github.com"]))
+                self.assertFalse([v for _, v in headers if any(a in v for a in agent_values)])
+        self.assertIn(("GET", "/repos/acme/agentplane/pulls?state=open"), [(m, p) for m, p, _ in MockGitHub.seen])
+        # a new token takes effect without a restart (agentctl github-token)
+        new = "ghs_" + "N" * 36
+        (self.github / "api_token").write_text(new)
+        for _ in range(50):
+            self.assertEqual(self.request("GET", "/api/v3/meta", "r"), 200)
+            if [v for k, v in MockGitHub.seen[-1][2] if k.lower() == "authorization"] == [f"Bearer {new}"]:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the gateway didn't reload the token file")
+        self.gw.terminate()
+        self.gw.wait(10)
+        log = self.log.read_text()
+        self.assertTrue('"agentgateway.user":"lead"' in log, "the access log names the agent")
+        for secret in agent_values | {GITHUB_TOKEN, new, basic[6:]}:
+            self.assertFalse(secret in log, "a token in the gateway's log")
+
+    def test_tls(self):
+        # The certificate agentctl makes: for `gateway` only, from a CA name-constrained to gateway whose key
+        # isn't kept; agents trust the CA (an OpenSSL hash link, for SSL_CERT_DIR).
+        ca = self.tls / "ca" / "gateway-ca.pem"
+        ext = subprocess.run(["openssl", "x509", "-noout", "-ext", "nameConstraints,basicConstraints,keyUsage",
+                              "-in", str(ca)], capture_output=True, text=True, check=True).stdout
+        self.assertRegex(ext, r"Name Constraints: critical\n\s+Permitted:\n\s+DNS:gateway\n")
+        self.assertRegex(ext, r"Basic Constraints: critical\n\s+CA:TRUE, pathlen:0")
+        self.assertRegex(ext, r"Key Usage: critical\n\s+Certificate Sign\n")
+        leaf = subprocess.run(["openssl", "x509", "-noout", "-ext", "subjectAltName", "-in", str(self.tls / "gateway.crt")],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertRegex(leaf, r"DNS:gateway\n?$")
+        self.assertEqual(sorted(p.name for p in self.tls.rglob("*")),
+                         sorted(["ca", "gateway-ca.pem", "gateway.crt", "gateway.key",
+                                 subprocess.run(["openssl", "x509", "-hash", "-noout", "-in", str(ca)],
+                                                capture_output=True, text=True, check=True).stdout.strip() + ".0"]))
+        self.assertEqual([p for p in self.tls.rglob("*") if "PRIVATE KEY" in (p.read_text() if p.is_file() else "")],
+                         [self.tls / "gateway.key"])
+        self.assertEqual((self.tls / "gateway.key").stat().st_mode & 0o777, 0o600)
+        # the leaf key is the leaf's, not the CA's
+        pub = lambda *a: subprocess.run(["openssl", *a, "-pubout"], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(pub("pkey", "-in", str(self.tls / "gateway.key")),
+                         subprocess.run(["openssl", "x509", "-noout", "-pubkey", "-in", str(self.tls / "gateway.crt")],
+                                        capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(self.request("GET", "/api/v3/meta", "r"), 200)
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.request("GET", "/api/v3/meta", "r", host="github.com")
+        # idempotent: a second run keeps them
+        before = (self.tls / "gateway.crt").read_bytes()
+        gateway_tls(self.tmp)
+        self.assertEqual((self.tls / "gateway.crt").read_bytes(), before)
+
+    def agent_git(self, agent):
+        """git's environment as agentctl gives an agent with a git grant, pointed at this gateway."""
+        out = subprocess.run(["bash", "-c", 'set -euo pipefail; die() { echo "$*" >&2; exit 1; }; GW_DIR=$1; '
+                              'SECRETS=/nonexistent; source "$2"; github_agent_env "$3"; '
+                              'printf "%s\\n" "${GITHUB_AGENT_FLAGS[@]}"; '
+                              'printf "GH_ENTERPRISE_TOKEN=%s\\nGIT_CONFIG_VALUE_2=%s\\n" "$GH_ENTERPRISE_TOKEN" "$GIT_CONFIG_VALUE_2"',
+                              "_", str(self.tmp), str(REPO / "lib" / "agentctl" / "github.sh"),
+                              str(self.tmp / "agents" / agent / "token")], capture_output=True, text=True, check=True).stdout
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home"), "GIT_TERMINAL_PROMPT": "0",
+               "GIT_CONFIG_NOSYSTEM": "1"}
+        lines = out.splitlines()
+        mounts = [lines[i + 1] for i, l in enumerate(lines) if l == "-v"]
+        self.assertEqual(mounts, [f"{self.tls}/ca:/etc/agentplane/gateway-ca:ro"])
+        for line in lines:
+            k, eq, v = line.partition("=")
+            if eq and re.fullmatch(r"[A-Z_0-9]+", k):
+                env[k] = (v.replace("/etc/agentplane/gateway-ca", str(self.tls / "ca"))
+                          .replace("gateway:4200", f"gateway:{self.port}"))
+        self.assertEqual(env["GH_HOST"], f"gateway:{self.port}")
+        self.assertEqual(env["GH_ENTERPRISE_TOKEN"], self.tokens[agent])
+        # the one addition for the test: `gateway` is this host
+        n = int(env["GIT_CONFIG_COUNT"])
+        env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "http.curloptResolve",
+                    f"GIT_CONFIG_VALUE_{n}": f"gateway:{self.port}:127.0.0.1"})
+        return lambda *args, **kw: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], env=env,
+                                                  capture_output=True, text=True, timeout=60, **kw)
+
+    def test_git(self):
+        (self.tmp / "home").mkdir()
+        url = "https://github.com/acme/agentplane.git"
+        r, p = self.agent_git("r"), self.agent_git("p")
+        c = r("clone", "-q", url, str(self.tmp / "r"))
+        self.assertEqual(c.returncode, 0, c.stderr + self.log.read_text()[-2000:])
+        self.assertEqual((self.tmp / "r" / "README").read_text(), "hello\n")
+        c = r("clone", "-q", "https://github.com/acme/other.git", str(self.tmp / "o"))
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("403", c.stderr)
+        (self.tmp / "r" / "f").write_text("x\n")
+        r("-C", str(self.tmp / "r"), "add", "f", check=True)
+        r("-C", str(self.tmp / "r"), "commit", "-qm", "f", check=True)
+        c = r("-C", str(self.tmp / "r"), "push", "-q", "origin", "HEAD:refs/heads/agents/r")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("403", c.stderr)
+        c = p("clone", "-q", url, str(self.tmp / "p"))
+        self.assertEqual(c.returncode, 0, c.stderr)
+        (self.tmp / "p" / "g").write_text("y\n")
+        p("-C", str(self.tmp / "p"), "add", "g", check=True)
+        p("-C", str(self.tmp / "p"), "commit", "-qm", "g", check=True)
+        c = p("-C", str(self.tmp / "p"), "push", "-q", "origin", "HEAD:refs/heads/agents/p")
+        self.assertEqual(c.returncode, 0, c.stderr)
+        heads = subprocess.run(["git", "-C", str(self.root / "acme" / "agentplane.git"), "for-each-ref",
+                                "--format=%(refname)"], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(sorted(heads), ["refs/heads/agents/p", "refs/heads/main"])
 
 
 if __name__ == "__main__":

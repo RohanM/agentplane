@@ -6,6 +6,8 @@
 #   - the operator's Claude token: a file -> /run/secrets/claude_oauth_token (ADR 0034; a restart to change)
 #   - Telegram token: env var          -> $TELEGRAM_BOT_TOKEN           (needs a restart to change)
 #   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
+#   - the GitHub App's installation token: files in /tmp/github, a tmpfs inside the container, written there by
+#     `agentctl github-token` through docker exec (ADR 0032 step 4); reloaded on change
 # Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>. The env
 # vars pass through agentctl's own environment (`docker -e NAME`), never a command line; Docker does keep
 # them in the container's config (`docker inspect`, review F10, ADR 0027).
@@ -16,6 +18,8 @@
 # ap-mcp address (ADR 0032). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
 # @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: agentctl's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
 # @CLAUDE_AUTH@: the claude-* route's auth (ADR 0034), or null when the gateway has no Claude token.
+# @GITHUB_KEYS@ and @GITHUB_RULES@: the GitHub listener's keys and allow rules, from profiles' grants.git and the
+# site's GITHUB_REPOS (ADR 0032 step 4).
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
 config:
   database:
@@ -160,7 +164,7 @@ gateways:
       keys: @AGENT_TELEGRAM_KEYS@                # [] or [{key: base64(name:token), metadata: {user: name}}, ...]
   # agentctl notify (ADR 0029): a short plain-text message to the operator's own chat, sent by agentctl
   # from inside this container (`docker exec ap-gateway curl http://127.0.0.1:4101/...`). Not reachable from
-  # agents: the firewall lets them reach only 3000, 4000 and 4100 here, and the key is agentctl's alone
+  # agents: the firewall lets them reach only 3000, 4000, 4100 and 4200 here, and the key is agentctl's alone
   # (/var/lib/agentplane/gateway/notify_key, never in an agent's config). The route below takes only
   # sendMessage, to the site's TELEGRAM_USER_ID, with no other field (no parse_mode, buttons or forwards).
   notify:
@@ -169,6 +173,33 @@ gateways:
       mode: strict
       location: {header: {name: x-agentplane-notify}}
       keys: @NOTIFY_KEYS@                        # [{key: <agentctl's notify key>, metadata: {user: agentctl-notify}}]
+  # GitHub (ADR 0032 step 4; docs/plans/github-stand-in-tokens.md, stages 1 and 2). To agents this looks like a
+  # GitHub Enterprise host, gateway:4200, over TLS: git smart HTTP at /<owner>/<repo>[.git]/... goes on to
+  # github.com, REST at /api/v3/... to api.github.com (routes github-git and github-api below). The certificate
+  # is agentctl's (/data/tls, made at up gateway), from a CA name-constrained to DNS:gateway whose key it
+  # never stores; agents with a git grant trust that CA.
+  # Only agents with a git grant hold a key: their gateway token, which gh sends as `token <t>` (GH_ENTERPRISE_
+  # TOKEN) and git as Basic base64(x-access-token:<t>) (an extraHeader agentctl gives them); @GITHUB_KEYS@ has
+  # both forms. Others get 401. The rules (render.py GITHUB_ACCESS) allow each agent the requests its level
+  # allows on its granted repos: read (fetch, GET on the repo, user, rate_limit, meta), push (also push, and
+  # create or update pull requests and comments), merge (also PUT .../pulls/<n>/merge). Anything else, GraphQL
+  # included, is 403; the first rule never matches, so no grants means deny-all (no rules would allow all).
+  # Branches, required checks and who may merge are GitHub's rulesets (ADR 0032).
+  # VERIFIED 2026-12-19 natively (v1.8.1; tests/test_gateway_validate.py GitHubRoute): the read/push/merge/
+  # other-repo matrix, git clone and push, gh api, only the gateway's credential upstream; and against the real
+  # github.com and api.github.com with a fake token (both 401 for that token: re-origination and rewrites work).
+  # A 401 here names no scheme (no WWW-Authenticate), so git never sends a credential helper's answer: agents
+  # send theirs up front.
+  github:
+    port: 4200
+    tls: {cert: /data/tls/gateway.crt, key: /data/tls/gateway.key}
+    apiKey:
+      mode: strict
+      location:
+        expression: 'request.headers["authorization"].startsWith("Basic ") ? request.headers["authorization"].stripPrefix("Basic ") : request.headers["authorization"].startsWith("Bearer ") ? request.headers["authorization"].stripPrefix("Bearer ") : request.headers["authorization"].stripPrefix("token ")'
+      keys: @GITHUB_KEYS@                        # [] or [{key: base64(x-access-token:token), ...}, {key: token, ...}, ...]
+    authorization:
+      rules: @GITHUB_RULES@
 routes:
 - name: telegram-bot-api
   gateways: [telegram]
@@ -221,3 +252,37 @@ routes:
       backendTLS: {}
 # TODO: multipart uploads (sendPhoto etc.) are untested; check with a ZeroClaw agent sending a file. The TLS route
 # works (verified 2026-12-13, docs/architecture.md §5 item 13).
+# GitHub (ADR 0032 step 4): the agent's credential is replaced by the App's installation token, read from files
+# agentctl github-token writes inside this container (watched: a new token takes effect without a reload).
+# Until the first one they're empty (images/gateway/gateway-start), and GitHub answers 401.
+- name: github-git
+  gateways: [github]
+  matches:
+  - path: {regex: "^/[^/]+/[^/]+/(info/refs|git-upload-pack|git-receive-pack)$"}
+  policies:
+    urlRewrite:
+      authority: {full: github.com}
+    backendAuth:
+      key:
+        value: {file: /tmp/github/git_basic}       # base64(x-access-token:<installation token>)
+        location: {header: {name: authorization, prefix: "Basic "}}
+  backends:
+  - host: github.com:443
+    policies:
+      backendTLS: {}
+- name: github-api
+  gateways: [github]
+  matches:
+  - path: {pathPrefix: "/api/v3/"}
+  policies:
+    urlRewrite:
+      authority: {full: api.github.com}
+      path: {prefix: "/"}
+    backendAuth:
+      key:
+        value: {file: /tmp/github/api_token}       # the installation token
+        location: {header: {name: authorization, prefix: "Bearer "}}
+  backends:
+  - host: api.github.com:443
+    policies:
+      backendTLS: {}

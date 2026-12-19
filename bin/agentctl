@@ -42,6 +42,8 @@ source "$AP_OPT/lib/agentctl/killswitch.sh"
 source "$AP_OPT/lib/agentctl/notify.sh"
 # shellcheck source=SCRIPTDIR/../lib/agentctl/policy.sh
 source "$AP_OPT/lib/agentctl/policy.sh"
+# shellcheck source=SCRIPTDIR/../lib/agentctl/github.sh
+source "$AP_OPT/lib/agentctl/github.sh"
 
 usage() {
   cat <<'EOF'
@@ -74,6 +76,8 @@ usage: agentctl [--as <agent>] <command> [args]
   resume                       lift the kill switch and start the gateway; agents stay stopped
   notify < message             send a short plain-text message (stdin, at most 2000 bytes) to the operator's
                                Telegram chat, through the gateway (ADR 0029)
+  github-token                 give the gateway a new GitHub App installation token (an hour's), for agents'
+                               git grants (ADR 0032); run every 30 minutes by agentplane-github-token.timer
 EOF
 }
 
@@ -112,6 +116,7 @@ case "$cmd" in
   kill-all)   cmd_kill_all "$@" ;;
   resume)     cmd_resume "$@" ;;
   notify)     cmd_notify "$@" ;;
+  github-token) cmd_github_token "$@" ;;
   ""|-h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

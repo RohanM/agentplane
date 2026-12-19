@@ -11,14 +11,15 @@ render_gateway_config() {
 
 # The normal config, whatever the kill switch says (resume checks it before lifting the switch). It holds
 # agentctl's notify key and the site's Telegram ID for the notify route (ADR 0029), the claude-* route's
-# auth if the gateway gets the Claude token (ADR 0034), and the broker's address from NET_MCP_SUBNET (ADR 0032).
+# auth if the gateway gets the Claude token (ADR 0034), the broker's address from NET_MCP_SUBNET, and the
+# GitHub repos grants may name (GITHUB_REPOS, ADR 0032).
 render_normal_gateway_config() {
   load_site
   ensure_notify_key
   local claude=no
   claude_token_stored && claude=yes
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" "$NOTIFY_KEY" \
-    "${TELEGRAM_USER_ID:-}" "$claude" "${NET_MCP_SUBNET:-}"
+    "${TELEGRAM_USER_ID:-}" "$claude" "${NET_MCP_SUBNET:-}" "${GITHUB_REPOS:-}"
 }
 
 # The operator's Claude token (ADR 0017, 0034), from bin/claude-token. Only the gateway gets it: mounted
@@ -80,9 +81,11 @@ apply_gateway_config() {
   gw_lock
   install -d -m 0700 "$GW_DIR"
   write_gw_resolv
+  ensure_gateway_tls   # the GitHub listener's certificate (github.sh)
   render_gateway_config >"$GW_DIR/config.yaml.new" || die "rendering the gateway config failed"
   gw_image_tag
-  gw_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint agentgateway "$GW_IMAGE" -f /data/config.yaml.new \
+  # gateway-start, the image's entrypoint, makes the GitHub token's files first: the config names them.
+  gw_docker run --rm "${HELPER_LIMITS[@]}" --network none --entrypoint gateway-start "$GW_IMAGE" -f /data/config.yaml.new \
     --validate-only >/dev/null || die "gateway config failed validation (see above)"
   if [[ "${1:-}" == --no-reload ]] || ! gateway_running; then
     mv "$GW_DIR/config.yaml.new" "$GW_DIR/config.yaml"
@@ -94,6 +97,10 @@ apply_gateway_config() {
   if ! killed && claude_token_stored && ! docker exec ap-gateway test -f "$GW_CLAUDE_TOKEN"; then
     die "the running gateway has no Claude token (it was stored after the gateway started, or the gateway" \
         "predates ADR 0034); restart it to load it: agentctl up gateway"
+  fi
+  # Likewise a gateway started before the GitHub listener (ADR 0032 step 4) has no token files to read.
+  if ! killed && ! docker exec ap-gateway test -f /tmp/github/api_token; then
+    die "the running gateway predates its GitHub listener (no /tmp/github in it); restart it: agentctl up gateway"
   fi
   local since
   since=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
@@ -194,6 +201,12 @@ up_gateway() {
   # Agents keep running across this: their units only Want= the gateway's (ADR 0016), and the new gateway
   # has the same addresses. Calls made while it was down failed; agents retry or report the error.
   say "gateway up ($AP_WEB_GATEWAY_IP on ap-web, $AP_SEALED_GATEWAY_IP on ap-sealed)"
+  # A new container has no GitHub token (it lives in the container's tmpfs): mint one now rather than at the
+  # timer's next run (github.sh).
+  if [[ -n "${GITHUB_APP_ID:-}" ]] && ! github_mint; then
+    say "warning: no GitHub token for the new gateway yet (above); git and gh through it fail until" \
+        "agentctl github-token succeeds (agentplane-github-token.timer retries every 30 minutes)"
+  fi
 }
 
 # reload: render, validate and hot-apply the gateway config, with no restart (ADR 0016). Covers agent

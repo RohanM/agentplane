@@ -20,12 +20,15 @@ ARG AGENTGATEWAY_VERSION
 ARG AGENTGATEWAY_ASSET
 ARG AGENTGATEWAY_SHA256
 # Tools for the agent's shell. tmux holds the interactive session (agentctl attach); tini reaps.
-# shellcheck and python3-yaml: so an agent can run agentplane's own checks (ADR 0021).
+# shellcheck and python3-yaml: so an agent can run agentplane's own checks (ADR 0021). gh: GitHub's REST API
+# through the gateway, for agents with a git grant (ADR 0032; Debian's 2.23, checked against the gateway
+# natively); /etc/agentplane/gateway-ca is where agentctl mounts the gateway's CA for them.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git python3 ripgrep fd-find jq curl less procps tini tmux \
-      shellcheck python3-yaml \
+      shellcheck python3-yaml gh \
  && rm -rf /var/lib/apt/lists/* \
- && ln -s /usr/bin/fdfind /usr/local/bin/fd
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+ && mkdir -p /etc/agentplane/gateway-ca
 # agentgateway, only for `agw-validate` (agentgateway --validate-only on a rendered gateway config, with
 # dummy secrets). It never runs as a gateway here: the agent holds no secrets and its network is unchanged.
 RUN curl -fsSLo /tmp/agentgateway \
@@ -59,7 +62,7 @@ ENV PATH=/opt/pi/node_modules/.bin:$PATH \
     PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 \
     CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token \
     PI_CODING_AGENT_DIR=/home/pi/.pi/agent \
-    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_UPDATE_NOTIFIER=false GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     TERM=xterm-256color
 USER 10001
 WORKDIR /workspace

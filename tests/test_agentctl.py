@@ -1,4 +1,5 @@
 """agentctl under stub docker/systemctl/sudo (ADR 0022): hardening flags, secrets, names, lifecycle, reload."""
+import base64
 import hashlib
 import json
 import os
@@ -1461,6 +1462,191 @@ class Notify(AgentctlCase):
         self.assertNotIn("4101", (self.ap.gw_dir / "config.yaml").read_text())
         self.ap.run("resume", check=True)
         self.ap.run("notify", stdin=b"hi", check=True)
+
+
+GH_TOKEN = "ghs_" + "T0k" * 12   # an installation token, as GitHub would answer
+
+
+class GitHub(AgentctlCase):
+    """ADR 0032 step 4: the gateway's certificate, what an agent with a git grant gets, and github-token."""
+
+    def site(self, **values):
+        text = (self.ap.etc / "site.env").read_text()
+        text += "".join(f"{k}={v}\n" for k, v in values.items())
+        (self.ap.etc / "site.env").write_text(text)
+
+    def app_key(self):
+        """A real RSA key at secrets/github/app.pem (signing runs openssl for real)."""
+        d = self.ap.etc / "secrets" / "github"
+        d.mkdir(exist_ok=True)
+        subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                        "-out", str(d / "app.pem")], check=True, capture_output=True)
+        return d / "app.pem"
+
+    def test_up_makes_the_certificate(self):
+        self.up()
+        tls = self.ap.gw_dir / "tls"
+        ca = tls / "ca" / "gateway-ca.pem"
+        subprocess.run(["openssl", "verify", "-CAfile", str(ca), str(tls / "gateway.crt")], check=True,
+                       capture_output=True)
+        self.assertEqual((tls / "gateway.key").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(tls.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((tls / "ca").stat().st_mode & 0o777, 0o755)
+        self.assertFalse((self.ap.gw_dir / "tls.new").exists())
+        # kept on later applies
+        before = (tls / "gateway.crt").read_bytes()
+        self.ap.run("reload", check=True)
+        self.assertEqual((tls / "gateway.crt").read_bytes(), before)
+        # a broken one is replaced
+        (tls / "gateway.crt").write_text("junk\n")
+        self.ap.run("reload", check=True)
+        self.assertNotEqual((tls / "gateway.crt").read_bytes(), before)
+        # validation runs through the image's wrapper, which makes the token files the config names
+        validate = [c for c in self.ap.docker("run") if "--validate-only" in c.argv][-1]
+        self.assertEqual(opt(validate.argv, "--entrypoint"), ["gateway-start"])
+        # no App configured: no token minted, nothing sent anywhere
+        self.assertFalse([c for c in self.ap.calls() if c.prog == "curl"])
+
+    def test_agent_flags(self):
+        # pi-lead grants git: it gets the CA, gh's and git's settings, its own token by name only; others nothing
+        self.up()
+        self.spawn("pi-lead", "lead")
+        self.spawn("pi-web", "plain")
+        lead, = self.creates("pi-lead")
+        plain, = self.creates("pi-plain")
+        tok = (self.ap.agents / "lead" / "token").read_text().strip()
+        self.assertEqual([m for m in opt(lead.argv, "-v") if "gateway-ca" in m],
+                         [f"{self.ap.gw_dir}/tls/ca:/etc/agentplane/gateway-ca:ro"])
+        env = opt(lead.argv, "-e")
+        for want in ("GH_HOST=gateway:4200", "GH_ENTERPRISE_TOKEN", "GIT_CONFIG_COUNT=3",
+                     "SSL_CERT_DIR=/etc/agentplane/gateway-ca:/etc/ssl/certs",
+                     "NODE_EXTRA_CA_CERTS=/etc/agentplane/gateway-ca/gateway-ca.pem",
+                     "GIT_CONFIG_KEY_0=url.https://gateway:4200/.insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/",
+                     "GIT_CONFIG_KEY_2=http.https://gateway:4200/.extraHeader", "GIT_CONFIG_VALUE_2"):
+            self.assertIn(want, env)
+        self.assertEqual(lead.env["GH_ENTERPRISE_TOKEN"], tok)
+        self.assertEqual(lead.env["GIT_CONFIG_VALUE_2"],
+                         "Authorization: Basic " + base64.b64encode(f"x-access-token:{tok}".encode()).decode())
+        self.assertNotIn(tok, "\0".join(lead.argv))
+        self.assertFalse([a for a in plain.argv if "gateway-ca" in a or "GH_" in a or "GIT_CONFIG" in a])
+        self.assertNotIn("GH_ENTERPRISE_TOKEN", plain.env)
+        # the gateway: lead's two keys on the GitHub listener, plain's none
+        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        self.assertEqual({k["metadata"]["user"] for k in cfg["gateways"]["github"]["apiKey"]["keys"]}, {"lead"})
+        # a recreate keeps them
+        m = self.ap.mark()
+        self.ap.run("recreate", "lead", check=True)
+        again, = self.creates("pi-lead", m)
+        self.assertEqual(again.env["GH_ENTERPRISE_TOKEN"], tok)
+
+    def test_unmapped_repo_refuses_spawn(self):
+        self.up()
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="agentplane=acme/agentplane"',
+                                                               'GITHUB_REPOS="other=acme/other"')
+        (self.ap.etc / "site.env").write_text(text)
+        m = self.ap.mark()
+        p = self.ap.run("spawn", "pi-lead", "lead", check=False)
+        self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(self.creates("pi-lead", m), [])
+
+    def test_reload_into_a_gateway_without_github(self):
+        self.up()
+        self.ap.flag("gw-no-github")
+        before = (self.ap.gw_dir / "config.yaml").read_text()
+        p = self.ap.run("reload", check=False)
+        self.assertIn("predates its GitHub listener", p.stderr)
+        self.assertIn("agentctl up gateway", p.stderr)
+        self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(), before)
+
+    def test_github_token(self):
+        self.site(GITHUB_APP_ID="12345", GITHUB_INSTALLATION_ID="678")
+        self.app_key()
+        self.up()
+        (self.ap.state / "curl-answer").write_text(json.dumps({"token": GH_TOKEN, "expires_at": "x"}))
+        m = self.ap.mark()
+        p = self.ap.run("github-token", check=True)
+        self.assertIn("the gateway has a new GitHub token", p.stdout)
+        curl, = [c for c in self.ap.calls(m) if c.prog == "curl"]
+        self.assertEqual(curl.args[-1], "https://api.github.com/app/installations/678/access_tokens")
+        self.assertIn("--fail-with-body", curl.args)
+        body = json.loads(opt(curl.args, "--data-binary")[0])
+        self.assertEqual(body, {"repositories": ["agentplane"], "permissions": {
+            "contents": "write", "pull_requests": "write", "metadata": "read"}})
+        # the JWT reached curl on stdin, never its arguments: RS256, the App as issuer, under 10 minutes
+        cfg = (self.ap.state / "curl.stdin").read_text()
+        jwt = re.fullmatch(r'header = "Authorization: Bearer ([-\w]+)\.([-\w]+)\.([-\w]+)"\n', cfg)
+        self.assertTrue(jwt, cfg)
+        dec = lambda part: json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        self.assertEqual(dec(jwt[1]), {"alg": "RS256", "typ": "JWT"})
+        claims = dec(jwt[2])
+        self.assertEqual(claims["iss"], "12345")
+        self.assertEqual(claims["exp"] - claims["iat"], 600)
+        self.assertLessEqual(abs(claims["iat"] + 60 - time.time()), 30)
+        self.assertEqual(len(base64.urlsafe_b64decode(jwt[3] + "==")), 256)   # an RSA-2048 signature
+        for c in self.ap.calls(m):
+            self.assertNotIn(jwt[3], "\0".join(c.argv))
+        # the token and git's Basic value reached the gateway on stdin, into its tmpfs, never an argument
+        self.assertEqual((self.ap.state / "github.stdin").read_text(),
+                         f"{GH_TOKEN}\n{base64.b64encode(f'x-access-token:{GH_TOKEN}'.encode()).decode()}\n")
+        ex, = self.ap.docker("exec", m)
+        self.assertEqual(ex.args[:5], ["exec", "-i", "ap-gateway", "sh", "-c"])
+        self.assertIn("/tmp/github/api_token", ex.args[5])
+        for c in self.ap.calls():
+            self.assertNotIn(GH_TOKEN, "\0".join(c.argv) + "\0".join(c.env.values()))
+        self.assertFalse([f for f in self.ap.root.rglob("*") if f.is_file() and f.name not in ("curl-answer", "github.stdin")
+                          and GH_TOKEN.encode() in f.read_bytes()])
+        # up gateway mints one for the new container
+        m = self.ap.mark()
+        self.ap.run("up", "gateway", check=True)
+        self.assertEqual(len([c for c in self.ap.calls(m) if c.prog == "curl"]), 1)
+        self.assertEqual(len([c for c in self.ap.docker("exec", m) if "/tmp/github/api_token" in c.args[-1]]), 1)
+
+    def test_github_token_failures_notify(self):
+        self.site(GITHUB_APP_ID="12345", GITHUB_INSTALLATION_ID="678")
+        self.app_key()
+        self.up()
+        (self.ap.state / "curl-answer").write_text(json.dumps({"message": "Bad credentials"}))
+        self.ap.flag("curl-http-error")
+        m = self.ap.mark()
+        p = self.ap.run("github-token", check=False)
+        self.assertIn("Bad credentials", p.stderr)
+        self.assertIn("github-token failed", p.stderr)
+        self.assertFalse((self.ap.state / "github.stdin").exists())
+        key, body = (self.ap.state / "notify.stdin").read_bytes().split(b"\n", 1)
+        self.assertIn("agentctl github-token failed", json.loads(body)["text"])
+        # a writing failure in the gateway: refused, notified
+        self.ap.flag("curl-http-error", False)
+        (self.ap.state / "curl-answer").write_text(json.dumps({"token": GH_TOKEN}))
+        self.ap.flag("github-write-fails")
+        (self.ap.state / "notify.stdin").unlink()
+        self.ap.run("github-token", check=False)
+        self.assertTrue((self.ap.state / "notify.stdin").exists())
+        self.ap.flag("github-write-fails", False)
+        # bad site config or key: refused before any request
+        for values, match in (({"GITHUB_APP_ID": "x1"}, "GITHUB_APP_ID"), ({"GITHUB_INSTALLATION_ID": ""}, "GITHUB_INSTALLATION_ID")):
+            with self.subTest(values=values):
+                saved = (self.ap.etc / "site.env").read_text()
+                self.site(**values)
+                m = self.ap.mark()
+                p = self.ap.run("github-token", check=False)
+                self.assertIn(match, p.stderr)
+                self.assertFalse([c for c in self.ap.calls(m) if c.prog == "curl"])
+                (self.ap.etc / "site.env").write_text(saved)
+        (self.ap.etc / "secrets" / "github" / "app.pem").unlink()
+        p = self.ap.run("github-token", check=False)
+        self.assertIn("can't read the GitHub App's key", p.stderr)
+        p = self.ap.run("github-token", "x", check=False)
+        self.assertIn("usage: agentctl github-token", p.stderr)
+
+    def test_github_token_kill_switch(self):
+        self.site(GITHUB_APP_ID="12345", GITHUB_INSTALLATION_ID="678")
+        self.app_key()
+        self.up()
+        self.ap.run("kill-all", check=True)
+        m = self.ap.mark()
+        p = self.ap.run("github-token", check=True)
+        self.assertIn("the kill switch is set", p.stdout)
+        self.assertEqual(self.ap.calls(m), [])
 
 
 class KillAll(AgentctlCase):
