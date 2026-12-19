@@ -60,6 +60,9 @@ Read or measured 2026-12-19:
 - Memory: TODO. The figures are guesses (OpenCode subagent ~100-150 MiB, Claude ~300-400 MiB each). Measure
   with `agentctl ps` while an agent runs a parallel `subagent` call, then size `memory` with `subagents`. A
   sandbox with 10 OpenCode subagents probably needs `memory: 3g` or more.
+- TODO: Claude subagents share one `CLAUDE_CONFIG_DIR` (the agent's state volume), so several Claude Code
+  processes write its files at once. Unverified whether that collides; check with host check 2 on a Claude
+  profile (`pi-claude`), and give each subagent its own config directory if it does.
 - Follow-up, not built: `agentctl ps` per conversation (log `x-opencode-session` in the gateway's access
   log; ADR 0014's "One CTX per conversation"). Today a parent and its subagents share one row.
 - Host checks (after rebuilding the pi image, `agentctl recreate` per pi agent):

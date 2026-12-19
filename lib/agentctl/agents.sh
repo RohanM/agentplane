@@ -111,7 +111,8 @@ pi_docker() {
   docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
     --memory "${P[memory]}" --memory-swap "${P[memory]}" --pids-limit "${P[pids]}" \
     --tmpfs /home/pi:rw,mode=1777,size=256m \
-    -e "AGENTPLANE_MODEL=${P[model]}" -e "AGENTPLANE_SKILLS=${P[skills]}" -e "AGENTPLANE_SUBAGENTS=${P[subagents]}" "${claude[@]}" "${github[@]}" \
+    -e "AGENTPLANE_MODEL=${P[model]}" -e "AGENTPLANE_SKILLS=${P[skills]}" -e "AGENTPLANE_SUBAGENTS=${P[subagents]}" \
+    "${claude[@]}" "${github[@]}" \
     -v "$dir/workspace:/workspace" \
     -v "$dir/state:/home/pi/.pi/agent" \
     -v "$dir/models.json$CFG_SUFFIX:/home/pi/.pi/agent/models.json:ro" \
