@@ -70,13 +70,18 @@ Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`,
 - In both modes the gateway's ports are reachable only from the agent networks. It **publishes no host ports**, except metrics/admin bound to `127.0.0.1`.
 - **The `web` firewall is the security control, not ZeroClaw's own setting.** `allow_private_hosts=false` covers only ZeroClaw's HTTP tool, not shell `curl`.
 
-### Orchestration: outside agentplane (ADR 0028)
+### Orchestration: in skills, outside agentplane's core (ADR 0028, 0032)
 
 agentplane runs sandboxed agents and knows nothing of issues or tasks. What agents work on is decided in
-`orchestration/` (the tracker, `orchestrate`, later reviews and pipelines), which runs as the operator from
-their clone, is never installed, and reaches the stack only through `sudo -u agentplane agentctl`
-(`status --json` for its state) and `bin/agent-fetch`. Same repo for now; its own once a second project or
-orchestrator needs it.
+skills that use agentplane's primitives (ADR 0032): the broker's lifecycle tools and the git grant. The
+first is `orchestrate` (`images/pi/skills/orchestrate`): the operator runs a `pi-lead` agent on an issue
+(`agentctl run lead < issue.md`, its first line `/skill:orchestrate <owner>/<repo>`; README "Agents
+working an issue"). It spawns an implementer and a Claude reviewer through the broker, and merges the
+reviewed commit through the git route.
+
+`orchestration/` (the tracker and the operator-run `orchestrate`, ADR 0026, 0030) stays until the skill has
+run on the host. It runs as the operator from their clone, is never installed, and reaches the stack only
+through `sudo -u agentplane agentctl` (`status --json` for its state) and `bin/agent-fetch`.
 
 ## 4. ZeroClaw tools: keep, replace or disable
 

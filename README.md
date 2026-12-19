@@ -25,7 +25,8 @@ what has also run on the host; ADR status lines don't. Update it after a deploy 
 | `pi-claude` on the operator's token, `recreate` (0009, 0017, 0019) | `spawn`, `run` and `recreate` run 2026-12-16 (operator). Not yet: revoking a token, Claude Code pinning. |
 | The Claude token in the gateway, agents on a placeholder (0034) | Not yet run: `up gateway`, `recreate` each Claude agent, `smoke.sh secrets claude-live`, then rotate the token. |
 | `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, tracker, orchestrate, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
-| Persistent home (0018), agentplane as plumbing (0032) | Proposed; not built. |
+| Persistent home (0018) | Proposed; not built. |
+| Grants, owners, `--as` (0032 step 2); pi's MCP client, the orchestrate skill (0032 step 5) | Not yet run: step 5 needs the git route (step 4); then the `TODO`s in ADR 0032's "Built: step 5". |
 | The broker: agents' lifecycle tools through the gateway (0032 step 3) | Not yet run: `install.sh`, `agentctl reload`, then the `TODO`s in ADR 0032's "The broker". |
 
 To bring the host up to `main`, stopping at the first failure: `tests/run.sh`; `sudo ./install.sh --check`,
@@ -61,9 +62,9 @@ orchestrated task (ADR 0026).
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
 | `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
-| `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012). |
+| `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012), and its skill library (`skills/`, ADR 0033): `orchestrate`, an issue to a merged pull request (ADR 0032). |
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, skills (`PROFILE_KEYS` in `bin/render.py` lists every key; any other is refused). `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing agentplane (ADR 0021, `docs/sandbox-dev.md`). |
-| `orchestration/` | **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`), then an Opus reviewer (`r-<id>`); approved work with passing checks is fast-forwarded into your `main` (never pushed), anything else waits for you, and you get a Telegram message either way (ADR 0026, 0030); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
+| `orchestration/` | **Being replaced by the `orchestrate` skill** (ADR 0032 step 5; it stays until the skill has run on the host). **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`), then an Opus reviewer (`r-<id>`); approved work with passing checks is fast-forwarded into your `main` (never pushed), anything else waits for you, and you get a Telegram message either way (ADR 0026, 0030); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
 | `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
 | `docs/` | Architecture, decision records (`docs/decisions/`), and the [publishing checklist](docs/publishing.md). |
@@ -91,6 +92,25 @@ sudo tests/smoke.sh               # host smoke tests (safe on a live plane; --li
 ```
 
 Uninstall: `sudo ./uninstall.sh` (keeps `/var/lib/agentplane` unless you pass `--purge`).
+
+## Agents working an issue
+
+A `pi-lead` agent takes an issue to a merged pull request on GitHub with its `orchestrate` skill (ADR
+0032): a `pi-dev` implementer writes it, a Claude reviewer (`pi-claude`) checks it, and `pi-lead` merges
+the reviewed commit once the repo's required checks pass. It needs the git route set up (ADR 0032, "The
+operator's part") and the repo in its git grant.
+
+```sh
+sudo -u agentplane agentctl spawn pi-lead lead
+$EDITOR issue.md    # first line: /skill:orchestrate <owner>/<repo>; then the issue's title and description
+sudo -u agentplane agentctl run lead < issue.md    # until the outcome; you also get it on Telegram
+```
+
+The first line must be `/skill:orchestrate <owner>/<repo>`: without it, `pi-lead` reads the issue as an
+ordinary prompt and doesn't run the skill. Below it: the issue's title, then its description. The run
+prints the outcome (`merged`, `not merged (<reason>)` or `failed (<step>)`), the pull request and the
+branch (`agents/lead/<slug>`). Once the implementer has committed, work that isn't merged is pushed
+there too.
 
 ## Security model (short)
 
