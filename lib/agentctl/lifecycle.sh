@@ -31,6 +31,7 @@ cmd_spawn() {
   refuse_if_killed spawn
   load_site
   load_profile "$profile"
+  github_grants_mapped "$profile"
   agent_lock "$name"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
@@ -100,6 +101,7 @@ cmd_recreate() {
   valid_profile "$profile"
   load_site
   load_profile "$profile"
+  github_grants_mapped "$profile"
   # The kind fixes the container and unit names and the state layout: a changed kind isn't a recreate. An
   # agent spawned before kinds were recorded is checked by its containers, and gets its kind recorded.
   local other=pi; [[ "${P[kind]}" == pi ]] && other=zeroclaw

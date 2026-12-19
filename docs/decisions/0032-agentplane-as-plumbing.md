@@ -399,8 +399,11 @@ winning where they differ.
   on to `api.github.com` with `/api/v3` removed. Each route's `backendAuth` reads the App's token from a file
   (Basic `x-access-token:<token>` for git, Bearer for REST), so the agent's credential never goes upstream.
 - **`render.py`:** the `gateway` command takes the site's `GITHUB_REPOS` (an eighth argument) and renders
-  the listener's keys and rules from each profile's `grants.git`. A grant on a repo the map doesn't name is
-  refused, which stops the spawn. `GITHUB_ACCESS` holds the levels as data. `profile` prints `P_GIT`, and
+  the listener's keys and rules from each profile's `grants.git`. `render.py github-grants` refuses a
+  profile whose grant names a repo the map doesn't, which stops spawn and recreate, and `install.sh` refuses
+  one a live agent uses. The gateway render only leaves such a grant out, with a warning, so that it can't
+  block another agent's revocation (destroy) or `resume` (fixed 2026-12-19: it used to fail every render).
+  `GITHUB_ACCESS` holds the levels as data. `profile` prints `P_GIT`, and
   `github-request` and `github-creds` build and check the token request.
 - **`agentctl`** (`lib/agentctl/github.sh`): the certificate at the first config apply; the agent flags;
   `github-token`; `agentplane-github-token.timer` every 30 minutes, enabled by `install.sh` when `site.env`

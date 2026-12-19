@@ -1,12 +1,11 @@
 """install.sh's steps, sourced one at a time with stub host commands (it runs nothing when sourced). Never as root,
 and only in --check mode, so nothing on the host changes."""
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from support import REPO, STUBS, data_mkdtemp
+from support import REPO, SITE_ENV, STUBS, data_mkdtemp
 
 # id for install_broker: `id USER` succeeds when $FAKE_GROUPS is set; `id -nG USER` prints it.
 FAKE_ID = """#!/usr/bin/env bash
@@ -54,6 +53,41 @@ class InstallBroker(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("would: useradd --system", p.stdout)
         self.assertFalse((self.data / "broker.env").exists())   # --check changes nothing
+
+
+class CheckConfig(unittest.TestCase):
+    """check_config: every profile an agent uses must render, and name only repos GITHUB_REPOS maps (ADR 0032)."""
+
+    def setUp(self):
+        self.data = data_mkdtemp("ap-install-")
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.data)])
+        (self.data / "site").mkdir()
+        (self.data / "home" / "agents").mkdir(parents=True)
+
+    def agent(self, name, profile):
+        d = self.data / "home" / "agents" / name
+        d.mkdir()
+        (d / "profile").write_text(profile + "\n")
+
+    def check_config(self, repos):
+        (self.data / "site" / "site.env").write_text(
+            SITE_ENV.replace('GITHUB_REPOS="agentplane=acme/agentplane"', f'GITHUB_REPOS="{repos}"'))
+        script = 'source "$1" --check --site "$2"; AP_HOME=$3; load_site; check_config'
+        return subprocess.run(["bash", "-c", script, "_", str(REPO / "install.sh"), str(self.data / "site"),
+                               str(self.data / "home")],
+                              env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+
+    def test_a_used_profile_granting_an_unmapped_repo(self):
+        self.agent("plain", "pi-web")
+        self.assertEqual(self.check_config("other=acme/other").returncode, 0)   # pi-lead unused: fine
+        self.agent("lead", "pi-lead")
+        p = self.check_config("other=acme/other")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("profile pi-lead, used by an agent, grants git on agentplane, which isn't in GITHUB_REPOS",
+                      p.stderr)
+        self.assertEqual(self.check_config("").returncode, 1)
+        p = self.check_config("agentplane=acme/agentplane")
+        self.assertEqual(p.returncode, 0, p.stderr)
 
 
 if __name__ == "__main__":

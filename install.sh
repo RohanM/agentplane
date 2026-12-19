@@ -298,6 +298,16 @@ check_config() {
         || die "GITHUB_REPOS in $SITE_DIR/site.env is refused (above)"
       ok "GITHUB_REPOS: $GITHUB_REPOS"
     fi
+    # The gateway leaves out a git grant GITHUB_REPOS doesn't map, with a warning (so it can't block another
+    # agent's revocation); here it stops the install. A profile no longer installed is the render's to skip.
+    for name in "${used[@]}"; do
+      [[ "$name" =~ ^[a-z][a-z0-9-]{0,30}$ && -f "$REPO_DIR/profiles/$name.yaml" ]] || continue
+      err=$(python3 -I "$REPO_DIR/bin/render.py" github-grants "$REPO_DIR/profiles/$name.yaml" "${GITHUB_REPOS:-}" \
+              2>&1 >/dev/null) \
+        || { echo "    ERROR: profile $name, used by an agent, ${err#render: profile "$name" }" >&2; bad=1; }
+    done
+    (( bad == 0 )) || die "map those repos in GITHUB_REPOS ($SITE_DIR/site.env), or destroy the agents that use them"
+    ok "every git grant in use names a repo in GITHUB_REPOS"
   else
     echo "    skipped the profile check: python3-yaml isn't installed yet (this run would install it)"
   fi

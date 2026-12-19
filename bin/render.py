@@ -17,6 +17,7 @@ templates need no quoting or escaping.
   dominates      <profile.yaml> <other-profile.yaml>   exit 0 if the first holds at least the second's power (ADR 0032)
   github-request <github-repos>                        the body of agentctl github-token's request to GitHub
   github-creds                                         GitHub's answer (stdin) -> the token and git's Basic value
+  github-grants  <profile.yaml> <github-repos>         exit 0 if GITHUB_REPOS maps every repo the profile's git grant names
 """
 import base64
 import ipaddress
@@ -449,7 +450,13 @@ def telegram_key(name, token):
 
 
 def warn(msg):
+    """Something an operator should know; every agent stays on the gateway."""
     print(f"render: warning: {msg}", file=sys.stderr)
+
+
+def skip(msg):
+    """An agent left off the gateway. Its own prefix: agentctl resume refuses on these lines alone."""
+    print(f"render: skipping {msg}", file=sys.stderr)
 
 
 def agent_entry(d, profiles_dir):
@@ -464,26 +471,26 @@ def agent_entry(d, profiles_dir):
         if not d.is_dir() or not (d / "token").exists():
             return None
     except OSError as e:
-        warn(f"skipping {d}: {e}; its key is left off the gateway")
+        skip(f"{d}: {e}; its key is left off the gateway")
         return None
-    skip = f"its key is left off the gateway (fix it, or: agentctl destroy {d.name})"
+    left = f"its key is left off the gateway (fix it, or: agentctl destroy {d.name})"
     if not NAME_RE.match(d.name):
-        warn(f"skipping {d}: not a valid agent name; its key is left off the gateway (remove it by hand)")
+        skip(f"{d}: not a valid agent name; its key is left off the gateway (remove it by hand)")
         return None
     try:
         profile = (d / "profile").read_text().strip()
         token = (d / "token").read_text().strip()
     except OSError as e:
-        warn(f"skipping agent {d.name}: {e}; {skip}")
+        skip(f"agent {d.name}: {e}; {left}")
         return None
     if not NAME_RE.match(profile):
-        warn(f"skipping agent {d.name}: invalid profile name {profile!r} in {d / 'profile'}; {skip}")
+        skip(f"agent {d.name}: invalid profile name {profile!r} in {d / 'profile'}; {left}")
         return None
     if not (Path(profiles_dir) / f"{profile}.yaml").is_file():
-        warn(f"skipping agent {d.name}: its profile {profile} no longer exists in {profiles_dir}; {skip}")
+        skip(f"agent {d.name}: its profile {profile} no longer exists in {profiles_dir}; {left}")
         return None
     if not TOKEN_RE.match(token):
-        warn(f"skipping agent {d.name}: {d / 'token'} doesn't hold a valid token; {skip}")
+        skip(f"agent {d.name}: {d / 'token'} doesn't hold a valid token; {left}")
         return None
     return d.name, profile, token
 
@@ -533,6 +540,25 @@ def github_rule(name, full, level):
     return GITHUB_RULE.format(name=name, alts=" || ".join(alts))
 
 
+def unmapped_repos(p, repos):
+    """The repos loaded profile p's git grant names that the site's GITHUB_REPOS ({short: owner/repo}) doesn't."""
+    return [r for r in p["grants"]["git"] if r not in repos]
+
+
+def unmapped_message(missing):
+    which = "which isn't" if len(missing) == 1 else "which aren't"
+    return (f"grants git on {', '.join(missing)}, {which} in GITHUB_REPOS (site.env): map it there "
+            f"({missing[0]}=<owner>/<repo>), or remove the grant")
+
+
+def cmd_github_grants(path, github_repos_text):
+    """agentctl spawn and recreate, install.sh: refuse a profile whose git grant names a repo GITHUB_REPOS doesn't
+    map. (The gateway render only warns about one, for the agents already running.)"""
+    missing = unmapped_repos(load_profile(path), github_repos(github_repos_text))
+    if missing:
+        raise RenderError(f"profile {Path(path).stem} {unmapped_message(missing)}")
+
+
 def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token, mcp_subnet,
                 github_repos_text):
     llm_keys, mcp_keys, telegram_keys = [], [], []
@@ -574,12 +600,17 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
         mcp_keys.append({"key": token, "metadata": {"user": name}})
         if p["telegram"]:
             telegram_keys.append({"key": telegram_key(name, token), "metadata": {"user": name}})
-        for repo, level in p["grants"]["git"].items():
-            if repo not in repos:
-                raise RenderError(f"agent {name}'s profile {profile} grants git on {repo}, which isn't in GITHUB_REPOS "
-                                  f"(site.env): map it there ({repo}=<owner>/<repo>), or remove the grant")
+        # A grant GITHUB_REPOS doesn't map is left out with a warning, not refused: one agent's grant must never
+        # stop the render that revokes another agent's key (destroy) or lifts the kill switch (resume). spawn and
+        # recreate refuse such a profile (github-grants), and install.sh refuses one an agent uses.
+        missing = unmapped_repos(p, repos)
+        if missing:
+            warn(f"agent {name}'s profile {profile} {unmapped_message(missing)}; its GitHub access to it is left "
+                 "off the gateway until then")
+        granted = {r: lv for r, lv in p["grants"]["git"].items() if r in repos}
+        for repo, level in granted.items():
             github_rules.append(github_rule(name, repos[repo], level))
-        if p["grants"]["git"]:
+        if granted:
             github_keys += [{"key": base64.b64encode(f"x-access-token:{token}".encode()).decode(),
                              "metadata": {"user": name}},
                             {"key": token, "metadata": {"user": name}}]
@@ -897,7 +928,8 @@ COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
             "pi-models": (cmd_pi_models, 2), "pi-mcp": (cmd_pi_mcp, 2), "gateway": (cmd_gateway, 8),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
             "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2),
-            "github-request": (cmd_github_request, 1), "github-creds": (cmd_github_creds, 0)}
+            "github-request": (cmd_github_request, 1), "github-creds": (cmd_github_creds, 0),
+            "github-grants": (cmd_github_grants, 2)}
 
 if __name__ == "__main__":
     try:

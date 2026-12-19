@@ -665,7 +665,7 @@ class Gateway(RenderCase):
                 if prof is None:
                     (d / "profile").unlink()
                 cfg, err = self.gateway_warnings()
-                self.assertRegex(err, r"^render: warning: skipping .*" + match)
+                self.assertRegex(err, r"^render: skipping .*" + match)   # agentctl resume refuses on this prefix
                 self.assertIn("left off the gateway", err)
                 for section in (cfg["llm"]["policies"]["apiKey"]["keys"], cfg["mcp"]["policies"]["apiKey"]["keys"]):
                     self.assertEqual([k["key"] for k in section], [good])
@@ -678,7 +678,7 @@ class Gateway(RenderCase):
         (d / "token").chmod(0)
         self.addCleanup((d / "token").chmod, 0o600)
         cfg, err = self.gateway_warnings()
-        self.assertRegex(err, r"render: warning: skipping agent ok: .*Permission denied")
+        self.assertRegex(err, r"render: skipping agent ok: .*Permission denied")
         self.assertEqual(cfg["llm"]["policies"]["apiKey"]["keys"], [])
 
     def test_unreadable_agents_dir_dies(self):
@@ -787,14 +787,30 @@ class Gateway(RenderCase):
         self.assertNotIn("graphql", json.dumps(rules))
 
     def test_github_repos_checked(self):
-        # a grant on a repo GITHUB_REPOS doesn't map is refused, like a bad map
-        profiles = self.git_profiles(x={"other": "read"})
-        self.agent("x", "g-x")
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args(),
-                  match=r"agent x's profile g-x grants git on other, which isn't in GITHUB_REPOS")
-        shutil.rmtree(self.tmp / "agents" / "x")
-        self.agent("lead", "pi-lead")
-        self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(repos=""),
+        # The gateway leaves out a grant on a repo GITHUB_REPOS doesn't map, with a warning, and renders every
+        # agent's other keys: one agent's grant can't block another's revocation. github-grants (spawn, recreate,
+        # install.sh) refuses such a profile.
+        profiles = self.git_profiles(x={"other": "read"}, y={"agentplane": "push", "other": "read"})
+        self.agent("x", "g-x", token(1))
+        self.agent("y", "g-y", token(2))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args())
+        cfg = yaml.safe_load(out.getvalue())
+        self.assertRegex(err.getvalue(), r"^render: warning: agent x's profile g-x grants git on other, which isn't "
+                                         r"in GITHUB_REPOS")
+        self.assertIn("agent y's profile g-y grants git on other", err.getvalue())
+        self.assertNotIn("render: skipping", err.getvalue())
+        self.assertEqual(sorted(k["metadata"]["name"] for k in cfg["llm"]["policies"]["apiKey"]["keys"]), ["x", "y"])
+        keys, rules = self.github(cfg)
+        self.assertEqual(sorted(set(keys)), ["y"])
+        self.assertEqual(len(rules), 2)
+        self.assertNotIn("acme/other", json.dumps(rules))
+        self.call(self.render.cmd_github_grants, profiles / "g-y.yaml", "agentplane=acme/agentplane other=acme/other")
+        self.call(self.render.cmd_github_grants, PROFILES / "pi-web.yaml", "")
+        self.dies(self.render.cmd_github_grants, profiles / "g-x.yaml", self.REPOS,
+                  match=r"^profile g-x grants git on other, which isn't in GITHUB_REPOS")
+        self.dies(self.render.cmd_github_grants, PROFILES / "pi-lead.yaml", "",
                   match="grants git on agentplane, which isn't in GITHUB_REPOS")
         for bad in ("agentplane", "agentplane=acme", "agentplane=acme/", "Agentplane=acme/x", "a=-acme/x",
                     "a=acme/x/y", "a=acme/..", "a=acme/.", "a=ac me/x", "a=acme/x a=acme/y", "a=acme/x;rm",

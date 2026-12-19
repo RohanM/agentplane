@@ -1550,6 +1550,38 @@ class GitHub(AgentctlCase):
         self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(self.creates("pi-lead", m), [])
 
+    def unmap_agentplane(self):
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="agentplane=acme/agentplane"',
+                                                               'GITHUB_REPOS="other=acme/other"')
+        (self.ap.etc / "site.env").write_text(text)
+
+    def test_unmapped_repo_refuses_recreate(self):
+        self.up()
+        self.spawn("pi-lead", "lead")
+        self.unmap_agentplane()
+        m = self.ap.mark()
+        p = self.ap.run("recreate", "lead", check=False)
+        self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(self.creates("pi-lead", m), [])
+
+    def test_unmapped_repo_does_not_block_other_agents(self):
+        # GITHUB_REPOS loses a repo a live agent's grant names: that agent's GitHub rules are left out with a
+        # warning, and every other render still works: destroying another agent revokes its key, and resume.
+        self.up()
+        self.spawn("pi-lead", "lead")
+        self.spawn("pi-web", "plain")
+        self.unmap_agentplane()
+        p = self.ap.run("destroy", "plain", check=True)
+        self.assertIn("gateway key for plain revoked", p.stdout)
+        self.assertIn("agent lead's profile pi-lead grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(sorted(self.gateway_keys()), ["lead"])
+        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        self.assertEqual(cfg["gateways"]["github"]["apiKey"]["keys"], [])
+        self.ap.run("kill-all", check=True)
+        p = self.ap.run("resume", check=True)
+        self.assertIn("isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(sorted(self.gateway_keys()), ["lead"])
+
     def test_reload_into_a_gateway_without_github(self):
         self.up()
         self.ap.flag("gw-no-github")
@@ -1718,6 +1750,18 @@ class KillAll(AgentctlCase):
         p = self.ap.run("resume", check=False)
         self.assertIn("still killed", p.stderr)
         self.assertTrue(self.marker.exists())
+
+    def test_resume_with_a_warning_that_leaves_every_agent_in(self):
+        # No Claude token: the Claude agent stays on the gateway, off the claude-* route (ADR 0034). That
+        # warning leaves out no agent, so resume goes ahead and passes it on.
+        self.ap.run("spawn", "pi-claude", "cl", check=True)
+        self.ap.run("kill-all", check=True)
+        (self.ap.etc / "secrets" / "claude" / "operator.oauth_token").unlink()
+        p = self.ap.run("resume", check=True)
+        self.assertIn("no Claude token for the gateway: agents cl", p.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(sorted(self.gateway_keys()), ["cl", "pw", "zz"])
+        self.assertEqual(self.gateway_keys()["cl"]["allowedModels"], ["deepseek-v4.1-flash"])
 
     def test_kill_all_reports_what_it_could_not_stop(self):
         self.ap.flag("kill-ignored")

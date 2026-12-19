@@ -194,13 +194,14 @@ cmd_resume() {
   fi
   gw_lock   # from the render check to the new gateway (review F8)
   # The normal config must render (profiles, tokens, prices) before the switch is lifted, with every
-  # agent in it: render.py skips an agent directory it can't use with a warning (review F12), which other
-  # commands accept, but resume is a deliberate step and refuses.
+  # agent in it: render.py skips an agent directory it can't use (review F12; `render: skipping` lines),
+  # which other commands accept, but resume is a deliberate step and refuses. Its other warnings (no Claude
+  # token, a git grant GITHUB_REPOS doesn't map) leave every agent in, and are passed on.
   local warnings
   warnings=$(render_normal_gateway_config 2>&1 >/dev/null) \
     || { printf '%s\n' "$warnings" >&2; die "the gateway config doesn't render (above); still killed. Fix it, then rerun: agentctl resume"; }
-  if [[ -n "$warnings" ]]; then
-    printf '%s\n' "$warnings" >&2
+  [[ -z "$warnings" ]] || printf '%s\n' "$warnings" >&2
+  if grep -q '^render: skipping ' <<<"$warnings"; then
     die "the gateway config would leave out an agent (above); still killed. Fix it or destroy it, then rerun: agentctl resume"
   fi
   local since stopped=() n
