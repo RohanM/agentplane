@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends shellcheck python3-yaml jq
 
-      # run.sh downloads the agentgateway and bd releases pinned in versions.env and checks their sha256.
+      # run.sh downloads the agentgateway, gh and bd releases pinned in versions.env and checks their sha256.
       # --all: the tracker tests too (CLAUDE.md: --all before merging to main). --strict: any skipped
       # test fails the run, so a failed download or a missing tool can't pass unseen.
       - name: tests/run.sh --all --strict

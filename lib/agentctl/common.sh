@@ -55,7 +55,8 @@ GW_SECRETS=(opencode_go_api_key telegram_bot_token)
 PI_BUILD_ARGS=("NODE_IMAGE=$NODE_IMAGE" "PI_VERSION=$PI_VERSION"
                "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256"
                "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION" "AGENTGATEWAY_ASSET=$AGENTGATEWAY_ASSET"
-               "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256")
+               "AGENTGATEWAY_SHA256=$AGENTGATEWAY_SHA256"
+               "GH_VERSION=$GH_VERSION" "GH_ASSET=$GH_ASSET" "GH_SHA256=$GH_SHA256")
 
 # Image tags are computed lazily, when a subcommand first needs one, and cached per invocation: status, ps,
 # logs, notify, diag and usage/validation errors never hash the image directories.

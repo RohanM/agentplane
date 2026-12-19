@@ -1,7 +1,9 @@
 """The orchestrate skill's scripts (images/pi/skills/orchestrate/scripts, ADR 0032 step 5), against stand-ins:
 verdict on its own; wait-job against the real broker (bin/broker.py, a stub agentctl); land against a local bare
 repo standing in for github.com (git's own config sends the push there, as agentctl's does to the gateway) and a
-fake `gh` that answers the REST calls it makes. The skill's prose is checked on the host (ADR 0032, step 5)."""
+fake `gh` that answers the REST calls it makes. test_gateway_validate.py (GitHubRoute.test_land) runs land through
+the gateway's GitHub route instead, with the pinned gh and agentctl's environment (ADR 0032 step 4). The skill's
+prose is checked on the host (ADR 0032, step 5)."""
 import json
 import os
 import shutil

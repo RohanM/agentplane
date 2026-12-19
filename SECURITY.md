@@ -85,7 +85,11 @@ Each holds while the trusted components above hold, unless it says otherwise.
    route (ADR 0034; terms decision made by the operator 2026-12-18). Built 2026-12-19; not yet run on the
    host (until then, running Claude agents still hold the real token: recreate them, then rotate it).
 3. **Agents never see the Telegram bot token or the OpenCode Go key.** The gateway injects them; agents use
-   a dummy bot token and their own key (ADR 0007, 0003). Built; live since 2026-12-13.
+   a dummy bot token and their own key (ADR 0007, 0003). Built; live since 2026-12-13. Nor a GitHub
+   credential: an agent with a git grant uses its own gateway token as a stand-in, and the gateway swaps in
+   the GitHub App's installation token, which lasts an hour and lives only in the gateway's tmpfs. agentctl
+   mints it on the host from the App's key, which is mounted nowhere (ADR 0032 step 4). Built 2026-12-19; not
+   yet run on the host.
 4. **No Anthropic API key exists anywhere,** and the gateway adds the subscription token only to requests
    on its Anthropic route from Claude-enabled agents' keys, meant for the unmodified Claude Code binary
    (ADR 0009, 0034). Built. The route's `claude-cli/` user-agent rule is hygiene: an agent's other clients
@@ -131,8 +135,9 @@ Each holds while the trusted components above hold, unless it says otherwise.
     check the live rules before each start; the rules are applied atomically (ADR 0024 F1). Built.
 19. **The gateway publishes no host ports;** its admin and metrics listen on loopback only (ADR 0003,
     architecture.md §3). Built.
-20. **Each agent can reach only the gateway ports it uses** (3000, 4000, 4100; the notify port 4101 is
-    agentctl's alone, ADR 0029). Built.
+20. **Each agent can reach only the gateway ports it uses** (3000, 4000, 4100, 4200; the notify port 4101 is
+    agentctl's alone, ADR 0029). Built. On 4200 (GitHub) only agents with a git grant hold a key, and each
+    may make only the requests its level allows on its granted repos (ADR 0032 step 4).
 
 ### The operator's side
 21. **Agent work comes back as data, never as a repo.** `bin/agent-fetch` verifies and `fsck`s a bundle in a
@@ -156,8 +161,8 @@ Each holds while the trusted components above hold, unless it says otherwise.
     `/var/lib/agentplane` yourself.
 
 ### Planned, not built
-- GitHub access through the gateway with stand-in tokens; real credentials only in the gateway
-  ([plan](docs/plans/github-stand-in-tokens.md), ADR 0032 primitive 2).
+- GitHub's GraphQL API through the gateway (refused until then; stage 3 of the
+  [plan](docs/plans/github-stand-in-tokens.md)).
 - Gateway keys stored as hashes (`keyHash`; template TODO).
 - Filtering terminal escapes from `agentctl run` output (ADR 0027 F14).
 
@@ -177,6 +182,10 @@ Each holds while the trusted components above hold, unless it says otherwise.
 - **`agentplane` is effectively root.** A bug in `agentctl` that lets argument injection through is a host
   compromise; hence fixed subcommands and validated names only (ADR 0002).
 - **The gateway holds every secret**, the Claude token included (ADR 0034). Its compromise exposes them all.
+- **A git grant's levels are coarse** (ADR 0032 step 4): `push` lets an agent push any branch GitHub's
+  rulesets let the App push, and create or edit any pull request or comment on its repos; `read` lets it
+  read anything in them through the REST API. Which branches it may push, and what may merge to `main`, are
+  the rulesets' to enforce (ADR 0032, "The operator's part"), so they must be in place before any grant.
 - **Anything on `ap-mcp` can name any agent to the broker.** Only the gateway is attached there, and the
   firewall opens the broker's port to that bridge alone (ADR 0032). An MCP backend needs a network of its
   own, or the broker a backend key, before it is added.

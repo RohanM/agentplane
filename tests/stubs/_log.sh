@@ -25,7 +25,8 @@ stub_log() {
   echo "$n" >"$STUB_STATE/seq"
   printf '%s\0' "$@" >"$call.argv"
   : >"$call.env"
-  for v in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS SESSION_KEY TELEGRAM_BOT_TOKEN; do
+  for v in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS SESSION_KEY TELEGRAM_BOT_TOKEN GH_ENTERPRISE_TOKEN \
+           GIT_CONFIG_VALUE_2; do
     if [[ -v $v ]]; then printf '%s=%s\0' "$v" "${!v}" >>"$call.env"; fi
   done
 }

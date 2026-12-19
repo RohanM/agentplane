@@ -1,0 +1,11 @@
+[Unit]
+Description=agentplane: renew the gateway's GitHub token every 30 minutes (ADR 0032)
+
+[Timer]
+# Installation tokens last an hour; up gateway mints one for a new gateway, this keeps it fresh (and gives a
+# gateway restarted by its unit, which loses the token with its tmpfs, one within 30 minutes).
+OnBootSec=2min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

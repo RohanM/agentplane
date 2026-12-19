@@ -3,12 +3,14 @@
 # offline, without any real secret (ADR 0021). For agents testing agentplane in the sandbox; also works on
 # any machine with `agentgateway` on PATH.
 #
-# The real gateway reads provider keys from /run/secrets/<name> and the Telegram token and session key
-# from its environment (gateway/config.template.yaml). Validation needs all of them to exist, so this
-# copies the config to a temporary directory, points each /run/secrets/<name> at a dummy file there, and
-# runs agentgateway with dummy values in an otherwise empty environment.
+# The real gateway reads provider keys from /run/secrets/<name>, the GitHub token from /tmp/github/<name>,
+# its TLS certificate from /data/tls, and the Telegram token and session key from its environment
+# (gateway/config.template.yaml). Validation needs all of them to exist (and the certificate to parse), so
+# this copies the config to a temporary directory, points each of those files at a dummy there (a
+# throwaway certificate for /data/tls), and runs agentgateway with dummy values in an otherwise empty
+# environment.
 # Render a config first, e.g. (an empty agents directory gives no agent keys):
-#   mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes 172.30.30.0/24 >/tmp/gw.yaml
+#   mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes 172.30.30.0/24 agentplane=owner/agentplane >/tmp/gw.yaml
 #   agw-validate /tmp/gw.yaml
 set -euo pipefail
 if [[ $# -ne 1 ]]; then
@@ -21,12 +23,19 @@ agw=$(command -v agentgateway) || { echo "agw-validate: agentgateway is not on P
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/secrets"
+mkdir "$tmp/secrets" "$tmp/github" "$tmp/tls"
 # One dummy file per secret the config names (names can't start with a dot, so never . or ..).
-{ grep -oE '/run/secrets/[A-Za-z0-9_][A-Za-z0-9_.-]*' "$cfg" || true; } | sort -u | while read -r p; do
-  printf 'dummy\n' >"$tmp/secrets/${p##*/}"
+{ grep -oE '/(run/secrets|tmp/github)/[A-Za-z0-9_][A-Za-z0-9_.-]*' "$cfg" || true; } | sort -u | while read -r p; do
+  case $p in /run/secrets/*) d=secrets ;; *) d=github ;; esac
+  printf 'dummy\n' >"$tmp/$d/${p##*/}"
 done
-sed "s#/run/secrets/#$tmp/secrets/#g" "$cfg" >"$tmp/config.yaml"
+if grep -q '/data/tls/' "$cfg"; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=gateway -days 1 \
+    -keyout "$tmp/tls/gateway.key" -out "$tmp/tls/gateway.crt" 2>/dev/null \
+    || { echo "agw-validate: openssl couldn't make a throwaway certificate" >&2; exit 2; }
+fi
+sed -e "s#/run/secrets/#$tmp/secrets/#g" -e "s#/tmp/github/#$tmp/github/#g" -e "s#/data/tls/#$tmp/tls/#g" \
+  "$cfg" >"$tmp/config.yaml"
 
 env -i PATH=/usr/local/bin:/usr/bin:/bin \
   SESSION_KEY=0000000000000000000000000000000000000000000000000000000000000000 \

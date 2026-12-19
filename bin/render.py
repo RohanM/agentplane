@@ -10,11 +10,13 @@ templates need no quoting or escaping.
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
   pi-mcp         <profile.yaml> <token-file>          pi's mcp.json: the broker's tools, with a grant (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id> <claude-token: yes|no>
-                 <net-mcp-subnet>
+                 <net-mcp-subnet> <github-repos>
   notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
   status-json    <profiles-dir> <killed-since|->       agentctl status --json (states on stdin; ADR 0028)
   dominates      <profile.yaml> <other-profile.yaml>   exit 0 if the first holds at least the second's power (ADR 0032)
+  github-request <github-repos>                        the body of agentctl github-token's request to GitHub
+  github-creds                                         GitHub's answer (stdin) -> the token and git's Basic value
 """
 import base64
 import ipaddress
@@ -74,6 +76,38 @@ NOTIFY_ID_MAX = 2 ** 53
 # agentctl mounts at this path when the token file exists. render.py never reads the token.
 CLAUDE_AUTH = {"key": {"value": {"file": "/run/secrets/claude_oauth_token"},
                        "location": {"header": {"name": "authorization", "prefix": "Bearer "}}}}
+# ADR 0032 step 4: the gateway's GitHub listener (:4200). GITHUB_REPOS in the site config maps the short names
+# grants.git uses to GitHub's owner/repo, space-separated: "agentplane=RohanM/agentplane". GitHub's own name rules.
+GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
+GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+# What each git level allows on a repo, on top of the levels before it (GIT_LEVELS): (method, path, query).
+# {repo} is the repo's owner/repo, matched case-insensitively (as GitHub does); paths are regexes over the
+# path alone (request.path has no query), and the query is checked (the whole query) only where git names
+# its service there.
+# git smart HTTP is /<owner>/<repo>[.git]/...; REST is under /api/v3/ (gh's GitHub Enterprise layout), with
+# GET open to the repo's read API only through characters that need no escaping (no %, so no encoded
+# slashes or dots), and no dot segments anywhere (GITHUB_RULE). GraphQL (/api/graphql) is never allowed: its
+# operation is in the body (the plan's stage 3).
+GITHUB_ACCESS = {
+    "read": (("GET", "/{repo}([.]git)?/info/refs", "service=git-upload-pack"),
+             ("POST", "/{repo}([.]git)?/git-upload-pack", None),
+             ("GET", "/api/v3/repos/{repo}(/[-A-Za-z0-9_.~:@+,=/]*)?", None),
+             ("GET", "/api/v3/(user|rate_limit|meta)", None)),
+    "push": (("GET", "/{repo}([.]git)?/info/refs", "service=git-receive-pack"),
+             ("POST", "/{repo}([.]git)?/git-receive-pack", None),
+             ("POST", "/api/v3/repos/{repo}/pulls", None),
+             ("PATCH", "/api/v3/repos/{repo}/pulls/[0-9]+", None),
+             ("POST", "/api/v3/repos/{repo}/(issues|pulls)/[0-9]+/comments", None),
+             ("PATCH", "/api/v3/repos/{repo}/(issues|pulls)/comments/[0-9]+", None)),
+    "merge": (("PUT", "/api/v3/repos/{repo}/pulls/[0-9]+/merge", None),),
+}
+# One rule per agent and repo: its key, no dot segment (/. or /.. ending a segment: GitHub could resolve them
+# into another repo's path), and one of the requests its level allows.
+GITHUB_RULE = 'apiKey.user == "{name}" && !request.path.matches("/[.][.]?(/|$)") && ({alts})'
+# The installation token agentctl github-token asks for: the App's permissions (ADR 0032), for the mapped
+# repos only, even if the App was given more.
+GITHUB_PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+GITHUB_TOKEN_RE = re.compile(r"^ghs_[A-Za-z0-9_]{20,250}$")
 
 
 class RenderError(Exception):
@@ -300,11 +334,16 @@ def load_profile(path, _spawned_by=()):
         raise RenderError(f"{where}: mcp_tools needs MCP backends on the gateway, which aren't built yet; "
                           "profiles that need them can't be spawned")
 
+    grants = load_grants(p, where)
+    if grants["git"] and kind != "pi":
+        # agentctl gives an agent with a git grant gh's and git's settings and the gateway's CA, at a mount
+        # point the pi image makes (ADR 0032 step 4).
+        raise RenderError(f"{where}: grants.git needs kind pi (gh and the gateway's CA mount point are in the pi image)")
     loaded = {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
         "claude_model": claude_model,
-        "telegram": channel == "telegram", "skills": skills, "grants": load_grants(p, where),
+        "telegram": channel == "telegram", "skills": skills, "grants": grants,
     }
     # The no-escalation rule, checked here, statically (ADR 0032): every profile in grants.spawn exists and
     # holds no more power than this one, and no profile can reach itself through spawn lists. So agentctl
@@ -330,7 +369,7 @@ def cmd_profile(path):
     print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}\n"
           f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}\n"
           f"P_SPAWN={' '.join(g['spawn'])}\nP_SPAWN_MAX={g['spawn_max']}\nP_CONTROL={' '.join(g['control'])}\n"
-          f"P_NOTIFY={str(g['notify']).lower()}")
+          f"P_NOTIFY={str(g['notify']).lower()}\nP_GIT={' '.join(f'{r}={lv}' for r, lv in g['git'].items())}")
 
 
 def cmd_dominates(path, other):
@@ -468,8 +507,39 @@ def broker_url(subnet):
     return f"http://{net.network_address + 1}:{BROKER_PORT}/mcp"
 
 
-def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token, mcp_subnet):
+def github_repos(text):
+    """The site's GITHUB_REPOS -> {short name: "owner/repo"}. Empty: no repo may be granted."""
+    repos = {}
+    for item in text.split():
+        short, _, full = item.partition("=")
+        owner, _, repo = full.partition("/")
+        if (not NAME_RE.match(short) or not GITHUB_OWNER_RE.match(owner) or not GITHUB_REPO_RE.match(repo)
+                or repo in (".", "..")):
+            raise RenderError(f"GITHUB_REPOS (site.env): {item!r} isn't name=owner/repo")
+        if short in repos:
+            raise RenderError(f"GITHUB_REPOS (site.env) names {short} twice")
+        repos[short] = full
+    return repos
+
+
+def github_rule(name, full, level):
+    """The gateway's allow rule for agent name on GitHub repo full (owner/repo) at a git level."""
+    repo = "(?i:" + full.replace(".", "[.]") + ")"
+    alts = []
+    for lv in GIT_LEVELS[:GIT_LEVELS.index(level) + 1]:
+        for method, path, query in GITHUB_ACCESS[lv]:
+            alt = f'request.method == "{method}" && request.path.matches("^{path.replace("{repo}", repo)}$")'
+            alts.append(f"({alt})" if query is None else f'({alt} && request.uri.matches("^[^?]*[?]{query}$"))')
+    return GITHUB_RULE.format(name=name, alts=" || ".join(alts))
+
+
+def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token, mcp_subnet,
+                github_repos_text):
     llm_keys, mcp_keys, telegram_keys = [], [], []
+    # ADR 0032 step 4: keys and rules on the GitHub listener, for agents with a git grant only. The keys are the
+    # agent's token in both forms clients send: gh's `token <t>`, and git's Basic base64(x-access-token:<t>).
+    repos = github_repos(github_repos_text)
+    github_keys, github_rules = [], ["false"]   # never matches: no grants is deny-all, not allow-all (ADR 0024)
     # claude_token: yes if agentctl gives the gateway the operator's Claude token (ADR 0034). Without it,
     # no key may use claude-* (fail closed for Claude only; the gateway would refuse a missing file).
     if claude_token not in ("yes", "no"):
@@ -504,6 +574,15 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
         mcp_keys.append({"key": token, "metadata": {"user": name}})
         if p["telegram"]:
             telegram_keys.append({"key": telegram_key(name, token), "metadata": {"user": name}})
+        for repo, level in p["grants"]["git"].items():
+            if repo not in repos:
+                raise RenderError(f"agent {name}'s profile {profile} grants git on {repo}, which isn't in GITHUB_REPOS "
+                                  f"(site.env): map it there ({repo}=<owner>/<repo>), or remove the grant")
+            github_rules.append(github_rule(name, repos[repo], level))
+        if p["grants"]["git"]:
+            github_keys += [{"key": base64.b64encode(f"x-access-token:{token}".encode()).decode(),
+                             "metadata": {"user": name}},
+                            {"key": token, "metadata": {"user": name}}]
     # ADR 0024, pending the operator's choice: all Telegram agents share the one bot, so each could read the
     # others' updates (and Telegram's getUpdates serves one poller: two would steal each other's updates).
     # Until there is one bot per agent, at most one agent may have the Telegram channel.
@@ -523,13 +602,45 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
                                ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
                                ("@AGENT_TELEGRAM_KEYS@", telegram_keys), ("@NOTIFY_KEYS@", notify_keys),
                                ("@NOTIFY_CHAT_ID@", chat_id),
-                               ("@CLAUDE_AUTH@", CLAUDE_AUTH if claude else None)):
+                               ("@CLAUDE_AUTH@", CLAUDE_AUTH if claude else None),
+                               ("@GITHUB_KEYS@", github_keys), ("@GITHUB_RULES@", github_rules)):
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:
             raise RenderError(f"{template}: expected {placeholder} on one non-comment line, found {len(hits)}")
         lines[hits[0]] = lines[hits[0]].replace(placeholder, json.dumps(value, separators=(",", ":")))
     sys.stdout.write("".join(lines))
+
+
+def cmd_github_request(github_repos_text):
+    """agentctl github-token: the body of POST /app/installations/<id>/access_tokens. The token is limited to the
+    mapped repos (names within the installation's account, so they share one owner) and GITHUB_PERMISSIONS."""
+    repos = github_repos(github_repos_text)
+    owners = {full.split("/")[0].lower() for full in repos.values()}
+    if not repos:
+        raise RenderError("GITHUB_REPOS (site.env) is empty: no repo to mint a token for")
+    if len(owners) > 1:
+        raise RenderError(f"GITHUB_REPOS (site.env) names repos of several owners ({', '.join(sorted(owners))}); "
+                          "one GitHub App installation covers one account")
+    body = {"repositories": sorted({full.split("/")[1] for full in repos.values()}), "permissions": GITHUB_PERMISSIONS}
+    sys.stdout.write(json.dumps(body, separators=(",", ":")) + "\n")
+
+
+def cmd_github_creds():
+    """agentctl github-token: GitHub's answer on stdin -> two lines, the installation token (the gateway's REST
+    credential) and base64(x-access-token:<token>) (git's Basic credential). Refuses anything but a token."""
+    raw = sys.stdin.read(1 << 20)
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    token = answer.get("token") if isinstance(answer, dict) else None
+    if not isinstance(token, str) or not GITHUB_TOKEN_RE.match(token):
+        # GitHub's message, or the start of an answer that isn't JSON; never a JSON answer's other fields
+        said = str(answer.get("message") or "") if isinstance(answer, dict) else "" if answer is not None else raw[:200]
+        said = "".join(c for c in said if c.isprintable())[:300]
+        raise RenderError(f"GitHub gave no installation token; it said: {said or '(nothing)'}")
+    sys.stdout.write(token + "\n" + base64.b64encode(f"x-access-token:{token}".encode()).decode() + "\n")
 
 
 def cmd_notify_body(telegram_id):
@@ -783,9 +894,10 @@ def cmd_status_json(profiles_dir, killed_since):
 
 
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "pi-mcp": (cmd_pi_mcp, 2), "gateway": (cmd_gateway, 7),
+            "pi-models": (cmd_pi_models, 2), "pi-mcp": (cmd_pi_mcp, 2), "gateway": (cmd_gateway, 8),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
-            "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2)}
+            "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2),
+            "github-request": (cmd_github_request, 1), "github-creds": (cmd_github_creds, 0)}
 
 if __name__ == "__main__":
     try:

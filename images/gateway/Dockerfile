@@ -20,7 +20,10 @@ FROM ${BASE_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini curl \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /usr/local/bin/agentgateway /usr/local/bin/agentgateway
+# gateway-start: makes the GitHub token's files, then runs agentgateway (ADR 0032 step 4).
+COPY --chmod=0755 gateway-start /usr/local/bin/gateway-start
 # Run as the agentplane user's uid (agentctl passes --user), so it can read the group-agentplane secret
 # files and write /data. This default is only a fallback: never root.
 USER 65534
-ENTRYPOINT ["/usr/bin/tini", "--", "agentgateway", "-f", "/data/config.yaml"]
+ENTRYPOINT ["/usr/bin/tini", "--", "gateway-start"]
+CMD ["-f", "/data/config.yaml"]

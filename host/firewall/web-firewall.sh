@@ -45,7 +45,7 @@ SITE_ENV=/etc/agentplane/site.env
 STATE=/run/agentplane-firewall.rules
 IPT="iptables -w"
 IP6T="ip6tables -w"
-GW_PORTS=3000,4000,4100          # MCP, LLM, Telegram routes on the gateway
+GW_PORTS=3000,4000,4100,4200     # MCP, LLM, Telegram and GitHub (ADR 0032) routes on the gateway
 BROKER_PORT=3100                 # bin/broker.py PORT, bin/render.py BROKER_PORT
 LOG_LIMIT="-m limit --limit 6/min --limit-burst 20"
 # parent chain | match | our chain (uninstall.sh has the same list)
@@ -190,7 +190,7 @@ ip6_guard() {
 # --- ap-web: forwarded traffic entering from the bridge ---------------------------------------------
 chain AP-WEB-EGRESS
 r "-A AP-WEB-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
-# Agents -> gateway (MCP, LLM, Telegram) and -> resolver.
+# Agents -> gateway (MCP, LLM, Telegram, GitHub) and -> resolver.
 r "-A AP-WEB-EGRESS -d $AP_WEB_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
 r "-A AP-WEB-EGRESS -d $AP_WEB_RESOLVER_IP -p udp --dport 53 -j ACCEPT"
 r "-A AP-WEB-EGRESS -d $AP_WEB_RESOLVER_IP -p tcp --dport 53 -j ACCEPT"

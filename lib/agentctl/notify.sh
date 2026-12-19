@@ -5,8 +5,8 @@
 # The bot token stays in the gateway (ADR 0007): agentctl never reads it for this. It sends the message from
 # inside the gateway's container to the gateway's own notify listener (127.0.0.1:4101), with a key only
 # agentctl holds. The gateway checks the request (sendMessage only, the site's chat only, plain text, no
-# other field) and swaps in the token. Agents can't reach that listener (the firewall allows them 3000, 4000
-# and 4100 on the gateway) and don't have the key.
+# other field) and swaps in the token. Agents can't reach that listener (the firewall allows them 3000, 4000,
+# 4100 and 4200 on the gateway) and don't have the key.
 
 # agentctl's key for the notify listener: gateway state like the session key, generated once. The gateway
 # config holds it (as it holds every agent's token); no container is given this file.

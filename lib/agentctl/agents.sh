@@ -87,13 +87,19 @@ agent_docker() {
 # the loaded profile). HOME is a tmpfs; pi's own directory is the state volume.
 pi_docker() {
   local verb=$1 dir=$2; shift 2
-  local claude=()
+  local claude=() github=() tf=$dir/token
+  [[ -f "$tf" ]] || tf=$dir/token.new
+  if [[ -n "${P[git]}" ]]; then
+    # ADR 0032 step 4: GitHub through the gateway, the agent's token as the stand-in (github.sh).
+    local -x GH_ENTERPRISE_TOKEN GIT_CONFIG_VALUE_2
+    github_agent_env "$tf"
+    github=("${GITHUB_AGENT_FLAGS[@]}")
+  fi
   if [[ -n "${P[claude_model]}" ]]; then
     # ADR 0017, 0034: Claude Code (run by pi-claude-bridge) through the gateway's claude-* route, which adds
     # the operator's token; the container has only the image's placeholder CLAUDE_CODE_OAUTH_TOKEN. The
     # agent's gateway token rides in x-agentplane-token, and reaches docker by name from this process's
     # environment, never as an argument (visible in ps).
-    local tf=$dir/token; [[ -f "$tf" ]] || tf=$dir/token.new
     local -x ANTHROPIC_CUSTOM_HEADERS
     ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: $(<"$tf")"
     claude=(-e ANTHROPIC_CUSTOM_HEADERS
@@ -105,7 +111,7 @@ pi_docker() {
   docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
     --memory "${P[memory]}" --memory-swap "${P[memory]}" --pids-limit "${P[pids]}" \
     --tmpfs /home/pi:rw,mode=1777,size=256m \
-    -e "AGENTPLANE_MODEL=${P[model]}" -e "AGENTPLANE_SKILLS=${P[skills]}" "${claude[@]}" \
+    -e "AGENTPLANE_MODEL=${P[model]}" -e "AGENTPLANE_SKILLS=${P[skills]}" "${claude[@]}" "${github[@]}" \
     -v "$dir/workspace:/workspace" \
     -v "$dir/state:/home/pi/.pi/agent" \
     -v "$dir/models.json$CFG_SUFFIX:/home/pi/.pi/agent/models.json:ro" \
@@ -127,7 +133,8 @@ claude_token() {
 # P: the loaded profile, filled by load_profile from `render.py profile`'s P_<FIELD>=value lines
 # (P_CLAUDE_MODEL becomes P[claude_model]). render.py holds the only list of fields: one it stops printing
 # fails under set -u instead of reading as empty. claude_model is empty unless the profile enables Claude
-# Code (ADR 0017); skills is space-separated (ADR 0033).
+# Code (ADR 0017); skills is space-separated (ADR 0033); git is space-separated repo=level, empty without a
+# git grant (ADR 0032).
 declare -A P=()
 # load_profile NAME: fill P from profiles/NAME.yaml, checked by render.py.
 load_profile() {

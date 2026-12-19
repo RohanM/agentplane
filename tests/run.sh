@@ -3,7 +3,7 @@
 #   tests/run.sh [--all] [--offline] [--strict] [-v] [-j N] [PATTERN...]
 #     --all       also run the tracker tests (real bd, ~55 s) when nothing they cover changed since main
 #     --strict    a skipped test fails the run (CI, .github/workflows/checks.yml: a failed download fails)
-#     --offline   don't download the pinned agentgateway and bd binaries (their tests are skipped unless cached)
+#     --offline   don't download the pinned agentgateway, gh and bd binaries (their tests are skipped unless cached)
 #     -v          more output from the unit tests
 #     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
 #     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
@@ -146,6 +146,43 @@ else
   [[ -z "${AGENTGATEWAY_BIN:-}" ]] || failed+=(agentgateway-bin)
   unset AGENTGATEWAY_BIN
   note "SKIPPING the gateway config validation: no verified binary$( (( OFFLINE )) && echo ' (--offline)')"
+fi
+
+# ---------------------------------------------------------------- the pinned gh binary
+# For test_gateway_validate.py (the orchestrate skill's land, through the gateway, with the pi image's gh): $GH_TEST_BIN,
+# else the cache, else a download of the release asset (versions.env GH_*), both checksums checked.
+gh_ok() { [[ -f "$1" ]] && echo "$GH_BIN_SHA256  $1" | sha256sum -c --status - 2>/dev/null; }
+find_gh() {
+  local cached=$CACHE/gh-${GH_VERSION#v} work
+  if [[ -n "${GH_TEST_BIN:-}" ]]; then
+    gh_ok "$GH_TEST_BIN" || { note "GH_TEST_BIN=$GH_TEST_BIN doesn't match versions.env's GH_BIN_SHA256" >&2; return 1; }
+    echo "$GH_TEST_BIN"; return
+  fi
+  if gh_ok "$cached"; then echo "$cached"; return; fi
+  (( OFFLINE )) && return 1
+  command -v curl >/dev/null || { note "curl is missing; can't download gh" >&2; return 1; }
+  note "downloading gh $GH_VERSION (~15 MB, once; cached in tmp/test-cache/)" >&2
+  mkdir -p "$CACHE"
+  work=$(mktemp -d "$CACHE/gh.XXXXXX")
+  if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 600 -o "$work/$GH_ASSET" \
+       "https://github.com/cli/cli/releases/download/$GH_VERSION/$GH_ASSET" \
+     && echo "$GH_SHA256  $work/$GH_ASSET" | sha256sum -c --status - \
+     && tar -xzf "$work/$GH_ASSET" -C "$work" --strip-components=2 "${GH_ASSET%.tar.gz}/bin/gh" && gh_ok "$work/gh"; then
+    chmod 0755 "$work/gh" && mv "$work/gh" "$cached"
+    rm -rf "$work"
+    echo "$cached"
+  else
+    rm -rf "$work"; note "gh download or checksum failed (offline?)" >&2; return 1
+  fi
+}
+bold "gh $GH_VERSION"
+if gh=$(find_gh); then
+  export GH_TEST_BIN=$gh
+  note "using $gh (sha256 ok)"
+else
+  [[ -z "${GH_TEST_BIN:-}" ]] || failed+=(gh-bin)
+  unset GH_TEST_BIN
+  note "SKIPPING the orchestrate skill's land through the gateway: no verified gh$( (( OFFLINE )) && echo ' (--offline)')"
 fi
 
 # ---------------------------------------------------------------- the pinned bd binary

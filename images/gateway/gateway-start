@@ -1,0 +1,13 @@
+#!/bin/sh
+# The gateway's entrypoint: agentgateway with the given arguments, once the files its GitHub routes read the
+# App's installation token from exist (ADR 0032 step 4). They're in /tmp, a tmpfs inside this container, so
+# the token never reaches the host's disk; `agentctl github-token` writes them through docker exec, and the
+# gateway reloads them when they change. agentgateway refuses a config naming a missing file, so they start
+# empty, and GitHub refuses every request (401) until the first token. agentctl's validation runs this too.
+set -eu
+umask 077
+mkdir -p /tmp/github
+for f in api_token git_basic; do
+  [ -e "/tmp/github/$f" ] || : >"/tmp/github/$f"
+done
+exec agentgateway "$@"

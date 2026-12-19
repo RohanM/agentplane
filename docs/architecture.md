@@ -42,6 +42,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
  │  • MCP  → gateway:3000/mcp       │       │  • MCP  → gateway:3000/mcp       │
  │  • web_fetch/search/http: direct │       │    (fetch/search via MCP)        │
  │  • Telegram → gateway:4100       │       │  • Telegram → gateway:4100       │
+ │  • GitHub → gateway:4200 (TLS)   │       │  • GitHub → gateway:4200 (TLS)   │
  │  • DNS → ap-dns (logged)         │       │                                  │
  └──────┬───────────────────────────┘       └─────────────┬────────────────────┘
         │  DOCKER-USER firewall: drop RFC1918,            │
@@ -51,7 +52,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
     internet            gateway (agentgateway) ◄── secrets: /etc/agentplane/secrets
                         on ap-web, ap-sealed, ap-mcp, ap-egress; no host ports
                               │
-                  Anthropic · OpenCode Go · Telegram · the broker (host, via ap-mcp)
+          Anthropic · OpenCode Go · Telegram · GitHub · the broker (host, via ap-mcp)
 ```
 
 Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`, uid 10001, a memory and pids limit, and only its own `/workspace` + state volumes.
@@ -175,6 +176,12 @@ on ap-web, ap-sealed, ap-mcp and ap-egress, with no host ports and admin on the 
   - `:4100` Telegram: the bot token stays in the gateway (ADR 0007); only an agent with the Telegram channel
     may use it, with its own key, and at most one such agent exists (ADR 0024).
   - `:4101` notify: `agentctl notify` only, not reachable from agents (ADR 0029).
+  - `:4200` GitHub, over TLS (ADR 0032 step 4): to agents with a git grant it looks like a GitHub Enterprise
+    host. git smart HTTP goes on to github.com and REST (`/api/v3/`) to api.github.com, with the GitHub
+    App's installation token (`agentctl github-token`, every 30 minutes) in place of the agent's own token;
+    each agent may make only the requests its grant's level allows on its granted repos (read, push,
+    merge). GraphQL is refused. The certificate comes from a CA agentctl makes, name-constrained to
+    `gateway`, whose key it never keeps.
 - Logs: JSON to stdout (`journalctl -u agentplane-gateway`, `agentctl logs gateway`). TODO: decide on a file
   under `/var/log/agentplane` with logrotate, or journald retention.
 - The resolver (`ap-dns`, blocky) runs on ap-web at `AP_WEB_RESOLVER_IP`, query log in `/var/log/agentplane/dns/`.
