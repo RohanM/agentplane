@@ -26,7 +26,7 @@ what has also run on the host; ADR status lines don't. Update it after a deploy 
 | The Claude token in the gateway, agents on a placeholder (0034) | Not yet run: `up gateway`, `recreate` each Claude agent, `smoke.sh secrets claude-live`, then rotate the token. |
 | `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, tracker, orchestrate, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
 | Persistent home (0018) | Proposed; not built. |
-| Grants, owners, `--as` (0032 step 2); pi's MCP client, the orchestrate skill (0032 step 5) | Not yet run: step 5 needs the git route (step 4); then the `TODO`s in ADR 0032's "Built: step 5". |
+| Grants, owners, `--as` (0032 step 2); pi's MCP client, the orchestrate skill (0032 step 5) | Not yet run: docs/plans/adr0032-host-checks.md sections 5 and 7; then the `TODO`s in ADR 0032's "Built: step 5". |
 | The broker: agents' lifecycle tools through the gateway (0032 step 3) | Not yet run: `install.sh`, `agentctl reload`, then the `TODO`s in ADR 0032's "The broker". |
 | GitHub through the gateway: git and gh with stand-in tokens, the App's token in the gateway (0032 step 4) | Not yet run: the GitHub App and rulesets, `install.sh`, `up gateway`, `github-token`, `recreate` pi-lead, then the `TODO`s in ADR 0032's "GitHub through the gateway". |
 

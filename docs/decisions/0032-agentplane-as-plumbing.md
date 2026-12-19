@@ -1,7 +1,8 @@
 # 0032: agentplane as plumbing: primitives and capabilities, with workflows in skills
 
 Date: 2026-12-16 · Status: **accepted for steps 0–5** of the order of work (2026-12-19, with the decisions in
-"Decisions for implementation" below); messages and triggers stay proposed. **Amends 0028** (the
+"Decisions for implementation" below); steps 0–5 **built** 2026-12-19, not yet run on the host
+(docs/plans/adr0032-host-checks.md); messages and triggers stay proposed. **Amends 0028** (the
 boundary becomes platform vs skills). **Reframes 0026 and 0030**: orchestrate, review and merge become the
 first workflow to be rebuilt as a skill. **Replaces** architecture.md §5 Phase 7's "gateway-mediated
 spawning" sketch.
