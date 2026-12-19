@@ -21,7 +21,14 @@ Restart=on-failure
 RestartSec=5
 # No NoNewPrivileges, ProtectSystem and the like: the broker's children inherit them, and its children are
 # sudo (setuid) and agentctl, which writes /var/lib/agentplane and runs docker. The broker's limits are the
-# user it runs as (in neither the docker nor the agentplane group) and its sudoers rule.
+# user it runs as (in neither the docker nor the agentplane group) and its sudoers rule, and these two.
+# The children inherit both, and keep working: agentctl's temporary files are its own (it hands docker
+# their contents, never a /tmp path: bundles go by pipe), and nothing it writes for an agent comes near
+# 1 GiB. The broker itself writes only the database (child output goes through pipes, tail kept), so
+# LimitFSIZE caps that: full, a run fails until the day's jobs expire, rather than the host's disk filling.
+# TODO on the host: during a run, /proc/<agentctl's pid>/limits shows "Max file size 1073741824" (sudo kept it).
+PrivateTmp=yes
+LimitFSIZE=1G
 
 [Install]
 WantedBy=multi-user.target

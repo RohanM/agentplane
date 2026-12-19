@@ -7,11 +7,13 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from support import REPO, data_mkdtemp
@@ -290,6 +292,39 @@ class Tools(BrokerCase):
         self.assertEqual(self.tool("fetch-out", {"agent": "bob", "repo": "proj"}),
                          (True, "agentctl: refused: alice doesn't control bob"))
 
+    def test_a_refused_bundle_in_is_the_error_reported(self):
+        # bundle-in refuses before it reads, so bundle-out fails too, writing to a closed pipe.
+        self.respond({"bundle-out": {"rc": 1, "stderr": "error: write failed: Broken pipe\n"},
+                      "bundle-in": {"rc": 3, "stderr": "agentctl: refused: alice doesn't control bob\n"}})
+        self.assertEqual(self.tool("send-in", {"agent": "bob", "repo": "proj"}),
+                         (True, "agentctl: refused: alice doesn't control bob"))
+        self.assertEqual(self.logs[-1]["outcome"], "refused")
+
+    def test_send_in_keeps_only_the_end_of_long_output(self):
+        (self.data / "out").write_bytes(b"x" * (4 << 20) + b"the end\n")
+        self.respond({"bundle-out": {"stdout": "b", "stderr": "e" * (4 << 20)}, "bundle-in": {"stdout_file": "out"}})
+        err, out = self.tool("send-in", {"agent": "alice-impl", "repo": "proj"})
+        self.assertFalse(err)
+        self.assertLessEqual(len(out), self.mod.MAX_OUTPUT)
+        self.assertTrue(out.endswith("the end"))
+        self.respond({"bundle-out": {"rc": 1, "stderr": "e" * (4 << 20) + "the end\n"}, "bundle-in": {"rc": 1}})
+        err, out = self.tool("send-in", {"agent": "alice-impl", "repo": "proj"})
+        self.assertTrue(err)
+        self.assertLessEqual(len(out), self.mod.MAX_STDERR)
+        self.assertTrue(out.endswith("the end"))
+
+    def test_the_broker_writes_no_temporary_files(self):
+        # The unit's PrivateTmp is a second line: child output, however long, never reaches the disk.
+        tempfile.tempdir = str(self.data / "no-such-directory")
+        self.addCleanup(setattr, tempfile, "tempdir", None)
+        self.respond({"bundle-out": {"stdout": "b", "stderr": "warning\n"}, "bundle-in": {"stdout": "updated\n"},
+                      "run": {"stdout": "the answer\n", "stderr": "e" * (1 << 20) + "the end\n"}})
+        self.assertEqual(self.tool("send-in", {"agent": "alice-impl", "repo": "proj"}), (False, "updated"))
+        _, r = self.result(self.start_job({"agent": "alice-impl", "input": "go"}), until="running")
+        self.assertEqual((r["state"], r["output"]), ("done", "the answer\n"))
+        self.assertLessEqual(len(r["stderr"]), self.mod.MAX_STDERR)
+        self.assertTrue(r["stderr"].endswith("the end"))
+
 
 class Jobs(BrokerCase):
     def test_run_returns_a_job_and_result_gives_its_outcome(self):
@@ -300,7 +335,7 @@ class Jobs(BrokerCase):
         self.assertEqual((err, r["state"]), (False, "running"))
         err, out = self.tool("run", {"agent": "alice-impl", "input": "again"})
         self.assertTrue(err)
-        self.assertIn("already has a running job", out)
+        self.assertIn("a running job on alice-impl", out)
         other = self.start_job({"agent": "alice-review", "input": "review"})
         self.release()
         for j in (job, other):
@@ -313,6 +348,69 @@ class Jobs(BrokerCase):
                           ["--as", "alice", "run", "alice-review"]])
         self.assertEqual(next(c for c in runs if "alice-impl" in c["argv"])["stdin"], task)
         self.start_job({"agent": "alice-impl", "input": "a new task"})      # the agent is free again
+
+    def test_a_refused_caller_cant_hold_another_callers_run(self):
+        self.respond({"run": {"wait_for": "release", "rc": 3, "stderr": "agentctl: refused: bob may not run alice-impl\n"}})
+        refused = self.start_job({"agent": "alice-impl", "input": "go"}, caller="bob")
+        self.start_job({"agent": "alice-impl", "input": "go"})
+        err, out = self.tool("run", {"agent": "alice-impl", "input": "again"})
+        self.assertTrue(err)
+        self.assertIn("a running job on alice-impl", out)
+        self.release()
+        _, r = self.result(refused, caller="bob", until="running")
+        self.assertEqual((r["state"], r["exit_code"]), ("failed", 3))
+
+    def test_a_run_that_fails_to_start_frees_its_agent(self):
+        # A lone surrogate is valid JSON but no UTF-8: refused before any job exists.
+        msg = self.rpc("tools/call", {"name": "run", "arguments": {"agent": "alice-impl", "input": "go \ud800"}})
+        self.assertTrue(msg["result"]["isError"], msg)
+        self.assertIn("input", msg["result"]["content"][0]["text"])
+        real = self.mod.threading
+
+        class NoThreads:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def Thread(self, *a, **k):
+                raise RuntimeError("can't start new thread")
+
+        self.mod.threading = NoThreads()
+        self.assertEqual(self.rpc("tools/call", {"name": "run", "arguments": {"agent": "alice-impl", "input": "go"}})
+                         ["error"]["code"], -32603)
+        self.mod.threading = real
+        self.respond({"run": {}})
+        self.result(self.start_job({"agent": "alice-impl", "input": "go"}), until="running")
+        self.assertEqual(len(self.calls("run")), 1)
+
+    def test_running_jobs_are_capped(self):
+        self.mod.MAX_JOBS, self.mod.MAX_CALLER_JOBS = 3, 2
+        self.start()
+        self.respond({"run": {"wait_for": "release"}})
+        jobs = [self.start_job({"agent": a, "input": "go"}) for a in ("a1", "a2")]
+        err, out = self.tool("run", {"agent": "a3", "input": "go"})
+        self.assertTrue(err)
+        self.assertTrue(out.startswith("broker: busy:"), out)
+        jobs.append(self.start_job({"agent": "a1", "input": "go"}, caller="bob"))
+        self.assertTrue(self.tool("run", {"agent": "c1", "input": "go"}, caller="carol")[0])
+        self.assertEqual(self.logs[-1]["outcome"], "busy")
+        self.release()
+        for j, caller in zip(jobs, ("alice", "alice", "bob")):
+            self.assertEqual(self.result(j, caller, until="running")[1]["state"], "done")
+        self.result(self.start_job({"agent": "a3", "input": "go"}), until="running")
+        self.assertEqual(len(self.calls("run")), 4)
+
+    def test_finished_jobs_are_kept_one_day(self):
+        self.respond({"run": {}})
+        old, new = (self.start_job({"agent": a, "input": "go"}) for a in ("a1", "a2"))
+        for j in (old, new):
+            self.result(j, until="running")
+        with sqlite3.connect(self.data / "broker.db") as c:
+            for j, hours in ((old, 25), (new, 23)):
+                when = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                c.execute("UPDATE jobs SET finished = ? WHERE id = ?", (when, j))
+        self.start_job({"agent": "a3", "input": "go"})      # each run clears out the expired jobs
+        self.assertEqual(self.tool("result", {"job": old}), (True, f"no job {old} of yours"))
+        self.assertEqual(self.result(new)[1]["state"], "done")
 
     def test_a_refused_run_ends_its_job_with_the_refusal(self):
         self.respond({"run": {"rc": 3, "stderr": "agentctl: refused: alice may not run bob\n"}})
@@ -349,6 +447,42 @@ class Jobs(BrokerCase):
         self.release()
         self.start_job({"agent": "alice-impl", "input": "go"})
         self.assertEqual(self.result(job)[1]["state"], "lost")   # the old run ending doesn't revive it
+
+
+class Limits(BrokerCase):
+    def test_agentctl_calls_in_flight_are_capped(self):
+        self.mod.MAX_CALLS, self.mod.MAX_CALLER_CALLS = 3, 2
+        self.start()
+        self.respond({"status": {"wait_for": "release", "stdout": "{}"}})
+        answers = []
+
+        def status(caller):
+            t = threading.Thread(target=lambda: answers.append(self.tool("status", caller=caller)))
+            t.start()
+            return t
+
+        def in_flight(n):
+            for _ in range(200):
+                if len(self.calls("status")) == n:
+                    return
+                time.sleep(0.05)
+            self.fail(f"{len(self.calls('status'))} calls in flight, not {n}")
+
+        waiting = [status("alice"), status("alice")]
+        in_flight(2)
+        err, out = self.tool("status")
+        self.assertTrue(err)
+        self.assertTrue(out.startswith("broker: busy:"), out)
+        waiting.append(status("bob"))
+        in_flight(3)
+        self.assertTrue(self.tool("status", caller="carol")[0])
+        self.assertEqual(self.logs[-1]["outcome"], "busy")
+        self.release()
+        for t in waiting:
+            t.join(30)
+        self.assertEqual(answers, [(False, "{}")] * 3)
+        self.assertEqual(self.tool("status"), (False, "{}"))
+        self.assertEqual(len(self.calls("status")), 4)
 
 
 class CallsAndLogs(BrokerCase):
