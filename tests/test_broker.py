@@ -5,7 +5,9 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -131,6 +133,22 @@ class BrokerCase(unittest.TestCase):
         r = json.loads(out)
         self.assertEqual((r["agent"], r["state"]), (args["agent"], "running"))
         return r["job"]
+
+    def exercise(self):
+        """Every tool, every argument form; returns the job id."""
+        self.respond({"bundle-out": {"stdout": "b"}})
+        self.tool("spawn", {"profile": "pi-dev", "suffix": "impl"})
+        self.tool("status")
+        self.tool("destroy", {"agent": "alice-impl"})
+        self.tool("notify", {"message": "hello"})
+        self.tool("send-in", {"agent": "alice-impl", "repo": "proj"})
+        self.tool("fetch-out", {"agent": "alice-impl", "repo": "proj"})
+        jobs = [self.start_job(a) for a in ({"agent": "a1", "input": "x"}, {"agent": "a2", "input": "x", "json": True},
+                                            {"agent": "a3", "input": "x", "repo": "proj"},
+                                            {"agent": "a4", "input": "x", "json": False, "repo": "proj"})]
+        for j in jobs:
+            self.result(j, until="running")
+        return jobs[0]
 
 
 class Protocol(BrokerCase):
@@ -334,22 +352,6 @@ class Jobs(BrokerCase):
 
 
 class CallsAndLogs(BrokerCase):
-    def exercise(self):
-        """Every tool, every argument form; returns the job id."""
-        self.respond({"bundle-out": {"stdout": "b"}})
-        self.tool("spawn", {"profile": "pi-dev", "suffix": "impl"})
-        self.tool("status")
-        self.tool("destroy", {"agent": "alice-impl"})
-        self.tool("notify", {"message": "hello"})
-        self.tool("send-in", {"agent": "alice-impl", "repo": "proj"})
-        self.tool("fetch-out", {"agent": "alice-impl", "repo": "proj"})
-        jobs = [self.start_job(a) for a in ({"agent": "a1", "input": "x"}, {"agent": "a2", "input": "x", "json": True},
-                                            {"agent": "a3", "input": "x", "repo": "proj"},
-                                            {"agent": "a4", "input": "x", "json": False, "repo": "proj"})]
-        for j in jobs:
-            self.result(j, until="running")
-        return jobs[0]
-
     def test_agentctl_is_run_directly_never_through_a_shell(self):
         self.exercise()
         calls = self.calls()
@@ -378,6 +380,61 @@ class CallsAndLogs(BrokerCase):
             with self.subTest(subnet=bad):
                 with self.assertRaises(ValueError):
                     self.mod.listen_addr(bad)
+
+
+def broker_sudoers():
+    """host/sudoers.d/agentplane's rule for the broker: (runas, program, compiled argument regex)."""
+    rules = [l for l in (REPO / "host" / "sudoers.d" / "agentplane").read_text().splitlines()
+             if l.startswith("agentplane-broker ")]
+    assert len(rules) == 1, rules
+    m = re.fullmatch(r"agentplane-broker ALL=\((\w+)\) NOPASSWD: (\S+) (\^.*\$)", rules[0])
+    assert m, rules[0]
+    return m.group(1), m.group(2), m.group(3)
+
+
+class Sudoers(BrokerCase):
+    """The broker's sudoers rule (sudo >= 1.9.10 matches the arguments, joined by spaces, against an anchored
+    POSIX extended regex; these patterns mean the same in Python's re)."""
+
+    def test_the_rule_allows_every_command_the_broker_runs(self):
+        runas, prog, args = broker_sudoers()
+        self.assertEqual(self.mod.AGENTCTL, ("/usr/bin/sudo", "-n", "-u", runas, prog))
+        self.assertEqual((runas, prog), ("agentplane", "/usr/local/sbin/agentctl"))
+        self.assertNotRegex(args, r"[,:=\\]")      # each would need a backslash in sudoers
+        self.exercise()
+        calls = self.calls()
+        self.assertEqual(len(calls), 12)
+        for c in calls:
+            with self.subTest(argv=c["argv"]):
+                self.assertRegex(" ".join(c["argv"]), re.compile(args))
+
+    def test_the_rule_refuses_anything_else(self):
+        rule = re.compile(broker_sudoers()[2])
+        for line in ("--as aa spawn pi-dev impl", "--as aa spawn pi-dev 2nd", "--as aa status --json",
+                     "--as aa run aa-impl", "--as aa run aa-impl --json", "--as aa run aa-impl --in proj",
+                     "--as aa run aa-impl --json --in proj", "--as aa destroy aa-impl", "--as aa notify",
+                     "--as aa bundle-out aa proj", "--as aa bundle-in aa-impl proj"):
+            with self.subTest(allowed=line):
+                self.assertTrue(rule.fullmatch(line))
+        for line in ("status --json", "--as aa status", "--as aa recreate aa-impl", "--as aa reload",
+                     "--as aa destroy aa-impl --keep-workspace", "--as aa run aa-impl --in proj --json",
+                     "--as aa run aa-impl --json --json", "--as aa run aa-impl --in", "--as aa run aa-impl --in ../x",
+                     "--as aa spawn pi-dev", "--as aa spawn pi-dev impl extra", "--as Aa status --json",
+                     "--as aa  status --json", "--as aa status --json ", "--as aa status --json; id",
+                     "--as aa status --json\n", "--as -x status --json", "--as aa notify hello",
+                     "--as aa bundle-in aa-impl", "--as aa bundle-in aa-impl /etc", "--as aa logs aa-impl",
+                     "--as aa --as bb status --json", "--as aa destroy *", "--as aa up gateway"):
+            with self.subTest(refused=line):
+                self.assertIsNone(rule.fullmatch(line))
+
+    @unittest.skipUnless(shutil.which("visudo") or os.path.exists("/usr/sbin/visudo"), "no visudo")
+    def test_visudo_parses_the_file(self):
+        # Syntax only: visudo doesn't check a regex (an unbalanced one passes), hence the tests above.
+        f = self.data / "sudoers"
+        f.write_text((REPO / "host" / "sudoers.d" / "agentplane").read_text().replace("@OPERATOR@", "nobody"))
+        p = subprocess.run([shutil.which("visudo") or "/usr/sbin/visudo", "-c", "-f", str(f)],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
 if __name__ == "__main__":

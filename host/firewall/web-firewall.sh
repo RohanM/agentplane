@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Firewall for the agent bridges (ap-web, ap-sealed). Idempotent; re-applied by agentplane-firewall.service
-# whenever docker.service (re)starts.
+# Firewall for the agent bridges (ap-web, ap-sealed), and for the broker's port on the host (ADR 0032).
+# Idempotent; re-applied by agentplane-firewall.service whenever docker.service (re)starts.
 #   web-firewall.sh            apply the rules (root)
 #   web-firewall.sh --check    exit 0 only if the rules from the last apply are all still in place (root;
 #                              the ExecStartPre of the gateway, resolver and agent units, ADR 0024)
@@ -29,6 +29,11 @@
 # resolver get no special egress rights from sitting on ap-web: the gateway's own egress is via ap-egress,
 # and the resolver's upstreams are DoH over 443 (resolver/blocky.yml), which the internet rule allows.
 #
+# The broker (bin/broker.py) listens on the host's ap-mcp address, port BROKER_PORT, and trusts the caller
+# named in the header the gateway sets. So only the gateway may reach it: connections to that port are
+# accepted from br-ap-mcp alone (where only the gateway is attached), and dropped from anywhere else, the
+# host's own processes and the agent bridges included.
+#
 # Why ACCEPT rather than RETURN for the allowed internal paths: with enable_icc=false, Docker drops traffic
 # between containers on the same bridge after DOCKER-USER returns. So agent->gateway and agent->resolver
 # traffic (and its replies) must be accepted here explicitly.
@@ -41,10 +46,12 @@ STATE=/run/agentplane-firewall.rules
 IPT="iptables -w"
 IP6T="ip6tables -w"
 GW_PORTS=3000,4000,4100          # MCP, LLM, Telegram routes on the gateway
+BROKER_PORT=3100                 # bin/broker.py PORT, bin/render.py BROKER_PORT
 LOG_LIMIT="-m limit --limit 6/min --limit-burst 20"
-# parent chain : bridge : our chain (uninstall.sh has the same list)
-JUMPS=(DOCKER-USER:br-ap-web:AP-WEB-EGRESS INPUT:br-ap-web:AP-WEB-INPUT
-       DOCKER-USER:br-ap-sealed:AP-SEALED-FWD INPUT:br-ap-sealed:AP-SEALED-INPUT)
+# parent chain | match | our chain (uninstall.sh has the same list)
+JUMPS=("DOCKER-USER|-i br-ap-web|AP-WEB-EGRESS" "INPUT|-i br-ap-web|AP-WEB-INPUT"
+       "DOCKER-USER|-i br-ap-sealed|AP-SEALED-FWD" "INPUT|-i br-ap-sealed|AP-SEALED-INPUT"
+       "INPUT|-p tcp --dport $BROKER_PORT|AP-BROKER-INPUT")
 
 die() { echo "agentplane-firewall: error: $*" >&2; exit 1; }
 
@@ -60,9 +67,9 @@ if [[ $MODE == dry-run ]]; then (( $# <= 2 )) || die "$USAGE"; else (( $# <= 1 )
 
 # our_rules: `iptables -S` of our chains, in a fixed order.
 our_rules() {
-  local spec parent br ch
+  local spec parent match ch
   for spec in "${JUMPS[@]}"; do
-    IFS=: read -r parent br ch <<<"$spec"
+    IFS='|' read -r parent match ch <<<"$spec"
     $IPT -S "$ch"
   done
 }
@@ -73,8 +80,9 @@ our_rules() {
 if [[ $MODE == check ]]; then
   [[ -r $STATE ]] || die "no record of an applied firewall ($STATE); run: systemctl reload-or-restart agentplane-firewall"
   for spec in "${JUMPS[@]}"; do
-    IFS=: read -r parent br ch <<<"$spec"
-    $IPT -C "$parent" -i "$br" -j "$ch" 2>/dev/null || die "jump $parent -i $br -j $ch is missing"
+    IFS='|' read -r parent match ch <<<"$spec"
+    # shellcheck disable=SC2086   # match is several words, and none is a glob
+    $IPT -C "$parent" $match -j "$ch" 2>/dev/null || die "jump $parent $match -j $ch is missing"
   done
   for br in br-ap-web br-ap-sealed; do
     $IP6T -C INPUT -i "$br" -j DROP 2>/dev/null || die "ip6tables INPUT drop for $br is missing"
@@ -89,7 +97,7 @@ fi
 # shellcheck disable=SC1090
 source "$SITE_ENV"
 for v in NET_WEB_SUBNET NET_WEB_DYNAMIC_RANGE AP_WEB_GATEWAY_IP AP_WEB_RESOLVER_IP \
-         NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE AP_SEALED_GATEWAY_IP; do
+         NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE AP_SEALED_GATEWAY_IP NET_MCP_SUBNET; do
   [[ -n "${!v:-}" ]] || die "$v is not set in $SITE_ENV"
 done
 
@@ -125,6 +133,7 @@ check_net() {
 check_net NET_WEB_SUBNET    NET_WEB_DYNAMIC_RANGE    AP_WEB_GATEWAY_IP AP_WEB_RESOLVER_IP
 check_net NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE AP_SEALED_GATEWAY_IP
 [[ $AP_WEB_GATEWAY_IP != "$AP_WEB_RESOLVER_IP" ]] || die "AP_WEB_GATEWAY_IP and AP_WEB_RESOLVER_IP are equal"
+valid_cidr "$NET_MCP_SUBNET" || die "NET_MCP_SUBNET=$NET_MCP_SUBNET is not an IPv4 CIDR"
 
 # The bridges must exist, or -i rules would silently match nothing. (Docker creates the Linux bridge when
 # the network is created; TODO verify in Phase 1 that this holds before any container attaches.)
@@ -210,6 +219,14 @@ log_drop AP-SEALED-FWD "ap-drop sealed:"
 jump DOCKER-USER -i br-ap-sealed -j AP-SEALED-FWD
 input_guard br-ap-sealed AP-SEALED-INPUT
 
+# --- The broker: its port on the host, from the gateway's network alone (ADR 0032) -------------------
+# The broker binds the host's address on br-ap-mcp, inside NET_MCP_SUBNET. A missing bridge fails closed:
+# the ACCEPT then matches nothing.
+chain AP-BROKER-INPUT
+r "-A AP-BROKER-INPUT -i br-ap-mcp -d $NET_MCP_SUBNET -j ACCEPT"
+log_drop AP-BROKER-INPUT "ap-drop broker:"
+jump INPUT -p tcp --dport "$BROKER_PORT" -j AP-BROKER-INPUT
+
 INPUT_RULES=$'*filter\n'"$C$R"$'COMMIT\n'
 if [[ $MODE == dry-run ]]; then
   printf '%s' "$INPUT_RULES"
@@ -224,4 +241,4 @@ ip6_guard br-ap-sealed
 (umask 077; our_rules >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE") || die "can't record the applied rules in $STATE"
 
 echo "agentplane: firewall applied (web: gateway $AP_WEB_GATEWAY_IP, resolver $AP_WEB_RESOLVER_IP;" \
-     "sealed: gateway $AP_SEALED_GATEWAY_IP)"
+     "sealed: gateway $AP_SEALED_GATEWAY_IP; broker: port $BROKER_PORT from br-ap-mcp)"
