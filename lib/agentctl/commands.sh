@@ -75,12 +75,14 @@ status_json() {
     done
     while read -r name; do
       [[ "$name" =~ $NAME_RE ]] || continue
+      [[ -z "$AS" ]] || as_sees "$name" || continue   # --as: only what the caller may see (ADR 0032)
       kind=$(agent_kind "$name"); c=$(agent_container "$name" "$kind")
       prof=$(cat "$AGENTS_DIR/$name/profile" 2>/dev/null || echo -)
       complete=false; [[ -e "$AGENTS_DIR/$name/token" ]] && complete=true
       unit=$(systemctl is-active "agentplane-$(agent_unit "$name" "$kind").service" 2>/dev/null || true)
       running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null) || running=absent
-      printf 'agent\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$complete" "$unit" "$c" "$running"
+      printf 'agent\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$complete" "$unit" "$c" "$running" \
+        "$(owner_of "$name")"
     done < <(kill_agent_names | LC_ALL=C sort -u)
   } | render status-json "$AP_OPT/profiles" "$since"
 }

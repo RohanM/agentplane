@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from support import REPO, STUB_PATH, STUBS, AgentctlEnv, run_pty
+from support import REPO, SITE_ENV, STUB_PATH, STUBS, AgentctlEnv, run_pty
 
 HARDENING = [["--runtime=runsc"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"]]
 LIMITS = ("--user", "--memory", "--pids-limit")
@@ -807,7 +807,8 @@ class Names(AgentctlCase):
                  "attach": ("attach", "{}"), "run": ("run", "{}"), "push": ("push", "{}"), "pull": ("pull", "{}"),
                  "up": ("up", "{}"), "down": ("down", "{}"),
                  "bundle_in_agent": ("bundle-in", "{}", "repo"), "bundle_in_repo": ("bundle-in", "ws", "{}"),
-                 "bundle_out_agent": ("bundle-out", "{}", "repo"), "bundle_out_repo": ("bundle-out", "ws", "{}")}
+                 "bundle_out_agent": ("bundle-out", "{}", "repo"), "bundle_out_repo": ("bundle-out", "ws", "{}"),
+                 "as": ("--as", "{}", "status", "--json")}
 
     def check_invalid_names(self, cmd):
         for name in self.BAD:
@@ -821,6 +822,7 @@ class Names(AgentctlCase):
 
     def test_reserved_names(self):
         for args in (("spawn", "pi-web", "gateway"), ("spawn", "web", "resolver"), ("destroy", "gateway"),
+                     ("spawn", "pi-web", "operator"), ("--as", "operator", "status", "--json"),
                      ("recreate", "resolver"), ("diag", "gateway"), ("attach", "gateway"), ("run", "resolver"),
                      ("push", "gateway"), ("pull", "resolver"), ("bundle-in", "gateway", "repo"),
                      ("bundle-out", "resolver", "repo")):
@@ -994,7 +996,9 @@ class Status(AgentctlCase):
         agents = {a["name"]: a for a in s["agents"]}
         self.assertEqual(sorted(agents), ["half", "pw", "zz"])
         self.assertEqual(agents["pw"], {"name": "pw", "kind": "pi", "profile": "pi-web", "complete": True,
-                                        "unit": "active", "container": "pi-pw", "state": "running"})
+                                        "unit": "active", "container": "pi-pw", "state": "running",
+                                        "owner": "operator", "grants": {"spawn": [], "spawn_max": 0, "control": [],
+                                                                        "git": {}, "notify": False}})
         self.assertEqual((agents["zz"]["kind"], agents["zz"]["state"]), ("zeroclaw", "stopped"))
         self.assertEqual((agents["half"]["complete"], agents["half"]["profile"], agents["half"]["state"]),
                          (False, None, "absent"))
@@ -1028,6 +1032,259 @@ class Status(AgentctlCase):
                 self.assertIn("usage: agentctl status [--json]", self.ap.run("status", *args, check=False).stderr)
         self.ap.flag("ps-fails")
         self.assertIn("docker can't be asked", self.ap.run("status", "--json", check=False).stderr)
+
+
+# Test profiles for a two-level tree: t-boss spawns t-mid, which spawns pi-web; t-boss's control grant names
+# ops-*. Both hold exactly pi-web's limits, so each dominates what it spawns.
+T_PROFILE = ("kind: pi\nnetwork: web\nmemory: 1g\npids: 512\nmodels: {model: deepseek-v4.1-flash}\n"
+             "budget: {usd_per_day: 5, tokens_per_day: 200000000}\n")
+T_BOSS = T_PROFILE + 'grants: {spawn: [t-mid, pi-web], spawn_max: 3, control: ["ops-*"], notify: true}\n'
+T_MID = T_PROFILE + "grants: {spawn: [pi-web], spawn_max: 2}\n"
+
+
+class PolicyCase(AgentctlCase):
+    """agentctl --as <agent> (ADR 0032): the broker's calls on an agent's behalf, checked against its grants
+    and what it owns."""
+
+    def setUp(self):
+        super().setUp()
+        self.up()
+        self.set_max_agents("10")
+        (self.ap.opt / "profiles" / "t-boss.yaml").write_text(T_BOSS)
+        (self.ap.opt / "profiles" / "t-mid.yaml").write_text(T_MID)
+
+    def set_max_agents(self, value):
+        (self.ap.etc / "site.env").write_text(SITE_ENV + ("" if value is None else f"MAX_AGENTS={value}\n"))
+
+    def as_spawn(self, caller, profile, suffix):
+        p = self.ap.run("--as", caller, "spawn", profile, suffix, check=True)
+        self.assertEqual(p.stdout, f"{caller}-{suffix}\n")        # the name alone; everything else on stderr
+        return p.stdout.strip()
+
+    def refused(self, *args, match, stdin=b"x"):
+        """agentctl ARGS is a policy refusal: exit 3, `agentctl: refused:`, and nothing done."""
+        m = self.ap.mark()
+        p = self.ap.run(*args, stdin=stdin)
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertTrue(p.stderr.startswith("agentctl: refused: "), p.stderr)
+        self.assertIn(match, p.stderr)
+        self.assertEqual(p.stdout, "")
+        self.assertFalse([c for c in self.ap.calls(m)
+                          if c.prog == "sudo" or c.args[:1] in (["create"], ["rm"], ["exec"], ["run"])])
+        return p
+
+    def status(self, *caller):
+        args = ("--as", caller[0]) if caller else ()
+        return json.loads(self.ap.run(*args, "status", "--json", check=True).stdout)
+
+
+class AsAgent(PolicyCase):
+    """lead: the operator's pi-lead agent."""
+
+    def setUp(self):
+        super().setUp()
+        self.spawn("pi-lead", "lead")
+
+    def test_spawn_by_an_agent(self):
+        p = self.ap.run("--as", "lead", "spawn", "pi-dev", "impl", check=True)
+        self.assertEqual(p.stdout, "lead-impl\n")
+        self.assertIn("agent lead-impl up", p.stderr)
+        self.assertIn("lead-impl", self.gateway_keys())
+        self.assertIn("agentplane-pi@lead-impl.service", self.ap.units())
+        agents = {a["name"]: a for a in self.status()["agents"]}
+        self.assertEqual((agents["lead-impl"]["owner"], agents["lead-impl"]["profile"]), ("lead", "pi-dev"))
+        self.assertEqual(agents["lead"]["owner"], "operator")
+        self.assertEqual(agents["lead"]["grants"], {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
+                                                    "git": {"agentplane": "merge"}, "notify": True})
+        # what it owns, it controls
+        m = self.ap.mark()
+        self.ap.run("--as", "lead", "run", "lead-impl", stdin=b"do it", check=True)
+        self.assertEqual(self.ap.docker("exec", m)[-1].args, ["exec", "-i", "pi-lead-impl", "agentplane-pi", "--print"])
+        self.ap.run("--as", "lead", "destroy", "lead-impl", check=True)
+        self.assertFalse((self.ap.agents / "lead-impl").exists())
+        self.assertNotIn("lead-impl", self.gateway_keys())
+
+    def test_refusals(self):
+        self.spawn("pi-web", "plain")
+        self.as_spawn("lead", "pi-dev", "impl")
+        for sub in ("ps", "recreate", "logs", "diag", "attach", "push", "pull", "up", "down", "reload", "kill-all",
+                    "resume", "frobnicate", "--json"):
+            with self.subTest(sub=sub):
+                self.refused("--as", "lead", sub, "lead-impl", match=f"{sub} isn't allowed with --as")
+        for args, match in ((("--as", "ghost", "status", "--json"), "no such agent: ghost"),
+                            (("--as", "lead", "spawn", "pi-web", "w"), "lead may not spawn pi-web"),
+                            (("--as", "plain", "spawn", "pi-dev", "x"), "plain may not spawn pi-dev (its grants.spawn: none)"),
+                            (("--as", "plain", "notify"), "plain has no notify grant"),
+                            (("--as", "lead", "run", "plain"), "lead doesn't control plain"),
+                            (("--as", "lead", "destroy", "plain"), "lead doesn't control plain"),
+                            (("--as", "lead", "bundle-in", "plain", "repo"), "lead doesn't control plain"),
+                            (("--as", "lead", "bundle-out", "plain", "repo"), "lead doesn't control plain"),
+                            (("--as", "lead", "run", "lead"), "lead doesn't control lead"),       # itself: only bundles
+                            (("--as", "lead", "destroy", "lead"), "lead doesn't control lead"),
+                            (("--as", "lead-impl", "run", "lead"), "lead-impl doesn't control lead"),   # nor its owner
+                            (("--as", "lead", "run", "ghost"), "lead doesn't control ghost")):
+            with self.subTest(args=args):
+                self.refused(*args, match=match)
+        self.assertEqual(sorted(a["name"] for a in self.status()["agents"]), ["lead", "lead-impl", "plain"])
+        m = self.ap.mark()
+        for sub, bad in (("run", "../x"), ("destroy", "a" * 32), ("bundle-in", "Bad"), ("bundle-out", ""),
+                         ("run", "operator")):
+            with self.subTest(sub=sub, target=bad):
+                p = self.ap.run("--as", "lead", sub, bad, "repo", stdin=b"x")
+                self.assertEqual(p.returncode, 1)
+                self.assertRegex(p.stderr, "invalid name|reserved name")
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog in ("docker", "sudo")])
+
+    def test_bundles_in_and_out_of_itself(self):
+        m = self.ap.mark()
+        self.ap.run("--as", "lead", "bundle-in", "lead", "repo", stdin=b"bundle", check=True)
+        self.ap.run("--as", "lead", "bundle-out", "lead", "repo", check=True)
+        self.assertEqual([c.args[:3] for c in self.ap.docker("exec", m)],
+                         [["exec", "-i", "pi-lead"], ["exec", "pi-lead", "sh"]])
+
+    def test_names(self):
+        longest = "x" * (31 - len("lead-"))
+        self.assertEqual(self.as_spawn("lead", "pi-dev", longest), f"lead-{longest}")
+        self.spawn("pi-web", "lead-taken")               # the operator's names are used as given
+        m = self.ap.mark()
+        p = self.ap.run("--as", "lead", "spawn", "pi-dev", longest + "y")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(f"lead-{longest}y is over 31 characters", p.stderr)
+        for bad in ("Bad", "-x", "a b", "../x", "x;id", ""):
+            with self.subTest(suffix=bad):
+                p = self.ap.run("--as", "lead", "spawn", "pi-dev", bad)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("invalid name suffix", p.stderr)
+        self.assertEqual(self.ap.calls(m), [])
+        p = self.ap.run("--as", "lead", "spawn", "pi-dev", "taken")
+        self.assertIn("agent lead-taken already exists", p.stderr)
+        self.assertEqual((self.ap.agents / "lead-taken" / "owner").read_text(), "operator\n")
+
+    def test_spawn_max(self):
+        for s in ("a", "b", "c"):
+            self.as_spawn("lead", "pi-dev", s)
+        p = self.refused("--as", "lead", "spawn", "pi-dev", "d", match="lead already owns 3 live agents")
+        self.assertRegex(p.stderr, r"grants.spawn_max: lead-a \(\d+ min old\) lead-b \(\d+ min old\) "
+                                   r"lead-c \(\d+ min old\); destroy one first")
+        self.assertFalse((self.ap.agents / "lead-d").exists())
+        self.ap.run("--as", "lead", "destroy", "lead-b", check=True)
+        self.as_spawn("lead", "pi-dev", "d")
+
+    def test_max_agents(self):
+        self.set_max_agents("2")                         # lead is live
+        self.as_spawn("lead", "pi-dev", "a")
+        self.refused("--as", "lead", "spawn", "pi-dev", "b",
+                     match="the host has 2 live agents, and MAX_AGENTS (site.env) is 2")
+        self.spawn("pi-web", "extra")                    # the operator counts, but is never refused
+        self.refused("--as", "lead", "spawn", "pi-dev", "b", match="the host has 3 live agents")
+        for value in (None, "", "0", "six", "1000"):
+            with self.subTest(MAX_AGENTS=value):
+                self.set_max_agents(value)
+                m = self.ap.mark()
+                p = self.ap.run("--as", "lead", "spawn", "pi-dev", "b")
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("MAX_AGENTS in", p.stderr)
+                self.assertFalse(self.ap.docker("create", m))
+
+    def test_kill_switch(self):
+        (self.ap.home / "killed").write_text("killed_at=2026-12-14T01:02:03Z\n")
+        for args in (("status", "--json"), ("spawn", "pi-dev", "x"), ("notify",)):
+            with self.subTest(args=args):
+                self.refused("--as", "lead", *args, match="the kill switch is set")
+
+    def test_control_grant_reaches_only_dominated_agents(self):
+        self.spawn("t-boss", "boss")                      # its control grant names ops-*
+        self.spawn("pi-web", "ops-1")
+        self.spawn("pi-claude", "ops-big")
+        self.ap.run("--as", "boss", "run", "ops-1", stdin=b"x", check=True)
+        for sub in ("run", "destroy"):
+            with self.subTest(sub=sub):
+                self.refused("--as", "boss", sub, "ops-big",
+                             match="boss's control grant names ops-big, but profile pi-claude holds more power than "
+                                   "t-boss on: claude_code, memory, pids, budget.usd_per_day, budget.tokens_per_day")
+        self.ap.run("--as", "boss", "destroy", "ops-1", check=True)
+        self.assertFalse((self.ap.agents / "ops-1").exists())
+
+    def test_notify_says_which_agent_sent_it(self):
+        self.ap.run("--as", "lead", "notify", stdin=b"merged #12\n", check=True)
+        _, body = (self.ap.state / "notify.stdin").read_bytes().split(b"\n", 1)
+        self.assertEqual(json.loads(body)["text"], "lead: merged #12")
+
+    def test_usage(self):
+        m = self.ap.mark()
+        for args in (("--as",), ("--as", "lead")):
+            with self.subTest(args=args):
+                p = self.ap.run(*args)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("usage: agentctl [--as <agent>]", p.stderr)
+        p = self.ap.run("--as", "lead", "spawn", "pi-dev")
+        self.assertIn("usage: agentctl --as <agent> spawn <profile> <suffix>", p.stderr)
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog in ("docker", "sudo")])
+
+
+class Ownership(PolicyCase):
+    """boss, the operator's t-boss agent, owns boss-m and boss-w2; boss-m owns boss-m-w. ops-1, the operator's
+    pi-web agent, is named by boss's control grant (ops-*)."""
+    TREE = ["boss", "boss-m", "boss-m-w", "boss-w2"]
+
+    def setUp(self):
+        super().setUp()
+        self.spawn("t-boss", "boss")
+        self.as_spawn("boss", "t-mid", "m")
+        self.as_spawn("boss-m", "pi-web", "w")
+        self.as_spawn("boss", "pi-web", "w2")
+        self.spawn("pi-web", "ops-1")
+
+    def test_owner_sees_and_controls_what_it_owns(self):
+        self.assertEqual({a["name"]: a["owner"] for a in self.status("boss")["agents"]},
+                         {"boss": "operator", "boss-m": "boss", "boss-m-w": "boss-m", "boss-w2": "boss",
+                          "ops-1": "operator"})                      # ops-1: named by boss's control grant
+        self.assertEqual([a["name"] for a in self.status("boss-m")["agents"]], ["boss-m", "boss-m-w"])
+        self.assertEqual([a["name"] for a in self.status("ops-1")["agents"]], ["ops-1"])
+        self.assertEqual(len(self.status()["agents"]), 5)
+        p = self.ap.run("--as", "boss", "status")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("usage: agentctl --as <agent> status --json", p.stderr)
+        for caller in ("boss", "boss-m"):
+            with self.subTest(caller=caller):
+                m = self.ap.mark()
+                self.ap.run("--as", caller, "run", "boss-m-w", stdin=b"x", check=True)
+                self.assertEqual(self.ap.docker("exec", m)[-1].args[2], "pi-boss-m-w")
+        self.refused("--as", "boss-m", "run", "boss", match="boss-m doesn't control boss")
+        self.refused("--as", "boss-m", "run", "boss-w2", match="boss-m doesn't control boss-w2")
+        self.refused("--as", "boss-m-w", "destroy", "boss-m", match="boss-m-w doesn't control boss-m")
+        # an agent's destroy cascades too
+        self.ap.run("--as", "boss", "destroy", "boss-m", check=True)
+        self.assertEqual(sorted(a["name"] for a in self.status("boss")["agents"]), ["boss", "boss-w2", "ops-1"])
+
+    def test_destroy_cascades_children_first(self):
+        m = self.ap.mark()
+        p = self.ap.run("destroy", "boss", check=True)     # the operator's destroy cascades too
+        self.assertIn("destroying boss and what it owns, children first: boss-m-w boss-m boss-w2 boss", p.stdout)
+        stopped = [c.args[-1] for c in self.ap.calls(m) if c.prog == "sudo" and "disable" in c.args]
+        self.assertEqual(stopped, [f"agentplane-pi@{n}.service" for n in ("boss-m-w", "boss-m", "boss-w2", "boss")])
+        for n in self.TREE:
+            self.assertFalse((self.ap.agents / n).exists(), n)
+            self.assertNotIn(n, self.gateway_keys())
+        self.assertEqual(sorted(self.gateway_keys()), ["ops-1"])
+
+    def test_destroy_stops_at_a_busy_agent_and_reruns(self):
+        holder = self.hold_lock(self.ap.agents / ".boss-m-w.lock", 60)
+        m = self.ap.mark()
+        p = self.ap.run("destroy", "boss", check=False)
+        self.assertIn("is working on agent boss-m-w", p.stderr)
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo" or c.args[:1] == ["rm"]])
+        self.assertEqual(sorted(self.gateway_keys()), self.TREE + ["ops-1"])
+        # The tree is marked as being destroyed: none of it may act until the destroy is rerun.
+        for caller in self.TREE:
+            with self.subTest(caller=caller):
+                self.refused("--as", caller, "status", "--json", match=f"{caller} is being destroyed")
+        holder.kill()
+        holder.wait()
+        self.ap.run("destroy", "boss", check=True)
+        self.assertEqual(sorted(self.gateway_keys()), ["ops-1"])
+        self.assertFalse([n for n in self.TREE if (self.ap.agents / n).exists()])
+
 
 
 class Reload(AgentctlCase):

@@ -57,7 +57,11 @@ class Profiles(RenderCase):
         out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
         self.assertEqual(out.splitlines(), [
             "P_KIND=pi", "P_NETWORK=web", "P_MEMORY=2g", "P_PIDS=1024", "P_MODEL=deepseek-v4.1-flash",
-            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me"])
+            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me",
+            "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false"])
+        out = self.call(self.render.cmd_profile, PROFILES / "pi-lead.yaml")
+        self.assertEqual(out.splitlines()[-4:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
+                                                 "P_NOTIFY=true"])
         out = self.call(self.render.cmd_profile, PROFILES / "web.yaml")
         self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
         self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
@@ -217,6 +221,142 @@ class Profiles(RenderCase):
         self.dies(self.render.load_profile, self.tmp / "missing.yaml")
         # safe_load: no Python object tags
         self.dies(self.render.load_profile, self.profile("!!python/object/apply:os.system ['true']\n"))
+
+
+class Grants(RenderCase):
+    """ADR 0032: grants, and the static no-escalation check on grants.spawn."""
+
+    def profile(self, name, **changes):
+        return self.write(f"{name}.yaml", yaml.safe_dump(variant(**changes)))
+
+    def test_grants_load(self):
+        self.profile("child")
+        g = self.render.load_profile(self.profile(
+            "p", network="web", grants={"spawn": ["child"], "spawn_max": 2, "control": ["lead-*", "x"],
+                                        "git": {"agentplane": "push"}, "notify": True}))["grants"]
+        self.assertEqual(g, {"spawn": ["child"], "spawn_max": 2, "control": ["lead-*", "x"],
+                             "git": {"agentplane": "push"}, "notify": True})
+        none = {"spawn": [], "spawn_max": 0, "control": [], "git": {}, "notify": False}
+        self.assertEqual(self.render.load_profile(self.profile("q"))["grants"], none)
+        self.assertEqual(self.render.load_profile(self.profile("r", grants=None))["grants"], none)
+
+    def test_bad_grants(self):
+        self.profile("child")
+        cases = [
+            ([], "grants must be a mapping"),
+            ({"spawn": "child", "spawn_max": 1}, "grants.spawn must be a list"),
+            ({"spawn": ["child"]}, "grants.spawn needs grants.spawn_max"),
+            ({"spawn": ["child"], "spawn_max": 0}, "spawn_max, an integer from 1 to 100"),
+            ({"spawn": ["child"], "spawn_max": 101}, "spawn_max"),
+            ({"spawn": ["child"], "spawn_max": True}, "spawn_max"),
+            ({"spawn": ["child"], "spawn_max": "2"}, "spawn_max"),
+            ({"spawn_max": 2}, "grants.spawn_max without grants.spawn"),
+            ({"spawn": [], "spawn_max": 2}, "grants.spawn_max without grants.spawn"),
+            ({"spawn": ["Child"], "spawn_max": 1}, "invalid .*grants.spawn entry"),
+            ({"spawn": ["child", "child"], "spawn_max": 2}, "grants.spawn lists a name twice"),
+            ({"spawn": ["ghost"], "spawn_max": 1}, "grants.spawn names ghost, which isn't a profile"),
+            ({"control": "lead-*"}, "grants.control must be a list"),
+            ({"control": ["*"]}, "grants.control entry"),
+            ({"control": ["Lead-*"]}, "grants.control entry"),
+            ({"control": ["a**"]}, "grants.control entry"),
+            ({"control": ["a*b"]}, "grants.control entry"),
+            ({"control": ["a" * 32]}, "grants.control entry"),
+            ({"git": ["agentplane"]}, "grants.git must be a mapping"),
+            ({"git": {"agentplane": "admin"}}, "grants.git.agentplane must be read, push or merge"),
+            ({"git": {"agentplane": None}}, "must be read, push or merge"),
+            ({"git": {"Owner/Repo": "read"}}, "grants.git repo"),
+            ({"notify": "true"}, "grants.notify must be true or false"),
+            ({"message": ["owner"]}, "grants.message needs agentplane's messages, which aren't built yet"),
+            ({"triggers": True}, "grants.triggers needs agentplane's triggers"),
+            ({"spawns": ["child"]}, "unknown key grants.spawns"),
+        ]
+        for grants, match in cases:
+            with self.subTest(grants=grants):
+                self.dies(self.render.load_profile, self.profile("p", grants=grants), match=match)
+
+    def test_spawn_only_what_it_dominates(self):
+        # The parent is GOOD (sealed, 1g, 512 pids, $5, no Claude, no grants) plus a spawn grant; the child
+        # holds more on one dimension each time, which the refusal names.
+        self.profile("leaf")
+        spawner = {"spawn": ["leaf"], "spawn_max": 1}
+        cases = [
+            ({"network": "web"}, "network"),
+            ({"claude_code": {"enabled": True, "model": "claude-opus-5-5"}}, "claude_code"),
+            ({"kind": "zeroclaw", "channel": "telegram"}, "channel"),
+            ({"memory": "2g"}, "memory"),
+            ({"memory": "1025m"}, "memory"),
+            ({"pids": 513}, "pids"),
+            ({"budget": {"usd_per_day": 5.5, "tokens_per_day": 200000000}}, "budget.usd_per_day"),
+            ({"budget": {"usd_per_day": 5, "tokens_per_day": 200000001}}, "budget.tokens_per_day"),
+            ({"grants": spawner}, "grants.spawn"),
+            ({"grants": {**spawner, "spawn_max": 2}}, "grants.spawn, grants.spawn_max"),
+            ({"grants": {"control": ["x"]}}, "grants.control"),
+            ({"grants": {"git": {"agentplane": "read"}}}, "grants.git"),
+            ({"grants": {"notify": True}}, "grants.notify"),
+        ]
+        for changes, dimensions in cases:
+            with self.subTest(child=changes):
+                self.profile("child", **changes)
+                msg = self.dies(self.render.load_profile, self.profile("p", grants={"spawn": ["child"], "spawn_max": 1}))
+                self.assertEqual(msg, f"p.yaml: grants.spawn names child, which holds more power than p on: "
+                                      f"{dimensions} (ADR 0032: an agent spawns only profiles it dominates)")
+        # Equal or less on every dimension passes; 1024m is 1g.
+        for changes in ({}, {"memory": "1024m", "pids": 16}, {"budget": {"usd_per_day": 0.5, "tokens_per_day": 1}}):
+            with self.subTest(child=changes):
+                self.profile("child", **changes)
+                self.render.load_profile(self.profile("p", grants={"spawn": ["child"], "spawn_max": 1}))
+
+    def test_dominance_within_grants(self):
+        # Sets compare by subset, git levels by order (read < push < merge, per repo), control patterns by
+        # what they name (a prefix covers longer prefixes and the names under it).
+        self.profile("leaf")
+        cases = [
+            ({"spawn": ["leaf"], "spawn_max": 2}, {"spawn": ["leaf"], "spawn_max": 2}, True),
+            ({"spawn": ["leaf"], "spawn_max": 1}, {"spawn": ["leaf"], "spawn_max": 2}, False),
+            ({"git": {"agentplane": "merge"}}, {"git": {"agentplane": "push"}}, True),
+            ({"git": {"agentplane": "push"}}, {"git": {"agentplane": "merge"}}, False),
+            ({"git": {"agentplane": "merge"}}, {"git": {"other": "read"}}, False),
+            ({"control": ["lead-*"]}, {"control": ["lead-impl-*", "lead-x", "lead-*"]}, True),
+            ({"control": ["lead-x"]}, {"control": ["lead-*"]}, False),
+            ({"control": ["lead-*"]}, {"control": ["leader"]}, False),
+            ({"notify": True}, {"notify": True}, True),
+        ]
+        for parent, child, ok in cases:
+            with self.subTest(parent=parent, child=child):
+                self.profile("child", grants=child)
+                spawn = {"spawn": ["child"] + parent.get("spawn", []), "spawn_max": max(parent.get("spawn_max", 0), 1)}
+                p = self.profile("p", grants={**parent, **spawn})
+                if ok:
+                    self.render.load_profile(p)
+                else:
+                    self.dies(self.render.load_profile, p, match="holds more power than p on: grants")
+
+    def test_spawn_cycles_refused(self):
+        def spawns(*names):
+            return {"spawn": list(names), "spawn_max": 1}
+        self.profile("a", grants=spawns("a"))
+        self.dies(self.render.load_profile, self.tmp / "a.yaml", match=r"grants.spawn makes a cycle: a -> a \(")
+        self.profile("a", grants=spawns("b"))
+        self.profile("b", grants=spawns("a"))   # a and b dominate each other: only the cycle check stops them
+        self.dies(self.render.load_profile, self.tmp / "a.yaml", match="cycle: a -> b -> a")
+        self.profile("b", grants=spawns("c"))
+        self.profile("c", grants=spawns("a"))
+        for start, chain in (("a", "a -> b -> c -> a"), ("c", "c -> a -> b -> c")):
+            with self.subTest(start=start):
+                self.dies(self.render.load_profile, self.tmp / f"{start}.yaml", match=chain)
+        # A deeper tree without a cycle is fine: A spawns B spawns C, and A lists C too (spawn: subset).
+        self.profile("c")
+        self.profile("b", grants=spawns("c"))
+        self.profile("a", grants={"spawn": ["b", "c"], "spawn_max": 1})
+        self.render.load_profile(self.tmp / "a.yaml")
+
+    def test_dominates_command(self):
+        self.call(self.render.cmd_dominates, PROFILES / "pi-lead.yaml", PROFILES / "pi-claude.yaml")
+        self.call(self.render.cmd_dominates, PROFILES / "pi-web.yaml", PROFILES / "pi-web.yaml")
+        self.dies(self.render.cmd_dominates, PROFILES / "pi-claude.yaml", PROFILES / "pi-lead.yaml",
+                  match=r"^profile pi-lead holds more power than pi-claude on: grants.spawn, grants.spawn_max, "
+                        r"grants.git, grants.notify$")
+        self.dies(self.render.cmd_dominates, PROFILES / "pi-sealed.yaml", PROFILES / "pi-web.yaml", match="network")
 
 
 class AgentConfig(RenderCase):
@@ -601,15 +741,23 @@ class Formatting(RenderCase):
 class StatusJson(RenderCase):
     def test_fields_and_bad_lines_skipped(self):
         lines = ["service\tgateway\tactive", "service\tresolver\t", "service\tevil\tactive",
-                 "agent\tok\tpi\tpi-web\ttrue\tactive\tpi-ok\ttrue",
-                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent",
-                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue", "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue",
-                 "agent\tshort\tpi", "garbage"]
+                 "agent\tok\tpi\tpi-lead\ttrue\tactive\tpi-ok\ttrue\toperator",
+                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent\tok",
+                 "agent\tbadowner\tpi\tpi-web\ttrue\tactive\tpi-badowner\ttrue\t../x",
+                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue\toperator",
+                 "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue\toperator",
+                 "agent\told\tpi\tpi-web\ttrue\tactive\tpi-old\ttrue", "agent\tshort\tpi", "garbage"]
         out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "-", stdin="\n".join(lines) + "\n"))
         self.assertEqual(out["services"], {"gateway": {"unit": "active"}, "resolver": {"unit": "unknown"}})
-        self.assertEqual([a["name"] for a in out["agents"]], ["ok", "noprof"])
+        self.assertEqual([a["name"] for a in out["agents"]], ["ok", "noprof", "badowner"])
         self.assertEqual(out["agents"][1], {"name": "noprof", "kind": "zeroclaw", "profile": None, "complete": False,
-                                            "unit": "unknown", "container": "zc-noprof", "state": "absent"})
+                                            "unit": "unknown", "container": "zc-noprof", "state": "absent",
+                                            "owner": "ok", "grants": None})
+        # ADR 0032: the owner, and the grants of the agent's profile
+        self.assertEqual((out["agents"][0]["owner"], out["agents"][0]["grants"]),
+                         ("operator", {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
+                                       "git": {"agentplane": "merge"}, "notify": True}))
+        self.assertIsNone(out["agents"][2]["owner"])
         self.assertIn("pi-dev", out["profiles"])
         self.assertEqual((out["killed"], out["killed_since"]), (False, None))
         out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "2026-12-14T00:00:00Z", stdin=""))

@@ -12,6 +12,7 @@ templates need no quoting or escaping.
   notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
   status-json    <profiles-dir> <killed-since|->       agentctl status --json (states on stdin; ADR 0028)
+  dominates      <profile.yaml> <other-profile.yaml>   exit 0 if the first holds at least the second's power (ADR 0032)
 """
 import base64
 import json
@@ -23,6 +24,10 @@ from pathlib import Path
 import yaml
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+# An agent name, or a prefix of names ending in * (grants.control, ADR 0032).
+PATTERN_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}\*?$")
+# grants.git levels, each holding the ones before it (ADR 0032).
+GIT_LEVELS = ("read", "push", "merge")
 TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 MEMORY_RE = re.compile(r"^[1-9][0-9]{0,4}[mg]$")
@@ -102,6 +107,7 @@ PROFILE_KEYS = {
     "kind": None, "network": None, "memory": None, "pids": None, "channel": None, "skills": None,
     "mcp_tools": None, "models": {"model"}, "budget": {"usd_per_day", "tokens_per_day"},
     "claude_code": {"enabled", "model"},
+    "grants": {"spawn", "spawn_max", "control", "git", "notify", "message", "triggers"},
 }
 
 
@@ -124,7 +130,83 @@ def section(p, key, where):
     return value
 
 
-def load_profile(path):
+def name_list(value, pattern, what):
+    """A list of distinct strings that match pattern; absent or null is []."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise RenderError(f"{what} must be a list, not {type(value).__name__}")
+    for v in value:
+        check(pattern, v, f"{what} entry")
+    if len(set(value)) != len(value):
+        raise RenderError(f"{what} lists a name twice")
+    return value
+
+
+def load_grants(p, where):
+    """ADR 0032: what an agent may do outside its sandbox, through agentctl --as. Absent: nothing."""
+    g = section(p, "grants", where)
+    for key, what in (("message", "messages"), ("triggers", "triggers")):
+        if key in g:
+            raise RenderError(f"{where}: grants.{key} needs agentplane's {what}, which aren't built yet (ADR 0032)")
+    spawn = name_list(g.get("spawn"), NAME_RE, f"{where}: grants.spawn")
+    spawn_max = g.get("spawn_max")
+    if spawn and (isinstance(spawn_max, bool) or not isinstance(spawn_max, int) or not 1 <= spawn_max <= 100):
+        raise RenderError(f"{where}: grants.spawn needs grants.spawn_max, an integer from 1 to 100")
+    if not spawn and spawn_max is not None:
+        raise RenderError(f"{where}: grants.spawn_max without grants.spawn")
+    git = g.get("git")
+    if git is None:
+        git = {}
+    if not isinstance(git, dict):
+        raise RenderError(f"{where}: grants.git must be a mapping of repo to level, not {type(git).__name__}")
+    for repo, level in git.items():
+        check(NAME_RE, repo, f"{where}: grants.git repo")
+        if level not in GIT_LEVELS:
+            raise RenderError(f"{where}: grants.git.{repo} must be read, push or merge, not {level!r}")
+    notify = g.get("notify", False)
+    if not isinstance(notify, bool):
+        raise RenderError(f"{where}: grants.notify must be true or false (unquoted), not {notify!r}")
+    return {"spawn": spawn, "spawn_max": spawn_max or 0,
+            "control": name_list(g.get("control"), PATTERN_RE, f"{where}: grants.control"),
+            "git": git, "notify": notify}
+
+
+def covers(patterns, name):
+    """name (an agent name or a pattern) falls within one of patterns (names, or prefixes ending in *)."""
+    return any(p == name or (p.endswith("*") and name.startswith(p[:-1])) for p in patterns)
+
+
+# ADR 0032's no-escalation rule: each dimension of a loaded profile's power, as a value ordered by <=
+# (numbers; booleans, False < True; sets, by subset). grants.control is compared in escalations(). Not
+# here: mcp_tools, grants.message and grants.triggers, which load_profile refuses for now, so no profile
+# holds any; skills, which are instructions, not power; kind and model. channel is not in the ADR's table:
+# the Telegram channel reaches the operator, as notify does.
+POWER = (
+    ("network", lambda p: p["network"] == "web"),
+    ("claude_code", lambda p: bool(p["claude_model"])),
+    ("channel", lambda p: p["telegram"]),
+    ("memory", lambda p: int(p["memory"][:-1]) * (1024 if p["memory"].endswith("g") else 1)),
+    ("pids", lambda p: p["pids"]),
+    ("budget.usd_per_day", lambda p: p["usd_per_day"]),
+    ("budget.tokens_per_day", lambda p: p["tokens_per_day"]),
+    ("grants.spawn", lambda p: set(p["grants"]["spawn"])),
+    ("grants.spawn_max", lambda p: p["grants"]["spawn_max"]),
+    ("grants.git", lambda p: {(repo, lv) for repo, level in p["grants"]["git"].items()
+                              for lv in GIT_LEVELS[:GIT_LEVELS.index(level) + 1]}),
+    ("grants.notify", lambda p: p["grants"]["notify"]),
+)
+
+
+def escalations(a, b):
+    """The dimensions on which loaded profile b holds more power than a; none: a dominates b."""
+    out = [name for name, value in POWER if not value(b) <= value(a)]
+    if not all(covers(a["grants"]["control"], c) for c in b["grants"]["control"]):
+        out.append("grants.control")
+    return out
+
+
+def load_profile(path, _spawned_by=()):
     path = Path(path)
     try:
         p = yaml.safe_load(path.read_text())
@@ -205,19 +287,44 @@ def load_profile(path):
         raise RenderError(f"{where}: mcp_tools needs MCP backends on the gateway, which aren't built yet; "
                           "profiles that need them can't be spawned")
 
-    return {
+    loaded = {
         "kind": kind, "network": network, "memory": memory, "pids": pids, "model": model,
         "usd_per_day": usd, "tokens_per_day": tokens,
         "claude_model": claude_model,
-        "telegram": channel == "telegram", "skills": skills,
+        "telegram": channel == "telegram", "skills": skills, "grants": load_grants(p, where),
     }
+    # The no-escalation rule, checked here, statically (ADR 0032): every profile in grants.spawn exists and
+    # holds no more power than this one, and no profile can reach itself through spawn lists. So agentctl
+    # --as only checks that a profile is in the caller's list: spawn takes no overrides.
+    chain = _spawned_by + (path.stem,)
+    for t in loaded["grants"]["spawn"]:
+        if t in chain:
+            raise RenderError(f"{where}: grants.spawn makes a cycle: {' -> '.join(chain + (t,))} (ADR 0032)")
+        target = path.parent / f"{t}.yaml"
+        if not target.is_file():
+            raise RenderError(f"{where}: grants.spawn names {t}, which isn't a profile in {path.parent}")
+        more = escalations(loaded, load_profile(target, chain))
+        if more:
+            raise RenderError(f"{where}: grants.spawn names {t}, which holds more power than {path.stem} on: "
+                              f"{', '.join(more)} (ADR 0032: an agent spawns only profiles it dominates)")
+    return loaded
 
 
 def cmd_profile(path):
     p = load_profile(path)
-    # Values are already pattern-checked; agentctl evals these lines.
+    g = p["grants"]
+    # Values are already pattern-checked; agentctl reads these lines into P.
     print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}\n"
-          f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}")
+          f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}\n"
+          f"P_SPAWN={' '.join(g['spawn'])}\nP_SPAWN_MAX={g['spawn_max']}\nP_CONTROL={' '.join(g['control'])}\n"
+          f"P_NOTIFY={str(g['notify']).lower()}")
+
+
+def cmd_dominates(path, other):
+    """agentctl --as: a control grant reaches only an agent whose profile the caller's dominates (ADR 0032)."""
+    more = escalations(load_profile(path), load_profile(other))
+    if more:
+        raise RenderError(f"profile {Path(other).stem} holds more power than {Path(path).stem} on: {', '.join(more)}")
 
 
 def substitute(text, values):
@@ -602,19 +709,26 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
 def cmd_status_json(profiles_dir, killed_since):
     """agentctl status --json (ADR 0028): the stack's state for scripts, one JSON object on stdout.
     stdin, tab-separated, from agentctl: `service NAME UNIT_STATE` and
-    `agent NAME KIND PROFILE COMPLETE UNIT_STATE CONTAINER RUNNING` (PROFILE `-` if unknown; RUNNING
-    true, false or absent). killed_since: the kill switch's time, or `-` when it isn't set.
-    The contract (schema 1) is in ADR 0028: fields may be added, never renamed or removed."""
+    `agent NAME KIND PROFILE COMPLETE UNIT_STATE CONTAINER RUNNING OWNER` (PROFILE `-` if unknown; RUNNING
+    true, false or absent; OWNER an agent or `operator`). killed_since: the kill switch's time, or `-` when
+    it isn't set. The contract (schema 1) is in ADR 0028: fields may be added, never renamed or removed."""
+    def grants(prof):
+        try:
+            return load_profile(Path(profiles_dir) / f"{prof}.yaml")["grants"] if NAME_RE.match(prof) else None
+        except RenderError:
+            return None
+
     services, agents = {}, []
     for line in sys.stdin.read().splitlines():
         f = line.split("\t")
         if f[0] == "service" and len(f) == 3 and f[1] in ("gateway", "resolver"):
             services[f[1]] = {"unit": f[2] or "unknown"}
-        elif f[0] == "agent" and len(f) == 8 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi"):
-            _, name, kind, prof, complete, unit, container, running = f
+        elif f[0] == "agent" and len(f) == 9 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi"):
+            _, name, kind, prof, complete, unit, container, running, owner = f
             agents.append({"name": name, "kind": kind, "profile": prof if NAME_RE.match(prof) else None,
                            "complete": complete == "true", "unit": unit or "unknown", "container": container,
-                           "state": {"true": "running", "false": "stopped"}.get(running, "absent")})
+                           "state": {"true": "running", "false": "stopped"}.get(running, "absent"),
+                           "owner": owner if NAME_RE.match(owner) else None, "grants": grants(prof)})
     profiles = sorted(p.stem for p in Path(profiles_dir).glob("*.yaml") if NAME_RE.match(p.stem))
     killed = killed_since != "-"
     json.dump({"schema": 1, "killed": killed, "killed_since": killed_since if killed else None,
@@ -626,7 +740,7 @@ def cmd_status_json(profiles_dir, killed_since):
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
             "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 6),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
-            "status-json": (cmd_status_json, 2)}
+            "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2)}
 
 if __name__ == "__main__":
     try:

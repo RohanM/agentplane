@@ -48,7 +48,7 @@ answers. agentctl keeps its invariant: fixed subcommands and validated names; `-
 | `name_pattern` | the regex agentctl checks names with (agents, repos in `bundle-in`/`run --in`) |
 | `profiles` | the installed profiles' names, sorted |
 | `services` | `gateway`, `resolver`: `{"unit": <systemctl is-active>}` |
-| `agents` | one object per agent kill-all would find (agent directories, agent containers, agent units), so a half-made one counts: `name`, `kind` (`pi`/`zeroclaw`), `profile` (or `null`), `complete` (it has a gateway token), `unit`, `container`, `state` (`running`/`stopped`/`absent`) |
+| `agents` | one object per agent kill-all would find (agent directories, agent containers, agent units), so a half-made one counts: `name`, `kind` (`pi`/`zeroclaw`), `profile` (or `null`), `complete` (it has a gateway token), `unit`, `container`, `state` (`running`/`stopped`/`absent`), `owner` (the agent that spawned it, or `operator`; ADR 0032), `grants` (its profile's, or `null`). With `--as <agent>`, only that agent, what it owns and what its control grants name |
 
 Fields may be added without a new schema number. Renaming or removing one, or changing what it means,
 needs `schema: 2`; orchestrate refuses any schema but 1. The command is read-only and fails if docker can't

@@ -137,7 +137,8 @@ load_profile() {
   done <<<"$out"
 }
 
-reserved_name() { case "$1" in gateway|resolver) die "reserved name: $1" ;; esac; }
+# operator: the owner record of the operator's agents (policy.sh), so no agent may have that name.
+reserved_name() { case "$1" in gateway|resolver|operator) die "reserved name: $1" ;; esac; }
 
 # The helpers below are shared by spawn and recreate. They read the loaded profile (P, from load_profile)
 # and, for agent_create, the caller's `net`.
