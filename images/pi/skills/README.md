@@ -10,3 +10,7 @@ Rules (checked by `tests/test_skills.py`):
 - A skill copied from elsewhere has `UPSTREAM.md` (source, commit, date, local changes) and the
   upstream licence as `LICENSE`.
 - A skill uses only tools the pi image has, and writes only to `/workspace`, `/tmp` or the state volume.
+- A workflow skill, one that acts outside the sandbox through agentplane's tools (spawns agents, pushes,
+  merges), sets `disable-model-invocation: true`: it runs only when its input starts with `/skill:<name>`
+  (ADR 0033's TODO, settled for `orchestrate` in ADR 0032 step 5).
+- A skill's scripts have tests in `tests/` (`orchestrate`: `tests/test_orchestrate_skill.py`).

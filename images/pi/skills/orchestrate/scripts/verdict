@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""verdict OUTPUT NONCE [NOTE_FILE]: the reviewer's verdict, parsed strictly (ADR 0030's format).
+
+Prints `approve pass`, `approve fail`, `reject pass` or `reject fail` and exits 0, and writes the note (if
+any) to NOTE_FILE. Exits 1 with the reason on stderr unless OUTPUT ends with exactly one verdict block:
+
+    ===== VERDICT <nonce> =====
+    verdict: approve|reject
+    checks: pass|fail
+    ===== END VERDICT <nonce> =====
+
+followed only by blank lines; with at most one note block (===== NOTE <nonce> ===== ... ===== END NOTE <nonce>
+=====) before it, only blank lines between them; and the nonce on no other line. Trailing whitespace (and CR)
+on a line is ignored; nothing else is. NONCE is 16 hex characters, made after the implementer finished, so
+nothing it wrote can carry it.
+"""
+import re
+import sys
+
+
+def parse(text, nonce):
+    """(verdict, checks, note lines), or a string saying why there is no verdict."""
+    lines = [line.rstrip() for line in text.split("\n")]
+    marks = {f"===== VERDICT {nonce} =====": "vb", f"===== END VERDICT {nonce} =====": "ve",
+             f"===== NOTE {nonce} =====": "nb", f"===== END NOTE {nonce} =====": "ne"}
+    at = {}
+    for i, line in enumerate(lines):
+        if line in marks:
+            if marks[line] in at:
+                return f"a second {line!r}"
+            at[marks[line]] = i
+        elif nonce in line:
+            return f"the nonce on line {i + 1}, outside a marker"
+    vb, ve = at.get("vb"), at.get("ve")
+    if vb is None or ve != vb + 3:
+        return "no verdict block of exactly four lines"
+    if any(lines[i] for i in range(ve + 1, len(lines))):
+        return "text after the verdict block"
+    v = re.fullmatch(r"verdict: (approve|reject)", lines[vb + 1])
+    c = re.fullmatch(r"checks: (pass|fail)", lines[vb + 2])
+    if not v or not c:
+        return "the verdict block's lines aren't `verdict: approve|reject` and `checks: pass|fail`"
+    note = []
+    if "nb" in at or "ne" in at:
+        nb, ne = at.get("nb"), at.get("ne")
+        if nb is None or ne is None or not nb < ne < vb or any(lines[i] for i in range(ne + 1, vb)):
+            return "a note block that isn't whole, or isn't just before the verdict"
+        note = lines[nb + 1:ne]
+    return v.group(1), c.group(1), note
+
+
+def main(argv):
+    if len(argv) not in (3, 4) or not re.fullmatch(r"[0-9a-f]{16}", argv[2]):
+        sys.exit("usage: verdict OUTPUT NONCE [NOTE_FILE]   (NONCE: 16 hex characters)")
+    try:
+        with open(argv[1], encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        sys.exit(f"verdict: {e}")
+    r = parse(text, argv[2])
+    if isinstance(r, str):
+        print(f"verdict: none: {r}", file=sys.stderr)
+        sys.exit(1)
+    verdict, checks, note = r
+    if len(argv) == 4:
+        with open(argv[3], "w", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in note))
+    print(verdict, checks)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

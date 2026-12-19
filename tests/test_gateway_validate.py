@@ -347,9 +347,11 @@ class BrokerRoute(AgwCase):
     """ADR 0032: the rendered MCP listener in front of the real broker (bin/broker.py, with a stub agentctl). Only
     the target's address and the ports change, so this exercises the real keys, rules, header and timeout."""
 
-    def test_broker_route(self):
+    def serve(self, agents):
+        """The broker (stub agentctl answering from responses.json) behind the rendered MCP listener of the pinned
+        gateway, for agents [(name, profile)]: (the gateway's port, the agents' keys, the gateway process)."""
         import test_broker   # its stub agentctl and fresh-module loader; a module, so its tests don't run here
-        cfg = yaml.safe_load(self.rendered([("aa", "pi-web"), ("bb", "pi-claude")]))
+        cfg = yaml.safe_load(self.rendered(agents))
         keys = {k["metadata"]["user"]: k["key"] for k in cfg["mcp"]["policies"]["apiKey"]["keys"]}
         stub = self.tmp / "agentctl"
         stub.write_text(test_broker.STUB)
@@ -367,18 +369,31 @@ class BrokerRoute(AgwCase):
         target, = mcp["targets"]
         self.assertEqual(target["mcp"]["host"], "http://172.30.30.1:3100/mcp")
         target["mcp"]["host"] = f"http://127.0.0.1:{server.server_address[1]}/mcp"
-        mcp["port"] = port = free_port()
-        test_cfg = {"config": {**{f"{k}Addr": f"127.0.0.1:{free_port()}" for k in ("admin", "readiness", "stats")},
-                               "logging": {"format": "json"}},
-                    "mcp": mcp, "frontendPolicies": cfg["frontendPolicies"]}
-        (self.tmp / "mcp.yaml").write_text(yaml.safe_dump(test_cfg))
-        log = open(self.tmp / "agw.log", "w")
-        self.addCleanup(log.close)
-        gw = subprocess.Popen([BIN, "-f", str(self.tmp / "mcp.yaml")], cwd=self.tmp, stdout=log,
-                              stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin"})
-        self.addCleanup(gw.wait, 10)
-        self.addCleanup(gw.terminate)
+        # A free port can be taken by a parallel test before the gateway binds it: the gateway then exits, and
+        # gets new ports.
+        for _ in range(3):
+            mcp["port"] = port = free_port()
+            test_cfg = {"config": {**{f"{k}Addr": f"127.0.0.1:{free_port()}" for k in ("admin", "readiness", "stats")},
+                                   "logging": {"format": "json"}},
+                        "mcp": mcp, "frontendPolicies": cfg["frontendPolicies"]}
+            (self.tmp / "mcp.yaml").write_text(yaml.safe_dump(test_cfg))
+            with open(self.tmp / "agw.log", "w") as log:
+                gw = subprocess.Popen([BIN, "-f", str(self.tmp / "mcp.yaml")], cwd=self.tmp, stdout=log,
+                                      stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin"})
+            self.addCleanup(gw.wait, 10)
+            self.addCleanup(gw.terminate)
+            for _ in range(100):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                        return port, keys, gw
+                except OSError:
+                    if gw.poll() is not None:
+                        break
+                    time.sleep(0.1)
+        self.fail("the gateway didn't listen: " + (self.tmp / "agw.log").read_text())
 
+    def test_broker_route(self):
+        port, keys, gw = self.serve([("aa", "pi-web"), ("bb", "pi-claude")])
         sessions = {}   # key: the gateway's Mcp-Session-Id for it
 
         def rpc(method, params=None, key="aa", **headers):
@@ -407,14 +422,6 @@ class BrokerRoute(AgwCase):
                 data = next(l[5:] for l in data.splitlines() if l.startswith("data:"))
             return 200, json.loads(data)
 
-        for _ in range(100):
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            self.fail("the gateway didn't listen: " + (self.tmp / "agw.log").read_text())
         for key in keys:
             status, msg = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                              "clientInfo": {"name": "t", "version": "0"}}, key)
@@ -452,6 +459,41 @@ class BrokerRoute(AgwCase):
         gw.terminate()
         gw.wait(10)
         self.assertIn('"tool_args":{"agent":"aa-impl","input":"task text"}', (self.tmp / "agw.log").read_text())
+
+    def test_the_orchestrate_skill_waits_through_the_gateway(self):
+        # ADR 0032 step 5: the skill's wait-job, with the mcp.json render.py writes for pi-lead (only its URL
+        # pointed at this gateway), through the gateway's sessions and keys, to the broker.
+        port, keys, _ = self.serve([("lead", "pi-lead")])
+        tf = self.tmp / "lead.token"
+        tf.write_text(keys["lead"] + "\n")
+        mcp = subprocess.run(["python3", "-I", str(REPO / "bin" / "render.py"), "pi-mcp", str(PROFILES / "pi-lead.yaml"),
+                              str(tf)], capture_output=True, text=True, check=True).stdout
+        agent_dir = self.tmp / "pi-agent"
+        agent_dir.mkdir()
+        (agent_dir / "mcp.json").write_text(mcp.replace("http://gateway:3000/mcp", f"http://127.0.0.1:{port}/mcp"))
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/mcp", headers={
+            "authorization": f"Bearer {keys['lead']}", "content-type": "application/json",
+            "accept": "application/json, text/event-stream"}, method="POST", data=json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+            ).encode())
+        with urllib.request.urlopen(req, timeout=20) as r:
+            session = r.headers["mcp-session-id"]
+        req.data = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "run", "arguments": {"agent": "lead-impl", "input": "task", "repo": "web"}}}).encode()
+        req.add_header("mcp-session-id", session)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = r.read().decode()
+        data = next((l[5:] for l in data.splitlines() if l.startswith("data:")), data)
+        job = json.loads(json.loads(data)["result"]["content"][0]["text"])["job"]
+        script = REPO / "images" / "pi" / "skills" / "orchestrate" / "scripts" / "wait-job"
+        p = subprocess.run([str(script), job, str(self.tmp / "job.out"), "--every", "0.05"], capture_output=True,
+                           text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": str(agent_dir)})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(json.loads(p.stdout)["state"], "done")
+        self.assertEqual((self.tmp / "job.out").read_text(), "the answer\n")
+        calls = [json.loads(c.read_text())["argv"] for c in sorted((self.tmp / "calls").glob("*.json"))]
+        self.assertEqual(calls, [["--as", "lead", "run", "lead-impl", "--in", "web"]])
 
 
 if __name__ == "__main__":

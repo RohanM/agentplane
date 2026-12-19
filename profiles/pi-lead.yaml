@@ -16,7 +16,7 @@ budget:                    # ADR 0015; must be at least pi-claude's, which it sp
   usd_per_day: 300
   tokens_per_day: 500000000
 mcp_tools: []
-skills: []                 # the orchestrate skill comes in step 5 of ADR 0032
+skills: [orchestrate]      # ADR 0032 step 5: start it with `/skill:orchestrate <owner>/<repo>` (README)
 grants:                    # ADR 0032: what it may do through agentctl --as (the broker)
   spawn: [pi-dev, pi-claude]
   spawn_max: 3             # live children at once
