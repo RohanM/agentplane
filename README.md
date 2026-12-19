@@ -26,6 +26,7 @@ what has also run on the host; ADR status lines don't. Update it after a deploy 
 | The Claude token in the gateway, agents on a placeholder (0034) | Not yet run: `up gateway`, `recreate` each Claude agent, `smoke.sh secrets claude-live`, then rotate the token. |
 | `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, tracker, orchestrate, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
 | Persistent home (0018), agentplane as plumbing (0032) | Proposed; not built. |
+| The broker: agents' lifecycle tools through the gateway (0032 step 3) | Not yet run: `install.sh`, `agentctl reload`, then the `TODO`s in ADR 0032's "The broker". |
 
 To bring the host up to `main`, stopping at the first failure: `tests/run.sh`; `sudo ./install.sh --check`,
 then `sudo ./install.sh` (it moves runsc to the pinned version, applies the atomic firewall and installs the
@@ -50,11 +51,12 @@ orchestrated task (ADR 0026).
 | Path | What |
 |---|---|
 | `versions.env` | Every pinned version and checksum. Updates are deliberate PRs. |
-| `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, `agentplane` user, networks, firewall, units, sudoers). |
+| `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, the `agentplane` and `agentplane-broker` users, networks, firewall, units, sudoers). |
 | `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume`, `notify`. |
 | `lib/agentctl/` | agentctl's code by area (common, gateway, resolver, agents, lifecycle, workspace, bundle, killswitch, commands, notify, policy), sourced from the installed copy. `shellcheck -x bin/agentctl` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`agentctl bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
 | `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for the gateway (ADR 0017, 0034). |
+| `bin/broker.py` | The broker (ADR 0032): a host service offering agents lifecycle MCP tools through the gateway, each call an `agentctl --as <agent>` call. |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |

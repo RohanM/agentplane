@@ -128,7 +128,7 @@ The operator stays unrestricted: `sudo -u agentplane agentctl` keeps every subco
 - **The broker** is a host service under its own system user, allowed by sudoers to run only
   `agentctl`'s agent-facing subcommands as `agentplane`. It is not a container: it needs `agentctl`, and
   the Docker socket is never mounted into a container (CLAUDE.md invariant). It keeps run jobs, and later
-  the mailboxes and triggers, in SQLite under `/var/lib/agentplane/broker/`. The ownership record is a
+  the mailboxes and triggers, in SQLite under `/var/lib/agentplane-broker/`. The ownership record is a
   file in the agent's directory, kept by `agentctl` (see "Decisions for implementation").
 - **Identity:** the gateway authenticates the agent's key and passes the agent's name to the broker in a
   header it sets itself (and strips from the request). The broker accepts calls only from the gateway and
@@ -278,15 +278,52 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   through `notify`.
 
 ### The broker (mine, unless noted)
-- A stdlib Python service (`http.server`, `sqlite3`), so no new pin, under the system user
-  `agentplane-broker`. State in `/var/lib/agentplane/broker/broker.db`.
+- A stdlib Python service (`bin/broker.py`: `http.server`, `sqlite3`), so no new pin, under the system user
+  `agentplane-broker`, in neither the docker nor the agentplane group (install.sh refuses either). State in
+  `/var/lib/agentplane-broker/broker.db`, the unit's StateDirectory: `/var/lib/agentplane` is agentplane's
+  0750 home, which the broker can't enter.
 - sudoers lets that user run only `agentctl --as <name> <agent-facing subcommand> …`, as an anchored
   regex like the existing unit rule. The operator's rule is unchanged.
 - `agentctl` subcommands accept `--as <agent>` (a validated name). Without it the caller is the operator.
   With it, `agentctl` checks the caller's grants, ownership and `spawn_max`, and refuses calls from an
   agent being destroyed or after `kill-all`.
-- **Transport**: settled by a prototype against the pinned agentgateway (a Unix socket mounted into the
-  gateway if supported, otherwise a bridge listener firewalled to the gateway).
+- **Transport** (prototype, 2026-12-19, pinned v1.8.1 run natively): agentgateway has no Unix-socket
+  backend. Its config schema's backend `host` is "Hostname or IP address"; `unix:/path` appears only for its
+  admin, stats and readiness listeners and SPIFFE. `--validate-only` rejects `host: "unix:/p"` and
+  `"unix:///p"` ("invalid format") and `"/p"` ("no host"). A socket would also need gVisor's `--host-uds`,
+  which Docker's runsc runtime doesn't set (inferred; untested, as rootless runsc fails on this host). So the
+  broker listens on the host's address on the ap-mcp bridge (the first address of `NET_MCP_SUBNET`, which
+  Docker gives the bridge), port 3100. The firewall accepts that port from `br-ap-mcp` alone and drops it from
+  everywhere else, the host's own processes included.
+- **Identity** (measured, same prototype): the MCP target sets `x-agentplane-agent` from `apiKey.user`
+  (`transformations.request.set`). The backend saw exactly the key's user on `initialize`,
+  `notifications/initialized`, `tools/list` and `tools/call`, also when the client sent that header itself,
+  in either case. The apiKey policy removes the agent's token, and no key or a wrong one is a 401 at the
+  gateway. The broker refuses a call without exactly one valid header, or naming `operator` (403).
+  `tests/test_gateway_validate.py` (BrokerRoute) runs the rendered listener in front of the broker.
+- **So nothing but the gateway may be on ap-mcp.** Anything attached there could reach the broker and name
+  any agent. The fetch/search backends once planned for ap-mcp need a network of their own, or the broker a
+  backend key (a new secret), first. The template says so beside the target.
+- **Visibility:** every agent key may list and call the broker's tools (`mcp.tool.target == "broker"`,
+  after the deny-all rule); agentctl refuses what the caller's grants don't allow. `TODO`: hide them from
+  agents with no grants (a rule per key, rendered from its profile).
+- **Timeout:** the gateway's default for an MCP backend is 10 s (measured: "upstream call timeout"). The
+  target sets `requestTimeout: 900s`, since an `--as` spawn may wait 5 minutes for the spawn lock, then build.
+- **Jobs:** one running job per target agent (a partial unique index); a job is its caller's own; input at
+  most 64k characters; `result` keeps the last 64 KiB of output. A refused or failed run is a failed job,
+  and its `result` a tool error. Jobs running when the broker stops are marked `lost` at its next start (the
+  run itself may finish; its output is lost). Finished jobs are kept 7 days. No long poll: callers poll
+  `result`.
+- **Logs:** one JSON line per tool call in the journal: caller, tool, arguments (`run`'s input and
+  `notify`'s message by size only), outcome (`ok`, `invalid`, `refused`, `error`) and the first 500
+  characters of an error. The gateway's access log has the full arguments too (`tool_args`; measured on a
+  real `tools/call`), so it holds `run` inputs and `notify` messages.
+- **pi's MCP client isn't configured** in the image (it ships `pi-mcp`), so pi-lead can't call these tools
+  yet. `TODO`: configure it for the gateway's `:3000/mcp` with the agent's token, then check a call end to
+  end.
+- `TODO` on the host (not yet checked): the gateway reaching the host's ap-mcp address from the
+  `--internal` network under runsc; the firewall chain live; sudo from the nologin broker user with no
+  terminal; a `send-in` through sudo.
 
 ### Git and GitHub
 - **The boundary** (operator): agentplane enforces which repos an agent reaches and at what level (read,
@@ -355,9 +392,8 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   - `--keep-workspace` keeps only the named agent's workspace; what it owns is removed in full.
 
 ## Open questions
-- **Broker transport:** how the gateway reaches a host service (a listener on a bridge address, firewalled
-  to the gateway only, or a Unix socket mounted into the gateway). `TODO`: check agentgateway's support for
-  Unix-socket backends; settled by a prototype in step 3.
+- ~~**Broker transport**~~: a listener on the host's ap-mcp address, firewalled to that bridge; agentgateway
+  v1.8.1 has no Unix-socket backend (step 3, 2026-12-19; "The broker" above).
 - **Group budgets (when labels land):** agentgateway budgets are per key. Can a budget be keyed on label
   metadata, so the gateway enforces a summed cap? `TODO`: check with the pinned binary. Otherwise the
   broker sums from the access log and refuses new spawns past the cap (soft). If neither works well, that

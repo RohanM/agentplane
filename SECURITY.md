@@ -45,6 +45,10 @@ In order of value:
 - **The gateway** (agentgateway, pinned, ADR 0003). It holds every secret, the Claude token included
   (ADR 0034), checks every agent's key, model, tool and route, and logs each call. Its compromise exposes
   those secrets.
+- **The broker** (`bin/broker.py`, ADR 0032), a host service under its own user, outside the docker and
+  agentplane groups. It takes the calling agent's name from a header only the gateway sets, and may run
+  only `agentctl --as <agent>` with the lifecycle subcommands (sudoers). Its compromise lets an attacker act
+  as any agent, within that agent's grants.
 - **The firewall** (`host/firewall/web-firewall.sh`) is the LAN boundary for `web` agents (ADR 0004,
   0024).
 - **gVisor** is the isolation boundary between agents and the host (ADR 0001).
@@ -95,8 +99,9 @@ Each holds while the trusted components above hold, unless it says otherwise.
    attributes every call to the agent in its log (ADR 0003). Built; live.
 7. **An agent reaches only the models its profile names** (`allowedModels`, 403 otherwise), and Claude only
    if its profile enables Claude Code and the gateway has the token (ADR 0009, 0017, 0034). Built.
-8. **MCP is default deny:** a tool is reachable only if a rule names it for that agent (ADR 0024 F2).
-   Built; no MCP backends exist yet.
+8. **MCP is default deny:** a tool is reachable only if a rule names it for that agent (ADR 0024 F2). The
+   one exception is the broker's lifecycle tools, offered to every agent; `agentctl` refuses what the
+   agent's grants don't allow (ADR 0032). Built; the broker not yet run on the host.
 9. **Only Telegram-enabled agents can use the Telegram route,** and only the bot methods on its list; no
    webhook or bot-settings changes (ADR 0024 F3, 0007). Built.
 10. **Each agent has a daily USD budget and a token backstop;** the gateway refuses calls once either is
@@ -112,9 +117,10 @@ Each holds while the trusted components above hold, unless it says otherwise.
 13. **No container ever gets the Docker socket,** `/etc/agentplane`, or anything from the operator's home
     (architecture.md Phase 3, `CLAUDE.md`). Built.
 14. **An agent mounts only its own workspace and state** (ADR 0001, architecture.md Phase 3). Built.
-15. **Agents can't drive the plane.** Only the operator, through `agentctl`, can spawn, run or destroy
-    agents (ADR 0002). Built. **Planned:** agents get spawn, run and messaging as gateway tools, limited by
-    grants and a no-escalation rule (ADR 0032, proposed).
+15. **Agents drive the plane only as their grants allow.** The operator, through `agentctl`, can do
+    anything (ADR 0002). An agent can spawn, run and destroy agents only through the broker's tools, as its
+    grants allow, with no escalation past its own profile; `agentctl --as` checks every call (ADR 0032).
+    Built; not yet run on the host.
 
 ### Network
 16. **`sealed` agents reach only the gateway** (`--internal` network, ADR 0004). Built.
@@ -152,7 +158,6 @@ Each holds while the trusted components above hold, unless it says otherwise.
 ### Planned, not built
 - GitHub access through the gateway with stand-in tokens; real credentials only in the gateway
   ([plan](docs/plans/github-stand-in-tokens.md), ADR 0032 primitive 2).
-- Agents controlling agents, with owner and grants (ADR 0032).
 - Gateway keys stored as hashes (`keyHash`; template TODO).
 - Filtering terminal escapes from `agentctl run` output (ADR 0027 F14).
 
@@ -172,6 +177,9 @@ Each holds while the trusted components above hold, unless it says otherwise.
 - **`agentplane` is effectively root.** A bug in `agentctl` that lets argument injection through is a host
   compromise; hence fixed subcommands and validated names only (ADR 0002).
 - **The gateway holds every secret**, the Claude token included (ADR 0034). Its compromise exposes them all.
+- **Anything on `ap-mcp` can name any agent to the broker.** Only the gateway is attached there, and the
+  firewall opens the broker's port to that bridge alone (ADR 0032). An MCP backend needs a network of its
+  own, or the broker a backend key, before it is added.
 - **Agents talk to each other** through anything both can reach (the internet in `web` mode, a shared MCP
   tool, the shared Telegram bot: ADR 0024's open question).
 - **`agentctl attach` output can't be filtered:** tmux in the container is agent-controlled (ADR 0027 F14).
