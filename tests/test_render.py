@@ -1106,9 +1106,12 @@ class GitHubToken(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, f"{tok}\n{base64.b64encode(f'x-access-token:{tok}'.encode()).decode()}\n")
         for answer, match in ((json.dumps({"message": "Bad credentials\x1b[31m"}), "it said: Bad credentials[31m"),
-                              (json.dumps({"token": "ghp_" + "x" * 36}), "no installation token"),
-                              (json.dumps({"token": tok + "\nx"}), "no installation token"),
-                              (json.dumps({"token": 5}), "no installation token"),
+                              (json.dumps({"token": "ghp_" + "x" * 36}), "40 characters, starting 'ghp_'"),
+                              (json.dumps({"token": tok + "\nx"}), "other characters: newline"),
+                              (json.dumps({"token": tok + ".x", "expires_at": "z"}),
+                               "fields: expires_at, token; a token not of the shape"),
+                              (json.dumps({"token": 5}), "no message; fields: token)"),
+                              ("{}", "no message; fields: none)"),
                               ("[1]", "no installation token"), ("<html>", "it said: <html>"),
                               ("", "it said: (nothing)")):
             with self.subTest(answer=answer):

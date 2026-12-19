@@ -670,6 +670,14 @@ def cmd_github_creds():
         # GitHub's message, or the start of an answer that isn't JSON; never a JSON answer's other fields
         said = str(answer.get("message") or "") if isinstance(answer, dict) else "" if answer is not None else raw[:200]
         said = "".join(c for c in said if c.isprintable())[:300]
+        if not said and isinstance(answer, dict):
+            said = f"(no message; fields: {', '.join(sorted(map(str, answer))) or 'none'}"
+            if isinstance(token, str):
+                odd = sorted({"newline" if c == "\n" else "other" if not c.isprintable() else c
+                              for c in token if not (c.isascii() and (c.isalnum() or c == "_"))})
+                said += (f"; a token not of the shape {GITHUB_TOKEN_RE.pattern}: {len(token)} characters,"
+                         f" starting {token[:4]!r}, other characters: {', '.join(odd) or 'none'}")
+            said += ")"
         raise RenderError(f"GitHub gave no installation token; it said: {said or '(nothing)'}")
     sys.stdout.write(token + "\n" + base64.b64encode(f"x-access-token:{token}".encode()).decode() + "\n")
 
