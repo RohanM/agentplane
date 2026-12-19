@@ -10,6 +10,8 @@
 #   token         the agent's gateway token, 0600           agentplane; present = registered at the gateway
 #   config.toml   zeroclaw: rendered config, 0644           mounted read-only over state/config.toml
 #   models.json   pi: rendered models.json, 0644            mounted read-only over state/models.json
+#   mcp.json      pi: rendered mcp.json, 0644               mounted read-only over state/mcp.json (ADR 0032:
+#                 the broker's tools for an agent with a broker grant; no servers otherwise)
 #   workspace/    /workspace                                uid 10001
 #   state/        zeroclaw: /home/zc/.zeroclaw (ZEROCLAW_CONFIG_DIR)                 uid 10001
 #                 pi: /home/pi/.pi/agent (PI_CODING_AGENT_DIR: sessions, auth.json)
@@ -107,6 +109,7 @@ pi_docker() {
     -v "$dir/workspace:/workspace" \
     -v "$dir/state:/home/pi/.pi/agent" \
     -v "$dir/models.json$CFG_SUFFIX:/home/pi/.pi/agent/models.json:ro" \
+    -v "$dir/mcp.json$CFG_SUFFIX:/home/pi/.pi/agent/mcp.json:ro" \
     "$@"
 }
 
@@ -173,18 +176,19 @@ agent_image() {
 }
 agent_image_tag() { case "${P[kind]}" in pi) echo "$PI_IMAGE" ;; *) echo "$ZC_IMAGE" ;; esac; }
 
-# agent_config_file: the rendered config's file name in the agent directory, for the profile's kind.
-agent_config_file() { case "${P[kind]}" in pi) echo models.json ;; *) echo config.toml ;; esac; }
+# agent_config_files: the rendered config's file names in the agent directory, for the profile's kind.
+agent_config_files() { case "${P[kind]}" in pi) echo models.json mcp.json ;; *) echo config.toml ;; esac; }
 
-# agent_render NAME PROFILE TOKEN-FILE: print the agent's rendered config (pi: models.json; zeroclaw:
-# config.toml).
+# agent_render NAME PROFILE TOKEN-FILE SUFFIX: write the agent's rendered config into its directory, each
+# file named with SUFFIX (recreate renders .new files and checks them before it moves them in).
 agent_render() {
-  local name=$1 profile=$2 tf=$3
+  local name=$1 profile=$2 tf=$3 sfx=$4 dir=$AGENTS_DIR/$1 prof=$AP_OPT/profiles/$2.yaml
   if [[ "${P[kind]}" == pi ]]; then
-    render pi-models "$AP_OPT/profiles/$profile.yaml" "$tf"
+    render pi-models "$prof" "$tf" >"$dir/models.json$sfx"
+    render pi-mcp "$prof" "$tf" >"$dir/mcp.json$sfx"
   else
     render agent-config "$AP_OPT/profiles/templates/${P[network]}.config.toml" \
-      "$AP_OPT/profiles/$profile.yaml" "$name" "$tf" "$TELEGRAM_USER_ID"
+      "$prof" "$name" "$tf" "$TELEGRAM_USER_ID" >"$dir/config.toml$sfx"
   fi
 }
 

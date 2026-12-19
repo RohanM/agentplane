@@ -56,7 +56,7 @@ cmd_spawn() {
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
   agent_chown "$dir"
-  (umask 022; agent_render "$name" "$profile" "$dir/token.new" >"$dir/$(agent_config_file)")
+  (umask 022; agent_render "$name" "$profile" "$dir/token.new" "")
   agent_check "$dir"
 
   gw_lock   # from the token change to the applied config (review F8)
@@ -78,7 +78,7 @@ RECREATING="" RECREATE_STOPPED=0
 recreate_cleanup() {
   [[ -n "$RECREATING" ]] || return 0
   local dir=$AGENTS_DIR/$RECREATING
-  rm -f "$dir/config.toml.new" "$dir/models.json.new" "$dir/resolv.conf.new"
+  rm -f "$dir/config.toml.new" "$dir/models.json.new" "$dir/mcp.json.new" "$dir/resolv.conf.new"
   (( RECREATE_STOPPED )) || return 0
   echo "agentctl: recreate of $RECREATING failed after stopping it: the agent is down, and its old" \
        "container may be gone. Workspace, state and gateway token are kept. Fix the cause above, then" \
@@ -108,15 +108,14 @@ cmd_recreate() {
     die "profile $profile is now kind ${P[kind]}, but $name was a $other agent: destroy and spawn it instead"
   fi
   printf '%s\n' "${P[kind]}" >"$dir/kind"
-  local net=() resolv cfg
+  local net=() resolv f
   agent_network
   agent_image
   [[ -z "${P[claude_model]}" ]] || claude_token >/dev/null
-  cfg=$(agent_config_file)
 
   # Render and check while the agent still runs; on failure only the .new files are removed.
   RECREATING=$name
-  (umask 022; agent_render "$name" "$profile" "$dir/token" >"$dir/$cfg.new")
+  (umask 022; agent_render "$name" "$profile" "$dir/token" .new)
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf.new")
   CFG_SUFFIX=.new agent_check "$dir"
   gw_lock   # the comparison and the apply see the same config (review F8)
@@ -130,7 +129,7 @@ cmd_recreate() {
   unit=$(agent_unit "$name" "${P[kind]}")
   RECREATE_STOPPED=1
   svc_stop "$unit"
-  mv "$dir/$cfg.new" "$dir/$cfg"
+  for f in $(agent_config_files); do mv "$dir/$f.new" "$dir/$f"; done
   mv "$dir/resolv.conf.new" "$dir/resolv.conf"
   docker rm -f "$(agent_container "$name" "${P[kind]}")" >/dev/null 2>&1 || true
   agent_create "$name" "$profile" "$dir"
@@ -206,8 +205,8 @@ destroy_one() {
     say "gateway key for $name revoked"
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
-  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/profile" "$dir/kind" "$dir/resolv.conf" \
-        "$dir/owner" "$dir/destroying"
+  rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/mcp.json" "$dir/profile" "$dir/kind" \
+        "$dir/resolv.conf" "$dir/owner" "$dir/destroying"
   local subs=(state) wipe=() s
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do

@@ -430,6 +430,40 @@ class PiModels(RenderCase):
                   match="token")
 
 
+class PiMcp(RenderCase):
+    """ADR 0032: pi's mcp.json gives the broker's tools, through the gateway, to an agent with a broker grant."""
+
+    def mcp(self, profile, tok):
+        return json.loads(self.call(self.render.cmd_pi_mcp, profile, self.write("token", tok + "\n")))
+
+    def test_pi_lead_gets_the_broker(self):
+        tok = token()
+        self.assertEqual(self.mcp(PROFILES / "pi-lead.yaml", tok), {"mcpServers": {"agentplane": {
+            "url": "http://gateway:3000/mcp", "headers": {"Authorization": f"Bearer {tok}"},
+            "exposure": "direct", "timeout": 900}}})
+
+    def test_no_broker_grant_no_servers(self):
+        for prof in ("pi-web", "pi-sealed", "pi-claude", "pi-dev"):
+            with self.subTest(profile=prof):
+                self.assertEqual(self.mcp(PROFILES / f"{prof}.yaml", token()), {"mcpServers": {}})
+
+    def test_which_grants_the_broker_serves(self):
+        self.write("child.yaml", yaml.safe_dump(variant()))
+        for grants, served in (({"spawn": ["child"], "spawn_max": 1}, True), ({"control": ["x-*"]}, True),
+                               ({"notify": True}, True), ({"notify": False}, False),
+                               ({"git": {"agentplane": "merge"}}, False), ({}, False)):
+            with self.subTest(grants=grants):
+                p = self.write("p.yaml", yaml.safe_dump(variant(grants=grants)))
+                self.assertEqual("agentplane" in self.mcp(p, token())["mcpServers"], served)
+
+    def test_refusals(self):
+        self.dies(self.render.cmd_pi_mcp, PROFILES / "web.yaml", self.write("t", token()), match="kind: pi")
+        # A token that isn't 64 hex could carry pi's ${NAME} or !command header forms.
+        for bad in ("${HOME}", "!cat /etc/passwd", token()[:63]):
+            with self.subTest(token=bad):
+                self.dies(self.render.cmd_pi_mcp, PROFILES / "pi-lead.yaml", self.write("t", bad), match="token")
+
+
 class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
     NOTIFY_KEY = token(99)
