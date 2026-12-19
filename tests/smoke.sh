@@ -840,9 +840,18 @@ t_github() {
   local name=smoke-${RUNID:0:6} out repo c
   repo=$(tr ' ' '\n' <<<"${GITHUB_REPOS:-}" | grep -m1 . | cut -d= -f2 || true)
   [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { fail "GITHUB_REPOS names no owner/repo"; return; }
+  local since i reloaded=""
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if out=$(agentctl github-token 2>&1); then pass "agentctl github-token: $(tail -1 <<<"$out")"
   else fail "agentctl github-token: $(printable "$(tail -3 <<<"$out")")"; return; fi
-  if docker logs --since 2m ap-gateway 2>&1 | grep 'resource changed, reloading' | grep /tmp/github/ >/dev/null; then
+  # The gateway's file watcher logs the reload a moment after the write: wait up to 15s for one since $since.
+  for ((i = 0; i < 15; i++)); do
+    if docker logs --since "$since" ap-gateway 2>&1 | grep 'resource changed, reloading' | grep -q /tmp/github/; then
+      reloaded=1; break
+    fi
+    sleep 1
+  done
+  if [[ -n $reloaded ]]; then
     pass "the gateway reloaded the token file written inside it (runsc)"
   else
     fail "no reload of /tmp/github in the gateway's log since the token was written"
