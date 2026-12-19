@@ -768,15 +768,18 @@ t_claude_live() {
   SCRATCH=$name
   if out=$(agentctl spawn pi-claude "$name" 2>&1); then pass "agentctl spawn pi-claude: $(tail -1 <<<"$out")"
   else fail "agentctl spawn pi-claude failed: $(printable "$(tail -3 <<<"$out")")"; return; fi
+  # Not grep -q: it exits at the first match, and docker's SIGPIPE would fail the pipeline (pipefail).
   if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "pi-$name" \
-       | grep -qx 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token'; then
+       | grep -x 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token' >/dev/null; then
     pass "its CLAUDE_CODE_OAUTH_TOKEN is the image's placeholder"
   else
     fail "pi-$name: CLAUDE_CODE_OAUTH_TOKEN isn't the image's placeholder"
   fi
-  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "pi-$name")
+  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "pi-$name" || true)
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  if out=$(printf 'Reply with the one word pong, and nothing else.\n' | timeout 300 agentctl run "$name" 2>&1); then
+  # agentctl() is a function, which timeout can't run: the same command, spelled out.
+  if out=$(printf 'Reply with the one word pong, and nothing else.\n' \
+           | (cd / && timeout 300 sudo -n -u agentplane "$AGENTCTL" run "$name") 2>&1); then
     pass "agentctl run: $(printable "$(tail -1 <<<"$out" | cut -c1-60)")"
   else
     fail "agentctl run: $(printable "$(tail -3 <<<"$out")")"
@@ -791,8 +794,8 @@ for line in sys.stdin:
         continue
     n += (isinstance(r, dict) and r.get("agentgateway.user") == sys.argv[1] and r.get("http.status") == 200
           and str(r.get("gen_ai.request.model", "")).startswith("claude-"))
-print(n)' "$name")
-  if (( n > 0 )); then pass "the gateway logged $n successful claude-* call(s) for $name"
+print(n)' "$name" || true)
+  if (( ${n:-0} > 0 )); then pass "the gateway logged $n successful claude-* call(s) for $name"
   else fail "no successful claude-* call for $name in the gateway log since $since (agentctl logs gateway)"; fi
   # TODO: how soon blocky's csv log shows a query (see dns-log); the run above took a while.
   dns=$(grep -rhE -- "(^|[^0-9.])${ip//./\\.}([^0-9.]|\$)" "$DNS_LOG" 2>/dev/null \
