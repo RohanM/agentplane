@@ -68,9 +68,10 @@ class AgentctlCase(unittest.TestCase):
             joined = "\0".join(c.argv)
             for s in secrets:
                 self.assertNotIn(s, joined, f"a secret value appears in the argv of {c.prog} (call {c.seq})")
-            # ADR 0034: no container gets the Claude token, by any name; the gateway reads it from its mount
+            # ADR 0034: no container gets a Claude token from agentctl, by any name, not even the placeholder
+            # (the pi image sets that); the gateway reads the real one from its mount
             self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", c.env, c)
-            self.assertFalse([v for v in c.env.values() if self.ap.claude in v], c)
+            self.assertNotIn("sk-ant-oat01-", joined + "\0".join(c.env.values()), c)
             if c.prog == "sudo":
                 self.assert_sudo_allowed(c)
             if c.prog != "docker":
