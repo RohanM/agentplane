@@ -44,7 +44,7 @@ die()  { echo "error: $*" >&2; exit 1; }
 # Commands install.sh, agentctl and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
 # but docker by default; a missing one is reported here, not half-way through an install.
 HOST_TOOLS=(docker python3 git rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
-            systemctl apt-get dpkg dpkg-query apt-mark sha256sum od install)
+            systemctl apt-get dpkg dpkg-query apt-mark sha256sum od install openssl base64)
 
 preflight() {
   log "Preflight"
@@ -293,6 +293,11 @@ check_config() {
     done
     (( bad == 0 )) || die "fix the profiles above before installing (or destroy the agents that use them)"
     ok "every profile in use renders (in use: ${used[*]:-none})"
+    if [[ -n "${GITHUB_REPOS:-}" ]]; then   # ADR 0032 step 4: the repos grants.git may name
+      python3 -I "$REPO_DIR/bin/render.py" github-request "$GITHUB_REPOS" >/dev/null \
+        || die "GITHUB_REPOS in $SITE_DIR/site.env is refused (above)"
+      ok "GITHUB_REPOS: $GITHUB_REPOS"
+    fi
   else
     echo "    skipped the profile check: python3-yaml isn't installed yet (this run would install it)"
   fi
@@ -343,6 +348,24 @@ install_broker() {
   fi
 }
 
+# GitHub through the gateway (ADR 0032 step 4): agentplane-github-token.timer renews the gateway's token, where
+# the site config names a GitHub App. The App's key is the operator's to put in place (site.example/secrets.README).
+install_github_timer() {
+  log "GitHub token timer (agentplane-github-token.timer)"
+  local timer=agentplane-github-token.timer
+  if [[ -z "${GITHUB_APP_ID:-}" ]]; then
+    if systemctl is-enabled --quiet "$timer" 2>/dev/null; then run systemctl disable --now "$timer"; else
+      ok "off: site.env sets no GITHUB_APP_ID"
+    fi
+    return
+  fi
+  [[ -r "$AP_ETC/secrets/github/app.pem" ]] \
+    || echo "    note: no App key at $AP_ETC/secrets/github/app.pem yet (site.example/secrets.README): the timer fails until it's there"
+  if systemctl is-enabled --quiet "$timer" 2>/dev/null && systemctl is-active --quiet "$timer"; then ok "enabled"; else
+    run systemctl enable --now "$timer"
+  fi
+}
+
 preflight
 load_site
 check_config
@@ -356,5 +379,6 @@ create_networks
 install_firewall
 install_units
 install_broker
+install_github_timer
 check_config
 log "Done$( (( CHECK )) && echo ' (check mode: nothing changed)')."

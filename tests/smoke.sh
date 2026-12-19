@@ -2,7 +2,7 @@
 # Host smoke tests (ADR 0031): the checks that need root, Docker and gVisor, run against the live install.
 # Run by the operator, as root, from a clone (install.sh doesn't copy tests/ to /opt/agentplane):
 #   sudo tests/smoke.sh [--keep-image] [test...]          default: every safe test (below)
-#   sudo tests/smoke.sh scratch-agent [--profile P]      an opt-in test, named explicitly
+#   sudo tests/smoke.sh scratch-agent [--profile P]      an opt-in test, named explicitly (also github)
 #   sudo tests/smoke.sh --allow-kill-all kill-all        the emergency stop, for real
 #   sudo tests/smoke.sh --list
 # It tests what is installed (/opt/agentplane, /etc/agentplane, the running containers), not this clone.
@@ -20,8 +20,8 @@
 #                   metadata, other agents, outside DNS and the gateway's other ports blocked; no spoofing
 #   network-sealed  from ap-sealed: only the gateway's ports
 #   dns-log         a lookup from ap-web reaches the resolver's query log, with the client's own IP
-#   gateway-auth    :4000, :3000 and :4100 refuse a missing or wrong key (401); under the kill switch,
-#                   nothing listens
+#   gateway-auth    :4000, :3000, :4100 and :4200 refuse a missing or wrong key (401); under the kill
+#                   switch, nothing listens
 # Opt-in tests (only when named; they change the live plane, but only in the way described):
 #   scratch-agent   spawns smoke-<id> (--profile, default pi-sealed), checks its container, that its key
 #                   gets past auth (403 for a model it may not use: no upstream call), destroys it, and
@@ -30,6 +30,11 @@
 #                   on a claude-* model for it (the gateway added the token, ADR 0034), that its token is the
 #                   image's placeholder, and that the DNS log shows no Anthropic lookup by it; destroys it.
 #                   Uses the operator's subscription (one short call).
+#   github          ADR 0032 step 4: agentctl github-token, then spawns smoke-<id> (--profile, default
+#                   pi-lead: a profile with a git grant on GITHUB_REPOS' first repo) and, inside it: git
+#                   ls-remote and push --dry-run of that repo through the gateway, gh api on it, GraphQL
+#                   refused (403), an unmapped repo refused (403), and its stand-in refused by api.github.com
+#                   itself (401); that it holds no GitHub token; destroys it. Writes nothing to GitHub.
 #   gateway-swap    agentctl up gateway with the gateway running (ADR 0027, F6): the gateway restarts
 #                   (calls in flight fail), the agents keep running
 #   firewall-reload systemctl reload agentplane-firewall: rules re-applied once each, agents keep running
@@ -66,12 +71,12 @@ FIREWALL=$AP_OPT/host/firewall/web-firewall.sh
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 SAFE_TESTS=(host hardening secrets sandbox network-web network-sealed dns-log gateway-auth)
-OPT_TESTS=(scratch-agent claude-live gateway-swap firewall-reload kill-all)
+OPT_TESTS=(scratch-agent claude-live github gateway-swap firewall-reload kill-all)
 
 usage() { sed -n '2,7p' "$0"; }
 die() { echo "smoke: error: $*" >&2; exit 1; }
 
-KEEP_IMAGE=0 ALLOW_KILL_ALL=0 RECREATE=1 SCRATCH_PROFILE=pi-sealed
+KEEP_IMAGE=0 ALLOW_KILL_ALL=0 RECREATE=1 SCRATCH_PROFILE=
 tests=() ARGS=("$@")
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -187,7 +192,7 @@ def dns_udp(server, name="example.com"):
 
 # http_req METHOD HOST PORT PATH [NAME=ENV ...]: the status code. Header values (and BODY) come from the
 # environment, so tokens never appear in an argv.
-def http_req(method, host, port, path, *hdrs):
+def http_req(method, host, port, path, *hdrs, cafile=None):
     import http.client
     def f():
         headers, body = {}, None
@@ -198,9 +203,18 @@ def http_req(method, host, port, path, *hdrs):
             else:
                 headers[k] = os.environ[env]
         c = http.client.HTTPConnection(host, int(port), timeout=10)
+        if cafile:   # TLS to the gateway, by the name its certificate has (ADR 0032 step 4)
+            import ssl
+            ctx = ssl.create_default_context(cafile=cafile)
+            c.sock = ctx.wrap_socket(socket.create_connection((host, int(port)), timeout=10), server_hostname="gateway")
+            headers.setdefault("host", f"gateway:{port}")
         c.request(method, path, body=body, headers=headers)
         return str(c.getresponse().status)
     return classify(f)
+
+# https_req METHOD HOST PORT PATH CAFILE [NAME=ENV ...]: http_req over TLS, trusting CAFILE alone.
+def https_req(method, host, port, path, cafile, *hdrs):
+    return http_req(method, host, port, path, *hdrs, cafile=cafile)
 
 def sandbox():
     st = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
@@ -260,7 +274,7 @@ def listen_udp(port):
         print(addr[0], data.decode(errors="replace"), flush=True)
 
 cmd, *args = sys.argv[1:]
-r = {"tcp": tcp, "dns_udp": dns_udp, "http_req": http_req, "sandbox": sandbox, "udp_send": udp_send,
+r = {"tcp": tcp, "dns_udp": dns_udp, "http_req": http_req, "https_req": https_req, "sandbox": sandbox, "udp_send": udp_send,
      "listen_tcp": listen_tcp, "listen_udp": listen_udp}[cmd](*args)
 if r is not None:
     print(r)
@@ -703,7 +717,7 @@ t_gateway_auth() {
   local wrong="smoke-wrong-$RUNID" gw=$AP_WEB_GATEWAY_IP
   if killed; then
     local p got
-    for p in 4000 3000 4100; do
+    for p in 4000 3000 4100 4200; do
       got=$(probe ap-web -- tcp "$gw" "$p")
       if [[ $got != open* ]]; then pass "kill switch set: nothing on :$p ($got)"; else fail "kill switch set, but :$p accepts connections"; fi
     done
@@ -723,16 +737,26 @@ t_gateway_auth() {
   expect_status 401 ":4100 (Telegram) without a key" ap-web "$gw" 4100 GET /bot000000:DUMMY/getMe
   expect_status 401 ":4100 (Telegram) with a wrong key" ap-web "$gw" 4100 GET /bot000000:DUMMY/getMe \
     "authorization=Basic $(printf 'smoke:%s' "$wrong" | base64 -w0)"
+  # :4200 (GitHub, ADR 0032 step 4) speaks TLS, with the gateway's CA as the agents with a git grant get it
+  local got
+  local -x SMOKE_V1="token $wrong"
+  for got in ap-web:"$gw" ap-sealed:"$AP_SEALED_GATEWAY_IP"; do
+    got=$(probe "${got%%:*}" -v "$GW_DIR/tls/ca:/ca:ro" -e SMOKE_V1 -- https_req GET "${got#*:}" 4200 /api/v3/meta \
+          /ca/gateway-ca.pem authorization=SMOKE_V1)
+    if [[ $got == 401 ]]; then pass ":4200 (GitHub) with a wrong key, over TLS with the gateway's CA: 401"
+    else fail ":4200 (GitHub) with a wrong key: wanted 401, got $got"; fi
+  done
 }
 
 # ---------------------------------------------------------------- opt-in tests
 t_scratch_agent() {
-  section "scratch-agent (spawn and destroy smoke-${RUNID:0:6}, profile $SCRATCH_PROFILE)"
+  local profile=${SCRATCH_PROFILE:-pi-sealed}
+  section "scratch-agent (spawn and destroy smoke-${RUNID:0:6}, profile $profile)"
   if killed; then skip "kill switch set: spawn is refused"; return; fi
   local name=smoke-${RUNID:0:6} before out c net gw tok
   before=$(agent_starts)
   SCRATCH=$name
-  if out=$(agentctl spawn "$SCRATCH_PROFILE" "$name" 2>&1); then pass "agentctl spawn: $(tail -1 <<<"$out")"
+  if out=$(agentctl spawn "$profile" "$name" 2>&1); then pass "agentctl spawn: $(tail -1 <<<"$out")"
   else fail "agentctl spawn failed: $(printable "$(tail -3 <<<"$out")")"; return; fi
   c=$(docker ps -a --filter label=agentplane.role=agent --format '{{.Names}}' | grep -x -e "pi-$name" -e "zc-$name" | head -1 || true)
   [[ -n $c ]] || { fail "no container for $name"; return; }
@@ -807,6 +831,49 @@ print(n)' "$name" || true)
   else fail "agentctl destroy: $(printable "$(tail -3 <<<"$out")")"; fi
 }
 
+# github (ADR 0032 step 4): the git route end to end, read-only, from a scratch agent with a git grant.
+t_github() {
+  local profile=${SCRATCH_PROFILE:-pi-lead}
+  section "github (git and gh through the gateway from smoke-${RUNID:0:6}, profile $profile)"
+  if killed; then skip "kill switch set: spawn is refused"; return; fi
+  [[ -n "${GITHUB_APP_ID:-}" ]] || { skip "no GITHUB_APP_ID in site.env: no GitHub App"; return; }
+  local name=smoke-${RUNID:0:6} out repo c
+  repo=$(tr ' ' '\n' <<<"${GITHUB_REPOS:-}" | grep -m1 . | cut -d= -f2 || true)
+  [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { fail "GITHUB_REPOS names no owner/repo"; return; }
+  if out=$(agentctl github-token 2>&1); then pass "agentctl github-token: $(tail -1 <<<"$out")"
+  else fail "agentctl github-token: $(printable "$(tail -3 <<<"$out")")"; return; fi
+  if docker logs --since 2m ap-gateway 2>&1 | grep 'resource changed, reloading' | grep /tmp/github/ >/dev/null; then
+    pass "the gateway reloaded the token file written inside it (runsc)"
+  else
+    fail "no reload of /tmp/github in the gateway's log since the token was written"
+  fi
+  SCRATCH=$name
+  if out=$(agentctl spawn "$profile" "$name" 2>&1); then pass "agentctl spawn $profile: $(tail -1 <<<"$out")"
+  else fail "agentctl spawn $profile failed: $(printable "$(tail -3 <<<"$out")")"; return; fi
+  c=pi-$name
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -E '(^GH_TOKEN=|=ghs_)' >/dev/null; then
+    fail "$c holds a GitHub token in its environment"
+  else
+    pass "$c's environment holds no GitHub token (only its stand-in)"
+  fi
+  # inside the agent, as the agent: $1 the repo; each line "<check> <result>"
+  out=$(docker exec "$c" sh -c '
+    r=$1
+    git ls-remote "https://github.com/$r" HEAD >/dev/null 2>&1 && echo "ls-remote ok" || echo "ls-remote failed"
+    d=$(mktemp -d) && git -C "$d" init -q && git -C "$d" -c user.name=s -c user.email=s@s commit -q --allow-empty -m s       && git -C "$d" push --dry-run -q "https://github.com/$r" HEAD:refs/heads/agents/smoke-dry-run >/dev/null 2>&1       && echo "push-dry-run ok" || echo "push-dry-run failed"; rm -rf "$d"
+    gh api "repos/$r" --jq .full_name >/dev/null 2>&1 && echo "gh-api ok" || echo "gh-api failed"
+    echo "graphql $(gh api graphql -f query="{viewer{login}}" 2>&1 | grep -o "HTTP [0-9]*" | head -1)"
+    echo "unmapped $(curl -s -o /dev/null -w "%{http_code}" -H "authorization: token $GH_ENTERPRISE_TOKEN"       "https://$GH_HOST/api/v3/repos/agentgateway/agentgateway")"
+    echo "direct $(curl -s -m 10 -o /dev/null -w "%{http_code}" -H "authorization: token $GH_ENTERPRISE_TOKEN"       "https://api.github.com/repos/$r")"' _ "$repo" 2>&1 || true)
+  local want
+  for want in "ls-remote ok" "push-dry-run ok" "gh-api ok" "graphql HTTP 403" "unmapped 403" "direct 401"; do
+    if grep -qx "$want" <<<"$out"; then pass "in $c: $want"
+    else fail "in $c: wanted '$want'; got: $(printable "$(grep "^${want%% *} " <<<"$out" || echo nothing)")"; fi
+  done
+  if out=$(agentctl destroy "$name" 2>&1) && [[ $out == *revoked* ]]; then pass "agentctl destroy: key revoked"; SCRATCH=""
+  else fail "agentctl destroy: $(printable "$(tail -3 <<<"$out")")"; fi
+}
+
 t_gateway_swap() {
   section "gateway-swap (agentctl up gateway, with the gateway running)"
   if killed; then skip "kill switch set"; return; fi
@@ -863,7 +930,7 @@ t_kill_all() {
     for _ in $(seq 1 20); do running ap-gateway && break; sleep 0.5; done
     sleep 2
     local p got
-    for p in 4000 3000 4100; do
+    for p in 4000 3000 4100 4200; do
       got=$(probe ap-web -- tcp "$AP_WEB_GATEWAY_IP" "$p")
       if [[ $got != open* ]]; then pass "gateway under deny-all: nothing on :$p ($got)"; else fail "gateway under deny-all accepts :$p"; fi
     done

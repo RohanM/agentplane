@@ -12,7 +12,7 @@ from support import REPO, SITE_ENV, data_mkdtemp, load_render
 
 FW = str(REPO / "host" / "firewall" / "web-firewall.sh")
 WEB_GW, WEB_DNS, SEALED_GW = "172.30.10.2", "172.30.10.3", "172.30.20.2"   # from SITE_ENV
-GW_PORTS = (3000, 4000, 4100)
+GW_PORTS = (3000, 4000, 4100, 4200)   # MCP, LLM, Telegram, GitHub (ADR 0032)
 BROKER = "172.30.30.1"                                                    # NET_MCP_SUBNET's first address
 
 
@@ -129,7 +129,7 @@ class Firewall(unittest.TestCase):
             self.assertEqual(v("DOCKER-USER", "br-ap-web", WEB_GW, "tcp", port), "ACCEPT", port)
         for proto in ("udp", "tcp"):
             self.assertEqual(v("DOCKER-USER", "br-ap-web", WEB_DNS, proto, 53), "ACCEPT", proto)
-        for dst, proto, port in ((WEB_GW, "tcp", 22), (WEB_GW, "udp", 53), (WEB_DNS, "tcp", 443),
+        for dst, proto, port in ((WEB_GW, "tcp", 22), (WEB_GW, "tcp", 4101), (WEB_GW, "udp", 53), (WEB_DNS, "tcp", 443),
                                  ("1.1.1.1", "udp", 53), ("1.1.1.1", "tcp", 53), ("1.1.1.1", "tcp", 853)):
             with self.subTest(dst=dst, proto=proto, port=port):
                 self.assertEqual(v("DOCKER-USER", "br-ap-web", dst, proto, port), "DROP")
