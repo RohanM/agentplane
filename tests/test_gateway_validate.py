@@ -26,6 +26,8 @@ from support import PROFILES, REPO, token
 
 BIN = os.environ.get("AGENTGATEWAY_BIN", "")
 CHAT_ID = "123456789"
+CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
+PLACEHOLDER = "sk-ant-oat01-agentplane-placeholder-not-a-token"   # images/pi/Dockerfile
 
 
 def pinned_sha256():
@@ -49,8 +51,10 @@ class AgwCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.key = self.tmp / "opencode_go_api_key"
         self.key.write_text("fake-key\n")
+        self.claude = self.tmp / "claude_oauth_token"
+        self.claude.write_text(CLAUDE_TOKEN)
 
-    def rendered(self, agents, raw=False):
+    def rendered(self, agents, raw=False, claude="yes"):
         d = self.tmp / "agents"
         d.mkdir()
         for name, profile in agents:
@@ -61,12 +65,13 @@ class AgwCase(unittest.TestCase):
         (self.tmp / "notify_key").write_text(self.notify_key)
         p = subprocess.run(["python3", "-I", str(REPO / "bin" / "render.py"), "gateway",
                             str(REPO / "gateway" / "config.template.yaml"), str(d), str(PROFILES),
-                            str(self.tmp / "notify_key"), CHAT_ID],
+                            str(self.tmp / "notify_key"), CHAT_ID, claude],
                            capture_output=True, text=True, check=True)
-        # The provider key is a file the gateway reads at load time; /run/secrets doesn't exist here.
-        text = p.stdout.replace("/run/secrets/opencode_go_api_key", str(self.key))
-        code = [l for l in p.stdout.splitlines() if not l.lstrip().startswith("#")]
-        self.assertEqual(sum("/run/secrets/" in l for l in code), 1, "a new secret file: give the test a fake one")
+        # Secret files the gateway reads at load time; /run/secrets doesn't exist here.
+        text = (p.stdout.replace("/run/secrets/opencode_go_api_key", str(self.key))
+                .replace("/run/secrets/claude_oauth_token", str(self.claude)))
+        code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
+        self.assertFalse([l for l in code if "/run/secrets/" in l], "a new secret file: give the test a fake one")
         return p.stdout if raw else text
 
     def validate(self, text):
@@ -91,6 +96,18 @@ class GatewayValidate(AgwCase):
     def test_no_agents(self):
         p = self.validate(self.rendered([]))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_without_claude_token(self):
+        # ADR 0034: no token file, no auth on the claude-* route (and no key allowed it); still valid
+        p = self.validate(self.rendered([("a", "pi-claude")], claude="no"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_missing_token_file_is_refused(self):
+        # why render.py must say "no" when agentctl mounts nothing: the gateway refuses a missing file
+        self.claude.unlink()
+        p = self.validate(self.rendered([("a", "pi-claude")]))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("claude_oauth_token", p.stdout + p.stderr)
 
     def test_deny_all_config(self):
         # kill-all installs it as-is (ADR 0023)
@@ -226,6 +243,102 @@ class NotifyRoute(AgwCase):
         self.assertEqual(len(MockTelegram.seen), n, "a refused request reached Telegram")
         self.assertEqual(post(msg(text="x" * 4096)), 200)
 
+
+
+class MockAnthropic(BaseHTTPRequestHandler):
+    """Records what reaches "Anthropic" (path and headers, repeats kept) and answers with a short message."""
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        MockAnthropic.seen.append((self.path, self.headers))
+        out = json.dumps({"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+                          "content": [{"type": "text", "text": "pong"}], "stop_reason": "end_turn",
+                          "usage": {"input_tokens": 3, "output_tokens": 1}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+@unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
+class ClaudeRoute(AgwCase):
+    """ADR 0034: the rendered LLM listener (keys, the claude-* route's auth and rule), run natively against a
+    mock Anthropic. Only the upstream (the mock, without TLS), the ports and the token file (a fake) change,
+    so the test exercises the real key list, auth and authorization rule."""
+
+    def test_claude_route(self):
+        cfg = yaml.safe_load(self.rendered([("cl", "pi-claude"), ("go", "pi-web")]))
+        llm = cfg["llm"]
+        keys = {k["metadata"]["name"]: k["key"] for k in llm["policies"]["apiKey"]["keys"]}
+        mock = ThreadingHTTPServer(("127.0.0.1", 0), MockAnthropic)
+        MockAnthropic.seen = []
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        self.addCleanup(mock.server_close)
+        self.addCleanup(mock.shutdown)
+        llm["models"] = [m for m in llm["models"] if m["name"] == "claude-*"]
+        llm["models"][0]["params"]["baseUrl"] = f"http://127.0.0.1:{mock.server_address[1]}/v1"
+        llm["port"] = port = free_port()
+        test_cfg = {"config": {**{f"{k}Addr": f"127.0.0.1:{free_port()}" for k in ("admin", "readiness", "stats")},
+                               "database": {"url": f"sqlite://{self.tmp}/gateway.db"},   # the keys' budgets
+                               "logging": {"format": "json"}},
+                    "llm": llm}
+        (self.tmp / "claude.yaml").write_text(yaml.safe_dump(test_cfg))
+        log = open(self.tmp / "agw.log", "w")
+        self.addCleanup(log.close)
+        gw = subprocess.Popen([BIN, "-f", str(self.tmp / "claude.yaml")], cwd=self.tmp, stdout=log,
+                              stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin", "SESSION_KEY": "0" * 64})
+        self.addCleanup(gw.wait, 10)
+        self.addCleanup(gw.terminate)
+        claude_code = {"user-agent": "claude-cli/2.1.321 (external, sdk-ts, agent-sdk/0.3.321)",
+                       "authorization": f"Bearer {PLACEHOLDER}", "anthropic-beta": "oauth-2025-04-20",
+                       "anthropic-version": "2023-06-01"}
+
+        def post(key=None, **headers):
+            h = {"content-type": "application/json", **claude_code, **headers}
+            if key:
+                h["x-agentplane-token"] = keys[key]
+            body = json.dumps({"model": "claude-opus-5-5", "max_tokens": 5,
+                               "messages": [{"role": "user", "content": "ping"}]}).encode()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", data=body, headers=h, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.fail("the gateway didn't listen: " + (self.tmp / "agw.log").read_text())
+        self.assertEqual(post("cl"), 200)
+        path, headers = MockAnthropic.seen[-1]
+        self.assertEqual(path, "/v1/messages")
+        self.assertEqual(headers.get_all("authorization"), [f"Bearer {CLAUDE_TOKEN}"])   # replaced, not added
+        self.assertEqual(headers["anthropic-beta"], "oauth-2025-04-20")
+        self.assertEqual(headers["anthropic-version"], "2023-06-01")
+        self.assertIsNone(headers["x-agentplane-token"])
+        n = len(MockAnthropic.seen)
+        for name, args, want in (
+                ("a key without claude-*", dict(key="go"), 403),
+                ("no key, the placeholder only", dict(), 401),
+                ("no key at all", dict(authorization=""), 401),
+                ("another client", dict(key="cl", **{"user-agent": "curl/8.5.0"}), 403)):
+            with self.subTest(name):
+                self.assertEqual(post(**args), want)
+        self.assertEqual(len(MockAnthropic.seen), n, "a refused request reached Anthropic")
+        gw.terminate()
+        gw.wait(10)
+        self.assertNotIn(CLAUDE_TOKEN, (self.tmp / "agw.log").read_text())
+        self.assertNotIn(CLAUDE_TOKEN[13:], (self.tmp / "agw.log").read_text())
 
 
 if __name__ == "__main__":

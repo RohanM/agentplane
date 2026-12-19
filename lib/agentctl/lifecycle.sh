@@ -66,11 +66,11 @@ cmd_spawn() {
   agent_up_message "$name" "$profile" up
 }
 
-# recreate <agent>: rebuild the agent's container from its current profile, image and secrets (e.g. a new
-# Claude token, ADR 0017; a rebuilt image; memory, pids or model), keeping workspace/, state/ and its
-# gateway token (ADR 0019). The config and resolv.conf are re-rendered and checked before the agent is
-# stopped, so a bad profile leaves it running as it was. The gateway config is re-applied only if the
-# rendered one differs from the installed one (a changed model, budget or Claude setting).
+# recreate <agent>: rebuild the agent's container from its current profile and image (e.g. a rebuilt
+# image; memory, pids or model; a new Claude token needs only `up gateway`, ADR 0034), keeping workspace/,
+# state/ and its gateway token (ADR 0019). The config and resolv.conf are re-rendered and checked before
+# the agent is stopped, so a bad profile leaves it running as it was. The gateway config is re-applied only
+# if the rendered one differs from the installed one (a changed model, budget or Claude setting).
 RECREATING="" RECREATE_STOPPED=0
 recreate_cleanup() {
   [[ -n "$RECREATING" ]] || return 0

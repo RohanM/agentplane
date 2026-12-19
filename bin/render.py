@@ -8,7 +8,7 @@ templates need no quoting or escaping.
   profile        <profile.yaml>                        shell assignments for agentctl (NETWORK=... etc.)
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
-  gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id>
+  gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id> <claude-token: yes|no>
   notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
   status-json    <profiles-dir> <killed-since|->       agentctl status --json (states on stdin; ADR 0028)
@@ -52,6 +52,10 @@ MCP_DENY_ALL = ["false"]
 NOTIFY_MAX_BYTES = 2000
 # The ID is compared as a number in the gateway's CEL rule: keep it inside a double's exact integers.
 NOTIFY_ID_MAX = 2 ** 53
+# ADR 0034: the gateway sets Authorization on the claude-* route from the operator's Claude token, which
+# agentctl mounts at this path when the token file exists. render.py never reads the token.
+CLAUDE_AUTH = {"key": {"value": {"file": "/run/secrets/claude_oauth_token"},
+                       "location": {"header": {"name": "authorization", "prefix": "Bearer "}}}}
 
 
 class RenderError(Exception):
@@ -313,8 +317,13 @@ def notify_chat_id(telegram_id):
     return int(telegram_id)
 
 
-def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id):
+def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token):
     llm_keys, mcp_keys, telegram_keys = [], [], []
+    # claude_token: yes if agentctl gives the gateway the operator's Claude token (ADR 0034). Without it,
+    # no key may use claude-* (fail closed for Claude only; the gateway would refuse a missing file).
+    if claude_token not in ("yes", "no"):
+        raise RenderError(f"claude-token must be yes or no, not {claude_token!r}")
+    claude, no_claude = claude_token == "yes", []
     # agentctl's own key for the notify listener (ADR 0029): only agentctl holds it, no agent does.
     notify_keys = [{"key": read_token(notify_key_file), "metadata": {"user": "agentctl-notify"}}]
     chat_id = notify_chat_id(telegram_id)
@@ -328,7 +337,9 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
             continue
         name, profile, token = entry
         p = load_profile(Path(profiles_dir) / f"{profile}.yaml")
-        models = [p["model"]] + (["claude-*"] if p["claude_model"] else [])
+        if p["claude_model"] and not claude:
+            no_claude.append(name)
+        models = [p["model"]] + (["claude-*"] if p["claude_model"] and claude else [])
         llm_keys.append({
             "key": token,
             "metadata": {"name": name, "user": name},
@@ -350,13 +361,17 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
                           "Telegram channel, but they share one bot, so each could read the others' messages "
                           "(ADR 0024). Keep one and destroy the others "
                           "(agentctl destroy <name> [--keep-workspace]).")
+    if no_claude:
+        warn(f"no Claude token for the gateway: agents {', '.join(no_claude)} are left off the claude-* route "
+             "until it's stored (bin/claude-token) and the gateway restarted (agentctl up gateway)")
     lines = Path(template).read_text().splitlines(keepends=True)
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
                                ("@MCP_RULES@", MCP_DENY_ALL), ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
                                ("@AGENT_TELEGRAM_KEYS@", telegram_keys), ("@NOTIFY_KEYS@", notify_keys),
-                               ("@NOTIFY_CHAT_ID@", chat_id)):
+                               ("@NOTIFY_CHAT_ID@", chat_id),
+                               ("@CLAUDE_AUTH@", CLAUDE_AUTH if claude else None)):
         hits = [i for i, line in enumerate(lines)
                 if placeholder in line and not line.lstrip().startswith("#")]
         if len(hits) != 1:
@@ -609,7 +624,7 @@ def cmd_status_json(profiles_dir, killed_since):
 
 
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 5),
+            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 6),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
             "status-json": (cmd_status_json, 2)}
 

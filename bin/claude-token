@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-token: mint the operator's Claude Code token and store it for Claude-enabled agents (ADR 0017).
+# claude-token: mint the operator's Claude Code token and store it for the gateway (ADR 0017, 0034).
 # Run by the human, as yourself: `claude setup-token` signs in through your browser, and storing the token
 # takes sudo. Not part of agentctl, which runs as agentplane and can't do either.
 #
@@ -7,8 +7,8 @@
 #   bin/claude-token --stdin   store a token minted elsewhere (paste it, then Enter)
 #
 # The token never appears in a command line (it's piped into sudo tee). What `claude setup-token` prints is
-# recorded in a private temporary directory, removed on exit. Agents read the token when agentctl creates
-# their containers, so running agents keep the old one until `agentctl recreate <agent>` (ADR 0019).
+# recorded in a private temporary directory, removed on exit. The gateway reads the token when its container
+# is created, so it keeps the old one until `agentctl up gateway`. Agents never hold it (ADR 0034).
 set -euo pipefail
 
 DEST=/etc/agentplane/secrets/claude/operator.oauth_token
@@ -58,4 +58,5 @@ sudo install -d -m 0750 -o root -g agentplane "$(dirname "$DEST")"
 sudo install -m 0640 -o root -g agentplane /dev/null "$DEST.new"
 printf '%s' "$token" | sudo tee "$DEST.new" >/dev/null
 sudo mv -f "$DEST.new" "$DEST"
-say "stored (…${token: -4}). New Claude agents get it at spawn; running ones keep the old token until: sudo -u agentplane agentctl recreate <agent>"
+say "stored (…${token: -4}) on $(date -u +%F). A setup-token lasts a year from when it was minted."
+say "the gateway uses it once restarted (agents keep running; calls in flight fail): sudo -u agentplane agentctl up gateway"

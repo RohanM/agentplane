@@ -61,10 +61,16 @@ class AgentctlCase(unittest.TestCase):
     def assert_invariants(self):
         secrets = self.ap.secret_values()
         self.assertTrue(len(secrets) >= 3)
+        cfg = self.ap.gw_dir / "config.yaml"
+        if cfg.exists():   # the gateway reads the Claude token from its file, never from its config
+            self.assertNotIn(self.ap.claude, cfg.read_text())
         for c in self.ap.calls():
             joined = "\0".join(c.argv)
             for s in secrets:
                 self.assertNotIn(s, joined, f"a secret value appears in the argv of {c.prog} (call {c.seq})")
+            # ADR 0034: no container gets the Claude token, by any name; the gateway reads it from its mount
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", c.env, c)
+            self.assertFalse([v for v in c.env.values() if self.ap.claude in v], c)
             if c.prog == "sudo":
                 self.assert_sudo_allowed(c)
             if c.prog != "docker":
@@ -106,9 +112,9 @@ class AgentctlCase(unittest.TestCase):
                     self.fail(f"unexpected {bad} in {c}")
 
     def assert_no_secret_mounts(self, argv, c):
-        """Only the gateway's containers get anything from the secrets directory. The Claude token reaches a
-        Claude Code profile by name from the environment (-e CLAUDE_CODE_OAUTH_TOKEN), never as a mount, so
-        no other container may name a path under it, in any form (-v, --volume=, --mount source=...)."""
+        """Only the gateway's containers get anything from the secrets directory, the Claude token included
+        (ADR 0034), so no other container may name a path under it, in any form (-v, --volume=, --mount
+        source=...)."""
         if any(a.startswith("agentplane/gateway:") for a in argv):
             return
         secrets_dir = str(self.ap.etc / "secrets")
@@ -140,6 +146,12 @@ class AgentctlCase(unittest.TestCase):
     def gateway_keys(self):
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
         return {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
+
+    def claude_auth_file(self):
+        """The file the installed gateway config reads the Claude token from (ADR 0034), or None."""
+        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        route, = [m for m in cfg["llm"]["models"] if m["name"] == "claude-*"]
+        return route["auth"] and route["auth"]["key"]["value"]["file"]
 
     def hold_lock(self, lock, seconds):
         """Hold the lock file LOCK from another process for SECONDS; returns the Popen."""
@@ -195,11 +207,44 @@ class Up(AgentctlCase):
         self.assertEqual(g.env["SESSION_KEY"], (self.ap.gw_dir / "session_key").read_text())
         mounts = opt(g.argv, "-v")
         self.assertTrue(any(m.endswith(":/run/secrets/opencode_go_api_key:ro") for m in mounts), mounts)
-        self.assertFalse(any("secrets/claude" in m for m in mounts), mounts)
+        # ADR 0034: the Claude token, by path, read-only; the config sets it on the claude-* route
+        claude = f"{self.ap.etc}/secrets/claude/operator.oauth_token:/run/secrets/claude_oauth_token:ro"
+        self.assertEqual([m for m in mounts if "claude" in m], [claude])
+        self.assertEqual(self.claude_auth_file(), "/run/secrets/claude_oauth_token")
         self.assertEqual(self.ap.units(), {"agentplane-gateway.service", "agentplane-resolver.service"})
         self.assertEqual(self.gateway_keys(), {})
         # the validation run used the rendered file
         self.assertTrue([c for c in self.ap.docker("run") if "--validate-only" in c.argv])
+
+    def test_up_without_claude_token(self):
+        # Optional (ADR 0034): the gateway starts, with no token mounted and none named in its config.
+        (self.ap.etc / "secrets" / "claude" / "operator.oauth_token").unlink()
+        self.up()
+        gw, = self.creates("ap-gateway")
+        self.assertFalse([m for m in opt(gw.argv, "-v") if "claude" in m])
+        self.assertIsNone(self.claude_auth_file())
+        validate, = [c for c in self.ap.docker("run") if "--validate-only" in c.argv]
+        self.assertFalse([m for m in opt(validate.argv, "-v") if "claude" in m])
+
+    def test_reload_into_a_gateway_without_the_token(self):
+        # A token stored after the gateway started isn't in it: a config naming the file is refused with
+        # the remedy, before anything changes; after up gateway, the reload goes through.
+        tf = self.ap.etc / "secrets" / "claude" / "operator.oauth_token"
+        tf.unlink()
+        self.up()
+        before = (self.ap.gw_dir / "config.yaml").read_text()
+        self.ap.set_claude_token(self.ap.claude)
+        self.ap.flag("gw-no-claude-token")
+        m = self.ap.mark()
+        p = self.ap.run("reload", check=False)
+        self.assertIn("the running gateway has no Claude token", p.stderr)
+        self.assertIn("agentctl up gateway", p.stderr)
+        self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(), before)
+        self.assertFalse([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "ap-gateway"]])
+        self.ap.flag("gw-no-claude-token", False)   # what up gateway does: a container with the mount
+        self.ap.run("up", "gateway", check=True)
+        self.assertEqual(self.claude_auth_file(), "/run/secrets/claude_oauth_token")
+        self.ap.run("reload", check=True)
 
     def test_up_refuses_missing_gateway_secrets(self):
         (self.ap.etc / "secrets" / "telegram_bot_token").write_text("")
@@ -293,13 +338,14 @@ class Spawn(AgentctlCase):
     def test_spawn_pi_claude(self):
         self.spawn("pi-claude", "claudy")
         c = self.check_agent("pi-claude", "claudy", "pi")
-        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
         self.assertIn("ANTHROPIC_CUSTOM_HEADERS", opt(c.argv, "-e"))
         self.assertIn("AGENTPLANE_CLAUDE_MODEL=claude-opus-5-5", opt(c.argv, "-e"))
+        self.assertIn("ANTHROPIC_BASE_URL=http://gateway:4000", opt(c.argv, "-e"))
         self.assertIn("AGENTPLANE_SKILLS=grilling grill-me", opt(c.argv, "-e"))   # ADR 0033
-        self.assertEqual(c.env["CLAUDE_CODE_OAUTH_TOKEN"], self.ap.claude)
+        # ADR 0034: no Claude token from agentctl (the image's placeholder stands); the gateway adds it
+        self.assertFalse([e for e in opt(c.argv, "-e") if e.startswith("CLAUDE_CODE_OAUTH_TOKEN")])
         tok = (self.ap.agents / "claudy" / "token").read_text().strip()
-        self.assertEqual(c.env["ANTHROPIC_CUSTOM_HEADERS"], f"x-agentplane-token: {tok}")
+        self.assertEqual(c.env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-agentplane-token: {tok}"})
         self.assertEqual(self.gateway_keys()["claudy"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
 
     def test_spawn_zeroclaw(self):
@@ -391,23 +437,33 @@ class Recreate(AgentctlCase):
         super().setUp()
         self.up()
 
-    def test_recreate_keeps_token_and_takes_new_claude_token(self):
+    def test_recreate_keeps_token(self):
         self.ap.run("spawn", "pi-claude", "cc", check=True)
         tok = (self.ap.agents / "cc" / "token").read_text()
-        new = "sk-ant-oat01-" + "N" * 50
-        self.ap.set_claude_token(new)
-        self.ap.claude = new
         m = self.ap.mark()
         p = self.ap.run("recreate", "cc", check=True)
         self.assertIn("recreated", p.stdout)
         self.assertEqual((self.ap.agents / "cc" / "token").read_text(), tok)
         cs = self.creates("pi-cc", m)
         self.assertEqual(len(cs), 1)
-        self.assertEqual(cs[0].env["CLAUDE_CODE_OAUTH_TOKEN"], new)
+        self.assertEqual(cs[0].env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-agentplane-token: {tok.strip()}"})
         self.assertEqual(opt(cs[0].argv, "--memory"), ["2g"])
         # the gateway config didn't change, so it wasn't re-applied
         self.assertFalse([c for c in self.ap.docker("exec", m) if "ap-gateway" in c.argv])
         self.assertEqual(sorted(p.name for p in (self.ap.agents / "cc").glob("*.new")), [])
+
+    def test_new_claude_token_needs_only_up_gateway(self):
+        # ADR 0034: rotation is bin/claude-token, then up gateway; no agent is touched.
+        self.ap.run("spawn", "pi-claude", "cc", check=True)
+        self.ap.claude = "sk-ant-oat01-" + "N" * 50
+        self.ap.set_claude_token(self.ap.claude)
+        m = self.ap.mark()
+        self.ap.run("up", "gateway", check=True)
+        gw, = self.creates("ap-gateway", m)
+        self.assertIn(f"{self.ap.etc}/secrets/claude/operator.oauth_token:/run/secrets/claude_oauth_token:ro",
+                      opt(gw.argv, "-v"))
+        self.assertEqual(self.creates("pi-cc", m), [])
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo" and "agentplane-pi@cc.service" in c.argv])
 
     def test_recreate_reapplies_changed_budget(self):
         self.ap.run("spawn", "pi-web", "pw", check=True)
@@ -950,6 +1006,15 @@ class Status(AgentctlCase):
         self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo"])
         self.assertFalse([c for c in self.ap.docker(since=m)
                           if c.args[:1] not in (["ps"], ["inspect"]) and c.args[:2] != ["container", "inspect"]])
+
+    def test_claude_token_expiry_warning(self):
+        # A setup-token lasts a year (ADR 0034): status warns from day 336 after it was stored.
+        tf = self.ap.etc / "secrets" / "claude" / "operator.oauth_token"
+        self.assertNotIn("Claude token", self.ap.run("status", check=True).stdout)
+        old = time.time() - 340 * 86400
+        os.utime(tf, (old, old))
+        self.assertIn("the Claude token was stored over 335 days ago", self.ap.run("status", check=True).stdout)
+        self.assertNotIn("Claude token", self.ap.run("status", "--json", check=True).stdout)
 
     def test_killed_and_refusals(self):
         (self.ap.home / "killed").write_text("killed_at=2026-12-14T01:02:03Z\nstopped=pw\n")

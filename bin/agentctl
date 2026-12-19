@@ -52,8 +52,8 @@ usage: agentctl <command> [args]
   logs <gateway|resolver|agent> [-f]    show logs
   diag <agent>                 connectivity checks from inside the agent (DNS, gateway ports)
   spawn <profile> [name]       create and start a new agent
-  recreate <agent>             rebuild the agent's container from its current profile, image and secrets
-                               (e.g. a new Claude token); keeps workspace, state and gateway token
+  recreate <agent>             rebuild the agent's container from its current profile and image
+                               (e.g. a rebuilt image); keeps workspace, state and gateway token
   destroy <name> [--keep-workspace]
   attach <agent>               pi agents: join the agent's tmux session (pi's terminal UI); Ctrl-b d detaches
   run <agent> [--json] [--in <repo>] < task   pi agents: one-shot task from stdin, output to stdout;
