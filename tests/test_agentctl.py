@@ -18,7 +18,8 @@ HARDENING = [["--runtime=runsc"], ["--read-only"], ["--cap-drop", "ALL"], ["--se
 LIMITS = ("--user", "--memory", "--pids-limit")
 AGENT_UID = "10001:10001"
 PROFILE_LIMITS = {"pi-web": ("1g", "512"), "pi-sealed": ("1g", "512"), "pi-claude": ("2g", "1024"),
-                  "web": ("1g", "256")}
+                  "pi-lead": ("2g", "1024"), "web": ("1g", "256")}
+STATE = "/home/pi/.pi/agent"   # a pi agent's state volume (PI_CODING_AGENT_DIR)
 
 
 def has_seq(argv, seq):
@@ -326,6 +327,12 @@ class Spawn(AgentctlCase):
         self.assertEqual(self.gateway_keys()[name]["key"], tok)
         cfg = d / ("models.json" if kind == "pi" else "config.toml")
         self.assertIn(tok, cfg.read_text())
+        if kind == "pi":
+            # ADR 0032: pi's MCP config, rendered and mounted read-only like models.json, always
+            self.assertIn(f"{d}/mcp.json:{STATE}/mcp.json:ro", opt(c.argv, "-v"))
+            servers = json.loads((d / "mcp.json").read_text())["mcpServers"]
+            self.assertEqual(servers.get("agentplane", {}).get("headers"),
+                             {"Authorization": f"Bearer {tok}"} if servers else None)
         self.assertEqual((d / "profile").read_text().strip(), profile)
         self.assertEqual((d / "kind").read_text().strip(), kind)
         resolv = (d / "resolv.conf").read_text()
@@ -349,6 +356,13 @@ class Spawn(AgentctlCase):
         self.assertEqual(c.env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-agentplane-token: {tok}"})
         self.assertEqual(self.gateway_keys()["claudy"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
 
+    def test_spawn_pi_lead_gets_the_broker(self):
+        self.spawn("pi-lead", "lead")
+        self.check_agent("pi-lead", "lead", "pi")
+        servers = json.loads((self.ap.agents / "lead" / "mcp.json").read_text())["mcpServers"]
+        self.assertEqual(list(servers), ["agentplane"])
+        self.assertEqual(servers["agentplane"]["url"], "http://gateway:3000/mcp")
+
     def test_spawn_zeroclaw(self):
         self.spawn("web", "assistant")
         c = self.check_agent("web", "assistant", "zeroclaw")
@@ -358,6 +372,7 @@ class Spawn(AgentctlCase):
     def test_spawn_pi_web(self):
         self.spawn("pi-web")                                # the name defaults to the profile's
         c = self.check_agent("pi-web", "pi-web", "pi")
+        self.assertEqual(json.loads((self.ap.agents / "pi-web" / "mcp.json").read_text()), {"mcpServers": {}})
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
         self.assertEqual(c.env, {})
         self.assertIn("AGENTPLANE_SKILLS=", opt(c.argv, "-e"))                    # no skills in pi-web
@@ -465,6 +480,27 @@ class Recreate(AgentctlCase):
                       opt(gw.argv, "-v"))
         self.assertEqual(self.creates("pi-cc", m), [])
         self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo" and "agentplane-pi@cc.service" in c.argv])
+
+    def test_recreate_renders_mcp_json_from_the_profile(self):
+        # A grant added to the profile gives the agent the broker's tools at the next recreate; the check
+        # container sees the new files before they replace the old ones.
+        self.ap.run("spawn", "pi-web", "pw", check=True)
+        d = self.ap.agents / "pw"
+        self.assertEqual(json.loads((d / "mcp.json").read_text()), {"mcpServers": {}})
+        prof = self.ap.opt / "profiles" / "pi-web.yaml"
+        prof.write_text(prof.read_text() + "grants: {notify: true}\n")
+        m = self.ap.mark()
+        self.ap.run("recreate", "pw", check=True)
+        checks = [c for c in self.ap.docker("run", m) if "agentplane-pi" in c.argv]
+        self.assertTrue(checks)
+        for c in checks:
+            self.assertIn(f"{d}/mcp.json.new:{STATE}/mcp.json:ro", opt(c.argv, "-v"))
+        c, = self.creates("pi-pw", m)
+        self.assertIn(f"{d}/mcp.json:{STATE}/mcp.json:ro", opt(c.argv, "-v"))
+        tok = (d / "token").read_text().strip()
+        self.assertEqual(json.loads((d / "mcp.json").read_text())["mcpServers"]["agentplane"]["headers"],
+                         {"Authorization": f"Bearer {tok}"})
+        self.assertEqual(list(d.glob("*.new")), [])
 
     def test_recreate_reapplies_changed_budget(self):
         self.ap.run("spawn", "pi-web", "pw", check=True)

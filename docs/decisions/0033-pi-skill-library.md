@@ -158,5 +158,8 @@ pi-claude-bridge.
   Claude-enabled agent to list its skills.
 - `TODO`: that `--skill` paths outside the working directory are exempt from project trust, as the docs
   imply. Verify with `agentctl run` on a test agent.
-- `TODO`: whether `disable-model-invocation: true` (only `/skill:name` loads it) is the right default
-  for workflow skills that should run only when asked, like Codex's `allow_implicit_invocation: false`.
+- ~~`TODO`: whether `disable-model-invocation: true` (only `/skill:name` loads it) is the right default
+  for workflow skills that should run only when asked, like Codex's `allow_implicit_invocation: false`.~~
+  Yes for a workflow skill that acts outside its sandbox (spawns, pushes, merges): `orchestrate` sets it
+  (ADR 0032, "Built: step 5"), so it runs only from a `/skill:orchestrate` first line, its rules ahead of
+  the untrusted input. A skill that only guides work inside the sandbox can leave it unset.

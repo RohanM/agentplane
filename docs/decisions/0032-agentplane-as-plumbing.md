@@ -318,9 +318,9 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   `notify`'s message by size only), outcome (`ok`, `invalid`, `refused`, `error`) and the first 500
   characters of an error. The gateway's access log has the full arguments too (`tool_args`; measured on a
   real `tools/call`), so it holds `run` inputs and `notify` messages.
-- **pi's MCP client isn't configured** in the image (it ships `pi-mcp`), so pi-lead can't call these tools
-  yet. `TODO`: configure it for the gateway's `:3000/mcp` with the agent's token, then check a call end to
-  end.
+- **pi's MCP client** (step 5): every pi agent mounts a rendered `mcp.json` read-only, naming the gateway's
+  `:3000/mcp` with the agent's token for an agent whose profile has a broker grant, and nothing for the rest
+  ("Built: step 5" below). Checked natively end to end; `TODO` on the host: `pi mcp list` in pi-lead.
 - `TODO` on the host (not yet checked): the gateway reaching the host's ap-mcp address from the
   `--internal` network under runsc; the firewall chain live; sudo from the nologin broker user with no
   terminal; a `send-in` through sudo.
@@ -390,6 +390,73 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   - Refusals by policy exit 3, with `agentctl: refused:`. Usage and name errors keep exit 1 or 2; a
     name over 31 characters is a name error.
   - `--keep-workspace` keeps only the named agent's workspace; what it owns is removed in full.
+
+## Built (2026-12-19): step 5
+- **pi's MCP client:** `render.py pi-mcp` writes pi's `<agentDir>/mcp.json` (pi 1.10.0's format, read from
+  the package: `docs/mcp.md` and `dist/extensions/mcp/config.js`). An agent whose profile has `spawn`,
+  `control` or `notify` gets one server, `agentplane`: `http://gateway:3000/mcp`, its gateway token as a
+  literal `Authorization: Bearer` header (as in `models.json`; render refuses a token that isn't 64 hex, so
+  pi's `${VAR}` and `!command` expansion can't apply), `exposure: direct` (eight small tools, named
+  `mcp__agentplane__<tool>`, which pi-claude-bridge forwards to Claude Code as it does pi's other tools), and
+  `timeout: 900` (seconds, as the gateway's `requestTimeout`; pi's default is 60, and an `--as` spawn may
+  wait 5 minutes for the lock). Every other pi agent gets `{"mcpServers": {}}`. agentctl renders it at
+  spawn and recreate beside `models.json`, and mounts it read-only.
+  - Checked natively (2026-12-19): pi 1.10.0 from the image's lockfile, the rendered MCP listener in the
+    pinned agentgateway v1.8.1, and the broker with a stub agentctl. `pi mcp list` with pi-lead's file:
+    "agentplane: connected, 8 tools". With pi-web's: "No MCP servers configured". `pi --print`, with a fake
+    model calling `mcp__agentplane__status`, got `{"agents": []}` back, and the stub saw `--as lead status
+    --json`. Not in the suite: it needs node and npm, and `--strict` fails on a skipped test.
+    `tests/test_gateway_validate.py` runs the skill's `wait-job`, with the `mcp.json` render writes, through
+    the same gateway to the broker.
+- **The orchestrate skill** (`images/pi/skills/orchestrate`), in `pi-lead`'s `skills`. The operator spawns
+  `pi-lead` (`agentctl spawn pi-lead lead`) and runs it on a file whose first line is
+  `/skill:orchestrate <owner>/<repo>`, the issue below it (`agentctl run lead < issue.md`). The skill
+  clones the repo through the git route, then:
+  - spawns `<lead>-impl` (`pi-dev`), sends the repo in, runs it with the issue (ADR 0026's prompt), waits,
+    fetches its `task/<slug>` branch out and destroys it;
+  - spawns `<lead>-review` (`pi-claude`) and does the same with ADR 0030's review prompt and nonce verdict;
+  - on `approve` with checks `pass`, pushes the reviewed commit to `agents/<lead>/<slug>`, opens a pull
+    request (`gh api` REST), waits for GitHub to report it mergeable, and merges it with `sha` = the
+    reviewed commit;
+  - otherwise gives the implementer one fix round with the reviewer's note, and reviews again. A second
+    failure pushes the branch without a pull request, so the work is on GitHub, and stops;
+  - destroys what it spawned, and notifies the operator: outcome, pull request URL, branch and commits, in
+    fixed words. Nothing a child wrote or the issue said goes into the notification.
+- **Scripts, where a model shouldn't improvise** (each prints one JSON line; exit 3 means "run it again",
+  so no call outlasts a tool call's limits): `wait-job` polls the broker's `result` through the gateway
+  and saves the output; `verdict` is `parse_review`'s strict parse (ADR 0030), ported;
+  `land` pushes without force or hooks, opens or reuses the pull request, and merges only the reviewed
+  `sha`. `tests/test_orchestrate_skill.py` drives them against the broker (stub agentctl), a bare repo
+  standing in for GitHub, and a fake `gh`.
+- **Implementation choices (mine):**
+  - `mcp.json` is mounted for every pi agent, empty without a broker grant, rather than mounted only for
+    some: one code path, and the agent can't write its own. A `git`-only grant gets no server: the broker
+    has nothing for it.
+  - **`disable-model-invocation: true`** (ADR 0033's `TODO`, for this skill): pi expands it only when the
+    input starts with `/skill:orchestrate`, so the skill's rules come before the untrusted issue in the
+    same message, and a model never starts spending agents and merging because an issue resembled the
+    description. The cost: input without the line is a plain prompt to pi-lead, which then works on the
+    issue itself, with its grants. The README's usage puts the line first.
+  - **Merge when GitHub reports the pull request mergeable** (`mergeable_state` `clean`, `unstable` or
+    `has_hooks`), not by reading check runs: the App has no `checks` permission, and the ruleset decides
+    which checks are required. `blocked` and `unknown` wait; `dirty`, `behind` and `draft` stop. A refused
+    merge is tried again at the next poll, where a branch that moved stops as `moved`. The cost: a failed
+    required check also reads `blocked`, so it ends as `checks-pending` after 30 minutes, the pull request
+    left open, rather than at once.
+  - **One child at a time**, destroyed before the next is spawned, so `spawn_max: 3` is never reached.
+    The fix round spawns a fresh `impl` on the reviewed branch.
+  - **The reviewer's commits count**: what it fetched out must contain what it was sent (else `rewritten`,
+    and only the implementer's head is used). The reviewed commit is the reviewer's head.
+  - **The pull request body** holds the issue indented as a code block, so its `@` mentions and closing
+    keywords do nothing on GitHub, plus fixed facts and the reviewer's note.
+  - **Time:** the implementer gets 2 hours, the reviewer 1, the merge 30 minutes of checks. Past that, the
+    child is destroyed or the pull request left open.
+- **`orchestration/`** stays, as ADR 0028's operator-run version, until the skill has run on the host; its
+  README points at the skill.
+- **Not yet run on the host** (`TODO`): everything above in a container: `pi mcp list` in pi-lead under
+  runsc; Claude Code's tool-call limit through the bridge for `wait-job` (10 minutes a call); `gh` and
+  the gateway's git config in the image (step 4); whether the ruleset's "restrict updates" lets the App
+  merge into `main`; a first issue end to end.
 
 ## Open questions
 - ~~**Broker transport**~~: a listener on the host's ap-mcp address, firewalled to that bridge; agentgateway

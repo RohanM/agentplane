@@ -8,6 +8,7 @@ templates need no quoting or escaping.
   profile        <profile.yaml>                        shell assignments for agentctl (NETWORK=... etc.)
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
+  pi-mcp         <profile.yaml> <token-file>          pi's mcp.json: the broker's tools, with a grant (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id> <claude-token: yes|no>
                  <net-mcp-subnet>
   notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
@@ -59,6 +60,11 @@ MCP_DENY_ALL = ["false"]
 # host/firewall/web-firewall.sh opens to that bridge alone.
 BROKER_RULE = 'mcp.tool.target == "broker"'
 BROKER_PORT = 3100
+# pi's MCP client (pi 1.10.0, docs/mcp.md in its npm package): a pi agent whose grants the broker serves gets
+# the broker's tools as direct tools (mcp__agentplane__spawn, ...), through the gateway's MCP listener, its
+# gateway token as the bearer key. timeout: pi's default is 60 s per request; an --as spawn may wait 5 minutes
+# for the spawn lock and then build, so it matches the gateway's requestTimeout for the broker (900 s).
+PI_MCP_SERVER = {"url": "http://gateway:3000/mcp", "exposure": "direct", "timeout": 900}
 # agentctl notify (ADR 0029): the gateway's notify route accepts exactly {"chat_id": <the site's ID>, "text":
 # <1..4096 characters>}. agentctl sends at most NOTIFY_MAX_BYTES of UTF-8, control characters removed.
 NOTIFY_MAX_BYTES = 2000
@@ -375,6 +381,25 @@ def cmd_pi_models(profile_path, token_file):
     models = {"providers": {"opencode-go": {"baseUrl": "http://gateway:4000/v1",
                                             "apiKey": read_token(token_file)}}}
     sys.stdout.write(json.dumps(models, indent=2) + "\n")
+
+
+def broker_grants(grants):
+    """Whether loaded grants hold one the broker serves (spawn, control, notify). The broker has no git tool,
+    and its other tools act only on what an agent owns or controls, so without these they would do nothing."""
+    return bool(grants["spawn"] or grants["control"] or grants["notify"])
+
+
+def cmd_pi_mcp(profile_path, token_file):
+    p = load_profile(profile_path)
+    if p["kind"] != "pi":
+        raise RenderError(f"{profile_path}: pi-mcp needs a kind: pi profile")
+    # Always written and mounted read-only, as models.json is, so the agent's MCP servers are the profile's:
+    # none without a broker grant. The token is a 64-hex literal, so pi's ${NAME} and !command header
+    # values can't trigger.
+    servers = {}
+    if broker_grants(p["grants"]):
+        servers["agentplane"] = {**PI_MCP_SERVER, "headers": {"Authorization": f"Bearer {read_token(token_file)}"}}
+    sys.stdout.write(json.dumps({"mcpServers": servers}, indent=2) + "\n")
 
 
 def telegram_key(name, token):
@@ -758,7 +783,7 @@ def cmd_status_json(profiles_dir, killed_since):
 
 
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "gateway": (cmd_gateway, 7),
+            "pi-models": (cmd_pi_models, 2), "pi-mcp": (cmd_pi_mcp, 2), "gateway": (cmd_gateway, 7),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
             "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2)}
 

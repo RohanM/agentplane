@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""land: put a reviewed commit on GitHub through the gateway's GitHub route (ADR 0032), from the repo in the
+current directory.
+
+  land push  OWNER/REPO BRANCH SHA                         push SHA to the branch BRANCH (agents/<you>/<slug>)
+  land merge OWNER/REPO BRANCH SHA TITLE_FILE BODY_FILE [--max SECONDS] [--every SECONDS]
+      push, open a pull request from BRANCH to the repo's default branch (or reuse the one open for BRANCH),
+      wait until GitHub reports it mergeable (its required checks passed), then merge it with `sha` = SHA, so
+      GitHub refuses if the branch moved after the review
+
+git is plain `git push https://github.com/...` (agentctl's git config sends it to the gateway); GitHub's API is
+`gh api` REST only (the gateway refuses GraphQL). Never a force push. Hooks are off for the push.
+merge is idempotent: run it again after exit 3 and it picks up the same pull request.
+
+Prints one JSON line: outcome (pushed, merged, not-merged), and pr, url, merge_commit, reason, detail.
+Exit: 0 pushed or merged; 1 not merged (reason: push-rejected, pr-failed, moved, closed, conflict, behind,
+draft); 3 still waiting for checks after --max seconds (default 600): run the same command again; 2 usage.
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+
+REPO_RE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}"
+BRANCH_RE = r"agents/[a-z][a-z0-9-]{0,30}/[a-z0-9][a-z0-9-]{0,59}"
+SHA_RE = r"[0-9a-f]{40}"
+READY = ("clean", "unstable", "has_hooks")   # mergeable_state values with the required checks passed
+STOP = {"dirty": "conflict", "behind": "behind", "draft": "draft"}
+
+
+def done(code, **fields):
+    print(json.dumps(fields))
+    sys.exit(code)
+
+
+def gh(method, path, body=None):
+    """(ok, parsed JSON or None, error text) of one REST call."""
+    p = subprocess.run(["gh", "api", "-X", method, path, *(["--input", "-"] if body is not None else [])],
+                       input=json.dumps(body) if body is not None else "", capture_output=True, text=True)
+    try:
+        data = json.loads(p.stdout) if p.stdout.strip() else None
+    except ValueError:
+        data = None
+    err = (p.stderr.strip() or p.stdout.strip())[-1000:]
+    return p.returncode == 0, data, err
+
+
+def push(repo, branch, sha):
+    p = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True)
+    if p.returncode:
+        done(2, outcome="not-merged", reason="no-commit", detail=f"{sha} isn't a commit in this repo")
+    p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "push", "--porcelain",
+                        f"https://github.com/{repo}", f"{sha}:refs/heads/{branch}"],
+                       capture_output=True, text=True)
+    if p.returncode:
+        done(1, outcome="not-merged", reason="push-rejected", detail=(p.stderr + p.stdout).strip()[-1000:])
+
+
+def behind(head, sha):
+    """head is a commit of this repo that sha descends from (a pull request GitHub hasn't updated yet)."""
+    return re.fullmatch(SHA_RE, head) is not None and subprocess.run(
+        ["git", "merge-base", "--is-ancestor", head, sha], capture_output=True).returncode == 0
+
+
+def pull_request(repo, branch, sha, title, body):
+    """The newest pull request from branch if it's open, or merged at sha; else a new one."""
+    owner = repo.split("/")[0]
+    ok, prs, err = gh("GET", f"repos/{repo}/pulls?state=all&head={owner}:{branch}&sort=created&direction=desc")
+    if not ok or not isinstance(prs, list):
+        done(1, outcome="not-merged", reason="pr-failed", detail=err)
+    if prs and (prs[0].get("state") == "open" or (prs[0].get("merged_at") and prs[0]["head"]["sha"] == sha)):
+        return prs[0]
+    ok, repo_info, err = gh("GET", f"repos/{repo}")
+    if not ok or not isinstance(repo_info, dict):
+        done(1, outcome="not-merged", reason="pr-failed", detail=err)
+    ok, pr, err = gh("POST", f"repos/{repo}/pulls",
+                     {"title": title, "body": body, "head": branch, "base": repo_info["default_branch"]})
+    if not ok or not isinstance(pr, dict):
+        done(1, outcome="not-merged", reason="pr-failed", detail=err)
+    return pr
+
+
+def merge(repo, branch, sha, title, body, wait, every):
+    push(repo, branch, sha)
+    pr = pull_request(repo, branch, sha, title, body)
+    n, url = pr["number"], pr.get("html_url")
+    deadline, last = time.monotonic() + wait, ""
+    while True:
+        ok, pr, err = gh("GET", f"repos/{repo}/pulls/{n}")
+        if not ok or not isinstance(pr, dict):
+            last = err
+        elif pr.get("merged"):
+            if pr["head"]["sha"] != sha:
+                done(1, outcome="not-merged", reason="moved", pr=n, url=url,
+                     detail=f"merged, but at {pr['head']['sha']}, not the reviewed {sha}")
+            done(0, outcome="merged", pr=n, url=url, merge_commit=pr.get("merge_commit_sha"))
+        elif pr.get("state") != "open":
+            done(1, outcome="not-merged", reason="closed", pr=n, url=url)
+        elif pr["head"]["sha"] != sha and not behind(pr["head"]["sha"], sha):
+            done(1, outcome="not-merged", reason="moved", pr=n, url=url,
+                 detail=f"the branch is at {pr['head']['sha']}, not the reviewed {sha}")
+        elif pr["head"]["sha"] != sha:
+            last = "GitHub hasn't seen the push yet"   # a reused pull request, its head an ancestor of sha
+        elif pr.get("mergeable_state") in STOP:
+            done(1, outcome="not-merged", reason=STOP[pr["mergeable_state"]], pr=n, url=url)
+        elif pr.get("mergeable_state") in READY:
+            ok, m, err = gh("PUT", f"repos/{repo}/pulls/{n}/merge", {"sha": sha})
+            if ok and isinstance(m, dict) and m.get("merged"):
+                done(0, outcome="merged", pr=n, url=url, merge_commit=m.get("sha"))
+            last = err   # e.g. a required check GitHub hadn't counted yet: try again at the next poll
+        else:
+            last = f"mergeable_state {pr.get('mergeable_state')!r}: required checks pending or failing"
+        if time.monotonic() >= deadline:
+            done(3, outcome="waiting", pr=n, url=url, detail=last)
+        time.sleep(every)
+
+
+def main(argv):
+    args, opts = [], {"--max": 600.0, "--every": 30.0}
+    it = iter(argv[1:])
+    for a in it:
+        if a in opts:
+            try:
+                opts[a] = float(next(it))
+            except (StopIteration, ValueError):
+                sys.exit(f"land: {a} needs a number of seconds")
+        else:
+            args.append(a)
+    want = {"push": 4, "merge": 6}
+    if not args or want.get(args[0]) != len(args) or not re.fullmatch(REPO_RE, args[1]) \
+            or not re.fullmatch(BRANCH_RE, args[2]) or not re.fullmatch(SHA_RE, args[3]):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        sys.exit(2)
+    cmd, repo, branch, sha = args[:4]
+    if cmd == "push":
+        push(repo, branch, sha)
+        done(0, outcome="pushed", branch=branch, sha=sha)
+    try:
+        with open(args[4], encoding="utf-8") as f:
+            title = f.read().strip()
+        with open(args[5], encoding="utf-8") as f:
+            body = f.read()
+    except OSError as e:
+        sys.exit(f"land: {e}")
+    if not title:
+        sys.exit("land: the title file is empty")
+    merge(repo, branch, sha, title, body, opts["--max"], opts["--every"])
+
+
+if __name__ == "__main__":
+    main(sys.argv)
