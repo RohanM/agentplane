@@ -391,6 +391,82 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
     name over 31 characters is a name error.
   - `--keep-workspace` keeps only the named agent's workspace; what it owns is removed in full.
 
+## Built (2026-12-19): step 4, GitHub through the gateway
+The GitHub plan's stages 1 and 2 (`docs/plans/github-stand-in-tokens.md`), with "Git and GitHub" above
+winning where they differ.
+- **Gateway:** a listener `github` on `:4200`, TLS, and two routes: git smart HTTP
+  (`/<owner>/<repo>[.git]/(info/refs|git-upload-pack|git-receive-pack)`) on to `github.com`, and `/api/v3/`
+  on to `api.github.com` with `/api/v3` removed. Each route's `backendAuth` reads the App's token from a file
+  (Basic `x-access-token:<token>` for git, Bearer for REST), so the agent's credential never goes upstream.
+- **`render.py`:** the `gateway` command takes the site's `GITHUB_REPOS` (an eighth argument) and renders
+  the listener's keys and rules from each profile's `grants.git`. A grant on a repo the map doesn't name is
+  refused, which stops the spawn. `GITHUB_ACCESS` holds the levels as data. `profile` prints `P_GIT`, and
+  `github-request` and `github-creds` build and check the token request.
+- **`agentctl`** (`lib/agentctl/github.sh`): the certificate at the first config apply; the agent flags;
+  `github-token`; `agentplane-github-token.timer` every 30 minutes, enabled by `install.sh` when `site.env`
+  sets `GITHUB_APP_ID`. `up gateway` mints a token for the new container.
+- **Images:** the gateway's entrypoint is `gateway-start`, which makes the empty token files before
+  agentgateway starts; the pi image gains Debian's `gh` (2.23) and the CA mount point.
+- **Firewall:** 4200 joins the gateway ports open to `ap-web` and `ap-sealed`.
+- **Implementation choices (mine):**
+  - **git sends the stand-in up front**, as `http.https://gateway:4200/.extraHeader`, not through the plan's
+    credential helper. agentgateway's 401 carries no `WWW-Authenticate`, so git 2.43 runs the helper but
+    then fails without sending its answer. Setting the header from a response transformation doesn't
+    reach the apiKey's 401 (both checked natively). git's settings come as environment config
+    (`GIT_CONFIG_COUNT`, git 2.31 or later), so there's no file to mount: the `insteadOf`, the CA and the
+    header. The header's value (Basic `x-access-token:<agent token>`) passes to docker by name, as
+    `GH_ENTERPRISE_TOKEN` does. The listener takes the agent token as `token`, `Bearer` or Basic, and each
+    agent's key list holds both forms.
+  - **The CA reaches tools without a rendered bundle:** one read-only directory (`$GW_DIR/tls/ca`: the CA
+    and its OpenSSL hash link) at `/etc/agentplane/gateway-ca`. `SSL_CERT_DIR` lists it before
+    `/etc/ssl/certs`, which covers gh (Go), curl and Python. `NODE_EXTRA_CA_CERTS` covers Node, and git's
+    `sslCAInfo` is set for the gateway's URL only. Public hosts still verify, each checked natively.
+  - **The CA's key is never written down:** it is made in memory, given to openssl through pipes, and
+    dropped once the leaf is signed. It is name-constrained to `DNS:gateway` (critical), with a path length
+    of 0, and lasts 10 years. The leaf and CA are kept while the leaf verifies. Replacing them takes `up
+    gateway`, then a recreate of each agent with a git grant (its mount still holds the old directory).
+  - **The token lives in the gateway's tmpfs** (`/tmp/github`), written by a fixed script on `docker exec
+    -i`'s stdin, so it never reaches the host's disk or a command line. agentgateway reloads the files
+    within about a second, whether written in place or renamed in (checked natively). A deleted file keeps
+    the last value. A missing file fails validation and start, so the entrypoint creates empty ones, and
+    an empty file sends GitHub an empty credential (401).
+  - **One installation token,** narrowed in the request to the mapped repos and the App's three
+    permissions. So all of `GITHUB_REPOS` must belong to the installation's one account (`install.sh` and
+    `github-token` check this).
+  - **Rules:** owner and repo match case-insensitively (as GitHub does), with `.git` optional, and the
+    whole query checked where git names its service. No path may hold a `.` or `..` segment. The read API's
+    tail may contain only characters that need no escaping, so no `%`. Without these, `%2e%2e` and `\`
+    passed through unchanged to the upstream (checked natively before the fix). GraphQL is refused. The
+    `push` level is: create and update (`PATCH`) pull requests, and create and edit issue and PR comments.
+    Review requests are left out.
+  - **`grants.git` needs `kind: pi`:** gh and the CA mount point are in the pi image only.
+  - **Failures:** `github-token` notifies the operator through `agentctl notify` and exits 1. Under the
+    kill switch it does nothing and exits 0, since there's no gateway to write to and `resume` mints a token
+    through `up gateway`. A config apply to a gateway that predates `:4200` is refused, with the remedy.
+- **Checked natively** (pinned v1.8.1 and local mocks; `tests/test_gateway_validate.py` GitHubRoute):
+  - the read/push/merge/other-repo/prefix matrix and the path guard;
+  - exactly one `Authorization` upstream, the gateway's, with the real host;
+  - token file rotation without a restart, and no token of either kind in the access log;
+  - real git clone and push with agentctl's exact environment;
+  - the certificate as agentctl makes it (name constraint, no CA key on disk).
+
+  Checked by hand:
+  - gh 2.23 (Debian's, as in the pi image) and 2.45: `gh api` reads, `POST .../pulls`, `PUT .../merge`
+    with `-f sha=`, another repo 403, and `gh pr list` refused (GraphQL 403);
+  - the real `github.com` and `api.github.com` with a fake token both answered 401 for it, which shows TLS
+    re-origination, the rewrites and the credential reaching GitHub;
+  - Node, curl and Python trusting the CA and still trusting public hosts.
+- `TODO` on the host (not yet checked):
+  - the operator's App and rulesets;
+  - `github-token` against GitHub;
+  - the token file reloading in the runsc gateway (`smoke.sh github` checks the reload log line);
+  - the CA mount and environment under runsc;
+  - a push and a merge with the real token;
+  - `tests/smoke.sh gateway-auth github`.
+- **Consequence:** a gateway restarted by its unit (a crash, not `up gateway`) starts with empty token files
+  and gets a token at the timer's next run, up to 30 minutes later. `TODO`: mint from the unit once the
+  container is up, if that gap matters.
+
 ## Built (2026-12-19): step 5
 - **pi's MCP client:** `render.py pi-mcp` writes pi's `<agentDir>/mcp.json` (pi 1.10.0's format, read from
   the package: `docs/mcp.md` and `dist/extensions/mcp/config.js`). An agent whose profile has `spawn`,
@@ -468,6 +544,6 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
 - **Handing over ownership:** may an owner give an agent to another agent (a coordinator passing a worker
   on), or only the operator? With destroy cascading, it would also be how a child outlives its owner. Not
   needed for the first skills.
-- **Git over the gateway:** checked natively with the pinned binary (GitHub plan, 2026-12-18). `TODO`: the
-  same under `runsc`, and against github.com itself.
+- **Git over the gateway:** built (step 4 above). Checked natively, and against github.com itself with a
+  fake token. `TODO`: the same under `runsc`, and with the App's real token (host checks).
 - ~~**GitHub credential**~~: a GitHub App (operator, 2026-12-19; above).

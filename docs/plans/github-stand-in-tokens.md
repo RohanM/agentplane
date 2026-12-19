@@ -1,6 +1,8 @@
 # Plan: GitHub through the gateway, with stand-in tokens for git and gh
 
-Date: 2026-12-18 · Status: proposed, not built. Builds ADR 0032's primitive 2 ("Git access, as a grant"). The stand-in idea is from
+Date: 2026-12-18 · Status: stages 1 and 2 built 2026-12-19 (ADR 0032, "Built: step 4", has what changed
+from this plan: git's credential goes up front, not through a helper; `SSL_CERT_DIR`, not a rendered bundle;
+no body inspection); not yet run on the host. Stage 3 (GraphQL) not built. Builds ADR 0032's primitive 2 ("Git access, as a grant"). The stand-in idea is from
 [speedshop/agent-plane](https://github.com/speedshop/agent-plane) (`spec/6_capabilities.md`, `grants.env`),
 compared 2026-12-16.
 
@@ -47,8 +49,8 @@ real credential never enters a sandbox. Agents without the grant keep using bund
   `/var/lib/agentplane/gateway/tls/` (agentplane only), mounted into the gateway. Agents get a CA bundle
   (the image's system roots plus this CA), rendered per install and mounted read-only, with
   `SSL_CERT_FILE` and `GIT_SSL_CAINFO` pointing at it and `NODE_EXTRA_CA_CERTS` at the CA alone.
-  `TODO`: check which tools in the pi image honour which variable (Go: `SSL_CERT_FILE`; git: `GIT_SSL_CAINFO`;
-  curl/OpenSSL: `SSL_CERT_FILE`; Python `requests`: `REQUESTS_CA_BUNDLE`).
+  Settled when built: `SSL_CERT_DIR` (the CA's directory, then `/etc/ssl/certs`) for gh, curl and
+  Python's `ssl`, `NODE_EXTRA_CA_CERTS` for Node, git's `http.<gateway URL>.sslCAInfo`; no bundle file.
 - Why not plain HTTP for git and TLS only for gh: one host, one URL scheme, and `gh repo clone` /
   `gh pr checkout` use the same host for git. Plain HTTP inside the agent network is fine for the
   Telegram route because nothing else uses that host.
@@ -63,8 +65,9 @@ real credential never enters a sandbox. Agents without the grant keep using bund
       helper = "!f() { echo username=x-access-token; echo \"password=$GH_ENTERPRISE_TOKEN\"; }; f"
   ```
   So `git clone https://github.com/acme/web` goes to the gateway, and the stand-in is sent as Basic auth.
-  `TODO`: check git sends credentials on the first request or only after a 401 (either works; the gateway
-  answers 401 without a key).
+  Settled when built: git sends a helper's answer only after a 401 that names a scheme, and the gateway's
+  names none (no `WWW-Authenticate`), so the helper never takes effect. Agents get an `extraHeader` with the
+  Basic value instead, sent on the first request (ADR 0032, step 4).
 - The stand-in is the agent's existing gateway token (64 hex). No new secret per agent, and revoking the
   agent's key (destroy, reload, kill-all) ends its GitHub access at the same time.
 
@@ -110,8 +113,8 @@ minutes, as `agentplane`:
   does), to a tmpfs path the `backendAuth` `{file:}` watches: host-side changes aren't seen under `runsc`
   (architecture.md Phase 0 item 11). The token never touches the host disk.
 - on failure, `agentctl notify`; access then fails closed within the hour.
-- `TODO`: confirm a file written inside the runsc gateway reloads `backendAuth` (config reload works this
-  way; credential files are untested).
+- A rewritten `backendAuth` file takes effect within a second, natively (in place or renamed in).
+  `TODO`: the same inside the runsc gateway (`tests/smoke.sh github` checks it).
 
 ### `web` vs `sealed`
 - `sealed`: the gateway is the only way to GitHub, so the grant is the whole policy. A push grant is also an
