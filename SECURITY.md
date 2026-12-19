@@ -186,6 +186,15 @@ Each holds while the trusted components above hold, unless it says otherwise.
   rulesets let the App push, and create or edit any pull request or comment on its repos; `read` lets it
   read anything in them through the REST API. Which branches it may push, and what may merge to `main`, are
   the rulesets' to enforce (ADR 0032, "The operator's part"), so they must be in place before any grant.
+- **The `merge` grant merges any pull request whose checks pass** (ADR 0032, "Git and GitHub"). The rulesets
+  require 0 approvals, and the gateway allows the merge call on any pull request in the repo, not only those
+  from `agents/**` branches. So an agent holding it (only `pi-lead`) can merge anyone's open pull request
+  once its required check passes. The orchestrate skill's `land` merges only its own `agents/<lead>/<slug>`
+  pull request, but that's a skill's rule, which a prompt-injected agent ignores, not a control. And the
+  required check runs `tests/run.sh` from the pull request itself, so a pull request can weaken or skip the
+  tests that judge it. Only `.github/workflows/` is out of an agent's reach, because the App lacks the
+  `workflows` permission. A merge to GitHub's `main` is only as good as the agent's own review. It reaches
+  the operator's machine when they pull and run `install.sh`, so review what you pull.
 - **Anything on `ap-mcp` can name any agent to the broker.** Only the gateway is attached there, and the
   firewall opens the broker's port to that bridge alone (ADR 0032). An MCP backend needs a network of its
   own, or the broker a backend key, before it is added.

@@ -185,7 +185,8 @@ if method == "GET" and p == base:
     out(200, {"default_branch": st["default_branch"]})
 if method == "GET" and p == base + "/pulls":
     want = urllib.parse.parse_qs(q)["head"][0]
-    out(200, [view(pr) for pr in reversed(st["pulls"]) if f"{st['repo'].split('/')[0]}:{pr['ref']}" == want])
+    out(200, [view(pr) for pr in reversed(st["pulls"])
+              if st.get("ignore_head_filter") or f"{st['repo'].split('/')[0]}:{pr['ref']}" == want])
 if method == "POST" and p == base + "/pulls":
     if st.get("refuse_create"):
         out(422, {"message": "Validation Failed"})
@@ -355,6 +356,22 @@ class Land(unittest.TestCase):
                 rc, out, _ = self.merge()
                 self.assertEqual((rc, out["outcome"], out["reason"]), (1, "not-merged", reason))
         self.assertFalse([c for c in self.calls() if c["method"] == "PUT"])
+
+    def test_merges_only_a_pull_request_from_its_branch(self):
+        # GitHub ignores a head filter it can't parse and lists every pull request. One from another branch, at
+        # the reviewed commit and mergeable, is not land's to merge: its head isn't agents/<lead>/<slug>.
+        self.git("push", "-q", "origin", f"{self.reviewed}:refs/heads/feature-x")
+        st = self.state()
+        st.update(mergeable=["clean"], ignore_head_filter=True,
+                  pulls=[{"number": 1, "ref": "feature-x", "base": "main", "title": "t", "body": "",
+                          "state": "open", "merged": False}])
+        self.state(st)
+        rc, out, err = self.merge()
+        self.assertEqual((rc, out["outcome"], out["pr"]), (0, "merged", 2), err)
+        self.assertEqual([c["path"] for c in self.calls() if c["method"] == "PUT"],
+                         [f"repos/{self.REPO_NAME}/pulls/2/merge"])
+        first, second = self.state()["pulls"]
+        self.assertEqual((first["merged"], second["ref"]), (False, self.BRANCH))
 
     def test_push_only(self):
         rc, out, err = self.land("push", self.REPO_NAME, self.BRANCH, self.reviewed)

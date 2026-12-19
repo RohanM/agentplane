@@ -71,6 +71,13 @@ GITHUB_AGENT_FLAGS=(
   -e "GIT_CONFIG_KEY_2=http.https://$GITHUB_HOST/.extraHeader" -e GIT_CONFIG_VALUE_2
 )
 
+# github_grants_mapped PROFILE: spawn and recreate refuse a profile (loaded in P) whose git grant names a repo the
+# site's GITHUB_REPOS doesn't map. Needs load_site. The gateway render only warns about one, so that it can't
+# block another agent's revocation.
+github_grants_mapped() {
+  [[ -z "${P[git]}" ]] || render github-grants "$AP_OPT/profiles/$1.yaml" "${GITHUB_REPOS:-}" || exit 1
+}
+
 # github_agent_env TOKEN-FILE: set GH_ENTERPRISE_TOKEN and GIT_CONFIG_VALUE_2 from the agent's token; the
 # caller declares them local -x.
 github_agent_env() {

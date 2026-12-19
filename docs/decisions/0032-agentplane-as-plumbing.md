@@ -356,6 +356,12 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
 - **Merge policy: checks only, no required approvals** (operator). `pi-lead`'s skill has a Claude reviewer
   check the branch (ADR 0030), then merges through the `merge` grant, passing the reviewed commit as
   `sha`, so GitHub refuses the merge if the branch moved after review.
+- **What the merge grant can merge** (recorded 2026-12-19): any pull request in the repo whose required check
+  passes, with 0 approvals, not only those from `agents/**` branches. The gateway allows the merge call for
+  every pull request number, and the rulesets don't restrict heads. The required check runs `tests/run.sh`
+  from the pull request itself, so a pull request can weaken it. Only `.github/workflows/` is protected, by
+  the App's lacking `workflows`. The skill's `land` merges only its own branch's pull request, which is a
+  skill's rule, not a control. SECURITY.md lists this as an accepted risk.
 - **Rulesets on `main`:** require a pull request and the required check, block force pushes and deletion,
   0 approvals, no bypass for the App. Branches outside `agents/**` may be created or updated only by the
   operator. The App may not create or delete tags.
@@ -407,6 +413,9 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   - Refusals by policy exit 3, with `agentctl: refused:`. Usage and name errors keep exit 1 or 2; a
     name over 31 characters is a name error.
   - `--keep-workspace` keeps only the named agent's workspace; what it owns is removed in full.
+  - An `--as` spawn is refused onto any agent directory that exists (a kept workspace, or what a failed spawn
+    left): it would read or wipe files its caller never owned, and record the caller as their owner. Only the
+    operator's spawn reuses one (fixed 2026-12-19).
 
 ## Built (2026-12-19): step 4, GitHub through the gateway
 The GitHub plan's stages 1 and 2 (`docs/plans/github-stand-in-tokens.md`), with "Git and GitHub" above
@@ -416,8 +425,11 @@ winning where they differ.
   on to `api.github.com` with `/api/v3` removed. Each route's `backendAuth` reads the App's token from a file
   (Basic `x-access-token:<token>` for git, Bearer for REST), so the agent's credential never goes upstream.
 - **`render.py`:** the `gateway` command takes the site's `GITHUB_REPOS` (an eighth argument) and renders
-  the listener's keys and rules from each profile's `grants.git`. A grant on a repo the map doesn't name is
-  refused, which stops the spawn. `GITHUB_ACCESS` holds the levels as data. `profile` prints `P_GIT`, and
+  the listener's keys and rules from each profile's `grants.git`. `render.py github-grants` refuses a
+  profile whose grant names a repo the map doesn't, which stops spawn and recreate, and `install.sh` refuses
+  one a live agent uses. The gateway render only leaves such a grant out, with a warning, so that it can't
+  block another agent's revocation (destroy) or `resume` (fixed 2026-12-19: it used to fail every render).
+  `GITHUB_ACCESS` holds the levels as data. `profile` prints `P_GIT`, and
   `github-request` and `github-creds` build and check the token request.
 - **`agentctl`** (`lib/agentctl/github.sh`): the certificate at the first config apply; the agent flags;
   `github-token`; `agentplane-github-token.timer` every 30 minutes, enabled by `install.sh` when `site.env`
@@ -524,7 +536,7 @@ winning where they differ.
   so no call outlasts a tool call's limits): `wait-job` polls the broker's `result` through the gateway
   and saves the output; `verdict` is `parse_review`'s strict parse (ADR 0030), ported;
   `land` pushes without force or hooks, opens or reuses the pull request, and merges only the reviewed
-  `sha`. `tests/test_orchestrate_skill.py` drives them against the broker (stub agentctl), a bare repo
+  `sha`, and only a pull request whose head is its own branch. `tests/test_orchestrate_skill.py` drives them against the broker (stub agentctl), a bare repo
   standing in for GitHub, and a fake `gh`.
 - **Implementation choices (mine):**
   - `mcp.json` is mounted for every pi agent, empty without a broker grant, rather than mounted only for

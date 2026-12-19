@@ -1173,6 +1173,31 @@ class AsAgent(PolicyCase):
                 self.assertRegex(p.stderr, "invalid name|reserved name")
         self.assertFalse([c for c in self.ap.calls(m) if c.prog in ("docker", "sudo")])
 
+    def agent_files(self):
+        """Every file under the agents' directory but the agent locks (made on first use, never removed)."""
+        return sorted(str(f.relative_to(self.ap.agents)) for f in self.ap.agents.rglob("*")
+                      if not f.name.endswith(".lock"))
+
+    def test_no_spawn_onto_a_leftover_directory(self):
+        # A kept workspace (destroy --keep-workspace) or what a failed spawn left: an agent may not spawn onto
+        # it, which would let it read or wipe the files and take them over. The operator still may.
+        self.spawn("pi-web", "lead-kept")
+        (self.ap.agents / "lead-kept" / "workspace" / "secret").write_text("the operator's")
+        self.ap.run("destroy", "lead-kept", "--keep-workspace", check=True)
+        failed = self.ap.agents / "lead-half"
+        (failed / "workspace").mkdir(parents=True)
+        (failed / "owner").write_text("operator\n")
+        for suffix in ("kept", "half"):
+            with self.subTest(suffix=suffix):
+                before = self.agent_files()
+                self.refused("--as", "lead", "spawn", "pi-dev", suffix,
+                             match=f"lead-{suffix} is left from an earlier agent")
+                self.assertEqual(self.agent_files(), before)
+        self.assertEqual((self.ap.agents / "lead-kept" / "workspace" / "secret").read_text(), "the operator's")
+        self.assertEqual((failed / "owner").read_text(), "operator\n")
+        p = self.ap.run("spawn", "pi-dev", "lead-kept", check=True)
+        self.assertIn("reusing the kept workspace", p.stdout)
+
     def test_bundles_in_and_out_of_itself(self):
         m = self.ap.mark()
         self.ap.run("--as", "lead", "bundle-in", "lead", "repo", stdin=b"bundle", check=True)
@@ -1550,6 +1575,38 @@ class GitHub(AgentctlCase):
         self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(self.creates("pi-lead", m), [])
 
+    def unmap_agentplane(self):
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="agentplane=acme/agentplane"',
+                                                               'GITHUB_REPOS="other=acme/other"')
+        (self.ap.etc / "site.env").write_text(text)
+
+    def test_unmapped_repo_refuses_recreate(self):
+        self.up()
+        self.spawn("pi-lead", "lead")
+        self.unmap_agentplane()
+        m = self.ap.mark()
+        p = self.ap.run("recreate", "lead", check=False)
+        self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(self.creates("pi-lead", m), [])
+
+    def test_unmapped_repo_does_not_block_other_agents(self):
+        # GITHUB_REPOS loses a repo a live agent's grant names: that agent's GitHub rules are left out with a
+        # warning, and every other render still works: destroying another agent revokes its key, and resume.
+        self.up()
+        self.spawn("pi-lead", "lead")
+        self.spawn("pi-web", "plain")
+        self.unmap_agentplane()
+        p = self.ap.run("destroy", "plain", check=True)
+        self.assertIn("gateway key for plain revoked", p.stdout)
+        self.assertIn("agent lead's profile pi-lead grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(sorted(self.gateway_keys()), ["lead"])
+        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        self.assertEqual(cfg["gateways"]["github"]["apiKey"]["keys"], [])
+        self.ap.run("kill-all", check=True)
+        p = self.ap.run("resume", check=True)
+        self.assertIn("isn't in GITHUB_REPOS", p.stderr)
+        self.assertEqual(sorted(self.gateway_keys()), ["lead"])
+
     def test_reload_into_a_gateway_without_github(self):
         self.up()
         self.ap.flag("gw-no-github")
@@ -1718,6 +1775,18 @@ class KillAll(AgentctlCase):
         p = self.ap.run("resume", check=False)
         self.assertIn("still killed", p.stderr)
         self.assertTrue(self.marker.exists())
+
+    def test_resume_with_a_warning_that_leaves_every_agent_in(self):
+        # No Claude token: the Claude agent stays on the gateway, off the claude-* route (ADR 0034). That
+        # warning leaves out no agent, so resume goes ahead and passes it on.
+        self.ap.run("spawn", "pi-claude", "cl", check=True)
+        self.ap.run("kill-all", check=True)
+        (self.ap.etc / "secrets" / "claude" / "operator.oauth_token").unlink()
+        p = self.ap.run("resume", check=True)
+        self.assertIn("no Claude token for the gateway: agents cl", p.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(sorted(self.gateway_keys()), ["cl", "pw", "zz"])
+        self.assertEqual(self.gateway_keys()["cl"]["allowedModels"], ["deepseek-v4.1-flash"])
 
     def test_kill_all_reports_what_it_could_not_stop(self):
         self.ap.flag("kill-ignored")

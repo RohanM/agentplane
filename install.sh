@@ -298,6 +298,16 @@ check_config() {
         || die "GITHUB_REPOS in $SITE_DIR/site.env is refused (above)"
       ok "GITHUB_REPOS: $GITHUB_REPOS"
     fi
+    # The gateway leaves out a git grant GITHUB_REPOS doesn't map, with a warning (so it can't block another
+    # agent's revocation); here it stops the install. A profile no longer installed is the render's to skip.
+    for name in "${used[@]}"; do
+      [[ "$name" =~ ^[a-z][a-z0-9-]{0,30}$ && -f "$REPO_DIR/profiles/$name.yaml" ]] || continue
+      err=$(python3 -I "$REPO_DIR/bin/render.py" github-grants "$REPO_DIR/profiles/$name.yaml" "${GITHUB_REPOS:-}" \
+              2>&1 >/dev/null) \
+        || { echo "    ERROR: profile $name, used by an agent, ${err#render: profile "$name" }" >&2; bad=1; }
+    done
+    (( bad == 0 )) || die "map those repos in GITHUB_REPOS ($SITE_DIR/site.env), or destroy the agents that use them"
+    ok "every git grant in use names a repo in GITHUB_REPOS"
   else
     echo "    skipped the profile check: python3-yaml isn't installed yet (this run would install it)"
   fi
@@ -328,8 +338,12 @@ install_broker() {
   log "Broker ($BROKER_USER, agentplane-broker.service)"
   if id "$BROKER_USER" >/dev/null 2>&1; then
     ok "user exists"
-    ! id -nG "$BROKER_USER" | grep -qwE "docker|$AP_USER" \
-      || die "$BROKER_USER is in the docker or $AP_USER group; it must be in neither (ADR 0032): gpasswd -d"
+    local g groups
+    groups=$(id -nG "$BROKER_USER") || die "can't list the groups of $BROKER_USER"
+    for g in $groups; do   # whole names: grep -w would find agentplane in the user's own group agentplane-broker
+      [[ "$g" != docker && "$g" != "$AP_USER" ]] \
+        || die "$BROKER_USER is in the $g group; it must be in neither docker nor $AP_USER (ADR 0032): gpasswd -d $BROKER_USER $g"
+    done
   else
     run useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BROKER_USER"
   fi
@@ -366,19 +380,24 @@ install_github_timer() {
   fi
 }
 
-preflight
-load_site
-check_config
-install_python_yaml
-install_gvisor
-create_user
-create_dirs
-install_files
-install_sudoers
-create_networks
-install_firewall
-install_units
-install_broker
-install_github_timer
-check_config
-log "Done$( (( CHECK )) && echo ' (check mode: nothing changed)')."
+main() {
+  preflight
+  load_site
+  check_config
+  install_python_yaml
+  install_gvisor
+  create_user
+  create_dirs
+  install_files
+  install_sudoers
+  create_networks
+  install_firewall
+  install_units
+  install_broker
+  install_github_timer
+  check_config
+  log "Done$( (( CHECK )) && echo ' (check mode: nothing changed)')."
+}
+
+# Sourced (tests/test_install.py), it only defines the functions above.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main; fi
