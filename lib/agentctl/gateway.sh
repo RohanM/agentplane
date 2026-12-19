@@ -10,15 +10,15 @@ render_gateway_config() {
 }
 
 # The normal config, whatever the kill switch says (resume checks it before lifting the switch). It holds
-# agentctl's notify key and the site's Telegram ID for the notify route (ADR 0029), and the claude-* route's
-# auth if the gateway gets the Claude token (ADR 0034).
+# agentctl's notify key and the site's Telegram ID for the notify route (ADR 0029), the claude-* route's
+# auth if the gateway gets the Claude token (ADR 0034), and the broker's address from NET_MCP_SUBNET (ADR 0032).
 render_normal_gateway_config() {
   load_site
   ensure_notify_key
   local claude=no
   claude_token_stored && claude=yes
   render gateway "$AP_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$AP_OPT/profiles" "$NOTIFY_KEY" \
-    "${TELEGRAM_USER_ID:-}" "$claude"
+    "${TELEGRAM_USER_ID:-}" "$claude" "${NET_MCP_SUBNET:-}"
 }
 
 # The operator's Claude token (ADR 0017, 0034), from bin/claude-token. Only the gateway gets it: mounted

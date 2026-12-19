@@ -26,6 +26,7 @@ from support import PROFILES, REPO, token
 
 BIN = os.environ.get("AGENTGATEWAY_BIN", "")
 CHAT_ID = "123456789"
+MCP_SUBNET = "172.30.30.0/24"
 CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
 PLACEHOLDER = "sk-ant-oat01-agentplane-placeholder-not-a-token"   # images/pi/Dockerfile
 
@@ -65,7 +66,7 @@ class AgwCase(unittest.TestCase):
         (self.tmp / "notify_key").write_text(self.notify_key)
         p = subprocess.run(["python3", "-I", str(REPO / "bin" / "render.py"), "gateway",
                             str(REPO / "gateway" / "config.template.yaml"), str(d), str(PROFILES),
-                            str(self.tmp / "notify_key"), CHAT_ID, claude],
+                            str(self.tmp / "notify_key"), CHAT_ID, claude, MCP_SUBNET],
                            capture_output=True, text=True, check=True)
         # Secret files the gateway reads at load time; /run/secrets doesn't exist here.
         text = (p.stdout.replace("/run/secrets/opencode_go_api_key", str(self.key))
@@ -339,6 +340,118 @@ class ClaudeRoute(AgwCase):
         gw.wait(10)
         self.assertNotIn(CLAUDE_TOKEN, (self.tmp / "agw.log").read_text())
         self.assertNotIn(CLAUDE_TOKEN[13:], (self.tmp / "agw.log").read_text())
+
+
+@unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
+class BrokerRoute(AgwCase):
+    """ADR 0032: the rendered MCP listener in front of the real broker (bin/broker.py, with a stub agentctl). Only
+    the target's address and the ports change, so this exercises the real keys, rules, header and timeout."""
+
+    def test_broker_route(self):
+        import test_broker   # its stub agentctl and fresh-module loader; a module, so its tests don't run here
+        cfg = yaml.safe_load(self.rendered([("aa", "pi-web"), ("bb", "pi-claude")]))
+        keys = {k["metadata"]["user"]: k["key"] for k in cfg["mcp"]["policies"]["apiKey"]["keys"]}
+        stub = self.tmp / "agentctl"
+        stub.write_text(test_broker.STUB)
+        stub.chmod(0o755)
+        (self.tmp / "calls").mkdir()
+        (self.tmp / "responses.json").write_text(json.dumps({"status": {"stdout": '{"agents": []}\n'},
+                                                             "run": {"stdout": "the answer\n"}}))
+        mod = test_broker.load_broker()
+        server = mod.Server(("127.0.0.1", 0), mod.Broker(str(self.tmp / "broker.db"),
+                                                          agentctl=(str(stub), str(self.tmp)), log=lambda **f: None))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        mcp = cfg["mcp"]
+        target, = mcp["targets"]
+        self.assertEqual(target["mcp"]["host"], "http://172.30.30.1:3100/mcp")
+        target["mcp"]["host"] = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+        mcp["port"] = port = free_port()
+        test_cfg = {"config": {**{f"{k}Addr": f"127.0.0.1:{free_port()}" for k in ("admin", "readiness", "stats")},
+                               "logging": {"format": "json"}},
+                    "mcp": mcp, "frontendPolicies": cfg["frontendPolicies"]}
+        (self.tmp / "mcp.yaml").write_text(yaml.safe_dump(test_cfg))
+        log = open(self.tmp / "agw.log", "w")
+        self.addCleanup(log.close)
+        gw = subprocess.Popen([BIN, "-f", str(self.tmp / "mcp.yaml")], cwd=self.tmp, stdout=log,
+                              stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin"})
+        self.addCleanup(gw.wait, 10)
+        self.addCleanup(gw.terminate)
+
+        sessions = {}   # key: the gateway's Mcp-Session-Id for it
+
+        def rpc(method, params=None, key="aa", **headers):
+            """(HTTP status, the JSON-RPC message or None) of one request through the gateway, in key's session
+            (initialize starts one)."""
+            h = {"content-type": "application/json", "accept": "application/json, text/event-stream", **headers}
+            if key:
+                h["authorization"] = f"Bearer {keys[key]}"
+                if key in sessions and method != "initialize":
+                    h["mcp-session-id"] = sessions[key]
+            msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+            if not method.startswith("notifications/"):
+                msg["id"] = 1
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/mcp", data=json.dumps(msg).encode(), headers=h,
+                                         method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    if r.headers["mcp-session-id"]:
+                        sessions[key] = r.headers["mcp-session-id"]
+                    data = r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, None
+            if not data:
+                return r.status, None
+            if data.startswith(("data:", "event:")):   # the gateway may answer as an event stream
+                data = next(l[5:] for l in data.splitlines() if l.startswith("data:"))
+            return 200, json.loads(data)
+
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.fail("the gateway didn't listen: " + (self.tmp / "agw.log").read_text())
+        for key in keys:
+            status, msg = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                             "clientInfo": {"name": "t", "version": "0"}}, key)
+            self.assertEqual(status, 200, (self.tmp / "agw.log").read_text())
+            self.assertIn(key, sessions)
+            self.assertEqual(rpc("notifications/initialized", key=key)[0], 202)
+        tools = rpc("tools/list")[1]["result"]["tools"]
+        self.assertEqual(sorted(t["name"] for t in tools),
+                         sorted(["spawn", "run", "result", "status", "destroy", "send-in", "fetch-out", "notify"]))
+
+        def call(name, args, key="aa", **headers):
+            return rpc("tools/call", {"name": name, "arguments": args}, key, **headers)
+
+        self.assertFalse(call("status", {})[1]["result"]["isError"])
+        # a client's own header is replaced by the gateway's, whatever its case or count
+        call("status", {}, key="bb", **{"x-agentplane-agent": "aa", "X-Agentplane-Agent": "operator"})
+        job = json.loads(call("run", {"agent": "aa-impl", "input": "task text"})[1]["result"]["content"][0]["text"])
+        for _ in range(100):
+            r = json.loads(call("result", {"job": job["job"]})[1]["result"]["content"][0]["text"])
+            if r["state"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual((r["state"], r["output"]), ("done", "the answer\n"))
+        calls = [json.loads(p.read_text()) for p in sorted((self.tmp / "calls").glob("*.json"))]
+        self.assertEqual([c["argv"] for c in calls], [["--as", "aa", "status", "--json"],
+                                                      ["--as", "bb", "status", "--json"],
+                                                      ["--as", "aa", "run", "aa-impl"]])
+        self.assertEqual(calls[2]["stdin"], "task text")
+        n = len(calls)
+        for name, args, want in (("no key", dict(key=None), 401),
+                                 ("a wrong key", dict(key=None, authorization="Bearer " + token(7)), 401)):
+            with self.subTest(name):
+                self.assertEqual(rpc("tools/list", **args)[0], want)
+        self.assertEqual(len(list((self.tmp / "calls").glob("*.json"))), n, "a refused request reached the broker")
+        gw.terminate()
+        gw.wait(10)
+        self.assertIn('"tool_args":{"agent":"aa-impl","input":"task text"}', (self.tmp / "agw.log").read_text())
 
 
 if __name__ == "__main__":

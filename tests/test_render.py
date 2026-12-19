@@ -434,13 +434,13 @@ class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
     NOTIFY_KEY = token(99)
 
-    def notify_args(self, chat_id="123456789", claude="yes"):
-        """cmd_gateway's last three arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029),
-        and whether the gateway has the Claude token (ADR 0034)."""
+    def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24"):
+        """cmd_gateway's last four arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029),
+        whether the gateway has the Claude token (ADR 0034), and the site's NET_MCP_SUBNET (ADR 0032)."""
         f = self.tmp / "notify_key"
         if not f.exists():
             f.write_text(self.NOTIFY_KEY)
-        return f, chat_id, claude
+        return f, chat_id, claude, subnet
 
     def agent(self, name, profile, tok=None, token_file=True):
         d = self.tmp / "agents" / name
@@ -460,8 +460,9 @@ class Gateway(RenderCase):
         _, cfg = self.gateway()
         self.assertEqual(cfg["llm"]["policies"]["apiKey"]["keys"], [])
         self.assertEqual(cfg["mcp"]["policies"]["apiKey"]["keys"], [])
-        # ADR 0024: never [] (allow-all in agentgateway), always the never-matching allow rule
-        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false"])
+        # ADR 0024: never [] (allow-all in agentgateway), always the never-matching allow rule; then the
+        # broker's tools (ADR 0032), whatever agents exist
+        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false", 'mcp.tool.target == "broker"'])
         self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["keys"], [])
         self.assertEqual(cfg["config"]["modelCatalog"], [{"inline": self.render.load_catalog()}])
 
@@ -495,9 +496,9 @@ class Gateway(RenderCase):
             with self.subTest(key=bad):
                 self.write("bad_key", bad)
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                          self.tmp / "bad_key", "123456789", "yes", match="token")
+                          self.tmp / "bad_key", "123456789", "yes", "172.30.30.0/24", match="token")
         self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, self.tmp / "nope",
-                  "123456789", "yes")
+                  "123456789", "yes", "172.30.30.0/24")
 
     def test_keys_models_and_budgets_per_profile(self):
         toks = {n: token(i + 1) for i, n in enumerate(("aa", "bb", "cc", "dd"))}
@@ -523,7 +524,7 @@ class Gateway(RenderCase):
                     {"name": "tokens-24h", "limit": {"unit": "Tokens", "amount": prof["budget"]["tokens_per_day"]},
                      "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"}])
         self.assertEqual(keys["aa"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
-        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false"])
+        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"], ["false", 'mcp.tool.target == "broker"'])
         # only the telegram-channel (zeroclaw) agent gets a Telegram key: base64(name:token), ADR 0024
         self.assertEqual(cfg["gateways"]["telegram"]["apiKey"]["keys"], [
             {"key": base64.b64encode(f"bb:{toks['bb']}".encode()).decode(), "metadata": {"user": "bb"}}])
@@ -534,6 +535,23 @@ class Gateway(RenderCase):
         for line in text.splitlines():
             if not line.lstrip().startswith("#"):
                 self.assertNotRegex(line, r"@[A-Z_]+@")
+
+    def test_broker_target(self):
+        # ADR 0032: the one MCP target; the gateway names the caller in a header it sets from the key
+        self.agent("aa", "pi-web")
+        _, cfg = self.gateway()
+        target, = cfg["mcp"]["targets"]
+        self.assertEqual(target["name"], "broker")
+        self.assertEqual(target["mcp"], {"host": "http://172.30.30.1:3100/mcp"})
+        self.assertEqual(target["policies"], {"transformations": {"request": {"set": {"x-agentplane-agent": "apiKey.user"}}},
+                                              "http": {"requestTimeout": "900s"}})
+        out = self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                        *self.notify_args(subnet="10.20.0.0/16"))
+        self.assertEqual(yaml.safe_load(out)["mcp"]["targets"][0]["mcp"]["host"], "http://10.20.0.1:3100/mcp")
+        for bad in ("", "172.30.30.1/24", "172.30.30.0/31", "fd00::/64", "172.30.30.0/24 # x", "x"):
+            with self.subTest(subnet=bad):
+                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                          *self.notify_args(subnet=bad), match="NET_MCP_SUBNET")
 
     def claude_route(self, cfg):
         route, = [m for m in cfg["llm"]["models"] if m["name"] == "claude-*"]
@@ -641,7 +659,7 @@ class Gateway(RenderCase):
         base = self.TEMPLATE.read_text()
         # each placeholder on exactly one non-comment line
         for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@",
-                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@"):
+                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@", "@BROKER_URL@"):
             with self.subTest(placeholder=ph, case="missing"):
                 t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
                                                    if ph not in l or l.lstrip().startswith("#")) + "\n")

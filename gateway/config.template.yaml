@@ -12,7 +12,8 @@
 #
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
 # built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
-# every MCP tool (ADR 0024). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
+# every MCP tool (ADR 0024), then an allow rule for the broker's tools. @BROKER_URL@: the broker, on the host's
+# ap-mcp address (ADR 0032). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
 # @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: agentctl's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
 # @CLAUDE_AUTH@: the claude-* route's auth (ADR 0034), or null when the gateway has no Claude token.
 # yaml-language-server: $schema=https://agentgateway.dev/schema/config
@@ -34,8 +35,8 @@ config:
 frontendPolicies:
   accessLog:
     add:
-      tool_args: 'mcp.tool.arguments'       # null on non-MCP requests. TODO: check it's filled on a real
-                                            # tools/call once the first MCP backend exists.
+      tool_args: 'mcp.tool.arguments'       # null on non-MCP requests. VERIFIED 2026-12-19 natively: a
+                                            # tools/call logs its arguments (a broker run's input included).
 
 # ---------------------------------------------------------------- LLM :4000
 llm:
@@ -122,9 +123,25 @@ mcp:
       # (render.py refuses mcp_tools until MCP backends exist). VERIFIED 2026-12-14 (v1.8.1, one stdio test
       # target): [] lists and calls the tool; ["false"] lists none and refuses the call; that rule form
       # allows only agent x. TODO: check mcp.tool.name with several targets (prefixed tool names).
+      # After it, 'mcp.tool.target == "broker"': every agent sees the broker's tools, and agentctl decides what
+      # each call may do (ADR 0032).
       rules: @MCP_RULES@
-  targets: []   # fetch/search backends on ap-mcp; added when the first sealed agent exists. Backend auth:
-  #   policies: {backendAuth: {key: {value: {file: /run/secrets/<name>}}}}
+  # The broker (ADR 0032, bin/broker.py): agents' lifecycle tools, a host service on the host's address on the
+  # ap-mcp bridge (the first address of NET_MCP_SUBNET, port 3100), which the firewall opens to that bridge
+  # alone. The gateway sets x-agentplane-agent to the agent its key names, replacing any value the client
+  # sent, and removes the agent's token; the broker trusts that header alone. So nothing but the gateway may
+  # be attached to ap-mcp: fetch/search backends (planned there) need a network of their own, or the broker a
+  # backend key first. requestTimeout: the default is 10s, and spawn and destroy can take minutes.
+  # VERIFIED 2026-12-19 natively (v1.8.1; tests/test_gateway_validate.py BrokerRoute): the header on every
+  # request, forged ones replaced; no Unix-socket backends in v1.8.1 (unix: hosts fail validation).
+  targets:
+  - name: broker
+    mcp: {host: @BROKER_URL@}
+    policies:
+      transformations:
+        request:
+          set: {x-agentplane-agent: 'apiKey.user'}
+      http: {requestTimeout: 900s}
 
 # ---------------------------------------------------------------- Telegram :4100 (ADR 0007, 0024)
 # Agents use api_base_url=http://<name>:<agent token>@gateway:4100 and bot_token=000000:DUMMY. The gateway

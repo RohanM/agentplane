@@ -8,7 +8,7 @@
 # copies the config to a temporary directory, points each /run/secrets/<name> at a dummy file there, and
 # runs agentgateway with dummy values in an otherwise empty environment.
 # Render a config first, e.g. (an empty agents directory gives no agent keys):
-#   mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes >/tmp/gw.yaml
+#   mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes 172.30.30.0/24 >/tmp/gw.yaml
 #   agw-validate /tmp/gw.yaml
 set -euo pipefail
 if [[ $# -ne 1 ]]; then
