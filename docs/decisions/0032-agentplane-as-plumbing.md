@@ -310,6 +310,8 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   this round only `pi-lead`'s tree pushes.
 - **The required check:** an Actions workflow running `tests/run.sh`, installing shellcheck, python3-yaml
   and the agentgateway binary pinned in `versions.env`.
+  Built: `.github/workflows/checks.yml`, the job (status check) named `tests`, which the ruleset requires.
+  It runs `tests/run.sh --all --strict` (ADR 0022) on every pull request and push to `main`.
 - **Site config:** `GITHUB_REPOS="agentplane=RohanM/agentplane"` (short name used in grants = owner/repo),
   `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`. Only `agentplane` to start.
 - **ADR 0030's accepted risk moves further:** an agent-reviewed, CI-checked commit reaches `main` on GitHub
