@@ -339,6 +339,12 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
 - **Merge policy: checks only, no required approvals** (operator). `pi-lead`'s skill has a Claude reviewer
   check the branch (ADR 0030), then merges through the `merge` grant, passing the reviewed commit as
   `sha`, so GitHub refuses the merge if the branch moved after review.
+- **What the merge grant can merge** (recorded 2026-12-19): any pull request in the repo whose required check
+  passes, with 0 approvals, not only those from `agents/**` branches. The gateway allows the merge call for
+  every pull request number, and the rulesets don't restrict heads. The required check runs `tests/run.sh`
+  from the pull request itself, so a pull request can weaken it. Only `.github/workflows/` is protected, by
+  the App's lacking `workflows`. The skill's `land` merges only its own branch's pull request, which is a
+  skill's rule, not a control. SECURITY.md lists this as an accepted risk.
 - **Rulesets on `main`:** require a pull request and the required check, block force pushes and deletion,
   0 approvals, no bypass for the App. Branches outside `agents/**` may be created or updated only by the
   operator. The App may not create or delete tags.
@@ -513,7 +519,7 @@ winning where they differ.
   so no call outlasts a tool call's limits): `wait-job` polls the broker's `result` through the gateway
   and saves the output; `verdict` is `parse_review`'s strict parse (ADR 0030), ported;
   `land` pushes without force or hooks, opens or reuses the pull request, and merges only the reviewed
-  `sha`. `tests/test_orchestrate_skill.py` drives them against the broker (stub agentctl), a bare repo
+  `sha`, and only a pull request whose head is its own branch. `tests/test_orchestrate_skill.py` drives them against the broker (stub agentctl), a bare repo
   standing in for GitHub, and a fake `gh`.
 - **Implementation choices (mine):**
   - `mcp.json` is mounted for every pi agent, empty without a broker grant, rather than mounted only for

@@ -13,8 +13,8 @@ git is plain `git push https://github.com/...` (agentctl's git config sends it t
 merge is idempotent: run it again after exit 3 and it picks up the same pull request.
 
 Prints one JSON line: outcome (pushed, merged, not-merged), and pr, url, merge_commit, reason, detail.
-Exit: 0 pushed or merged; 1 not merged (reason: push-rejected, pr-failed, moved, closed, conflict, behind,
-draft); 3 still waiting for checks after --max seconds (default 600): run the same command again; 2 usage.
+Exit: 0 pushed or merged; 1 not merged (reason: push-rejected, pr-failed, wrong-head, moved, closed, conflict,
+behind, draft); 3 still waiting for checks after --max seconds (default 600): run the same command again; 2 usage.
 """
 import json
 import re
@@ -63,12 +63,19 @@ def behind(head, sha):
         ["git", "merge-base", "--is-ancestor", head, sha], capture_output=True).returncode == 0
 
 
+def from_branch(pr, branch):
+    """pr's head is branch (agents/<lead>/<slug>). GitHub ignores a head filter it can't parse and lists every
+    pull request, and the merge grant can merge any of them: land merges only its own branch's."""
+    return isinstance(pr, dict) and isinstance(pr.get("head"), dict) and pr["head"].get("ref") == branch
+
+
 def pull_request(repo, branch, sha, title, body):
     """The newest pull request from branch if it's open, or merged at sha; else a new one."""
     owner = repo.split("/")[0]
     ok, prs, err = gh("GET", f"repos/{repo}/pulls?state=all&head={owner}:{branch}&sort=created&direction=desc")
     if not ok or not isinstance(prs, list):
         done(1, outcome="not-merged", reason="pr-failed", detail=err)
+    prs = [pr for pr in prs if from_branch(pr, branch)]
     if prs and (prs[0].get("state") == "open" or (prs[0].get("merged_at") and prs[0]["head"]["sha"] == sha)):
         return prs[0]
     ok, repo_info, err = gh("GET", f"repos/{repo}")
@@ -76,8 +83,8 @@ def pull_request(repo, branch, sha, title, body):
         done(1, outcome="not-merged", reason="pr-failed", detail=err)
     ok, pr, err = gh("POST", f"repos/{repo}/pulls",
                      {"title": title, "body": body, "head": branch, "base": repo_info["default_branch"]})
-    if not ok or not isinstance(pr, dict):
-        done(1, outcome="not-merged", reason="pr-failed", detail=err)
+    if not ok or not from_branch(pr, branch):
+        done(1, outcome="not-merged", reason="pr-failed", detail=err or f"GitHub's new pull request isn't from {branch}")
     return pr
 
 
@@ -90,6 +97,8 @@ def merge(repo, branch, sha, title, body, wait, every):
         ok, pr, err = gh("GET", f"repos/{repo}/pulls/{n}")
         if not ok or not isinstance(pr, dict):
             last = err
+        elif not from_branch(pr, branch):
+            done(1, outcome="not-merged", reason="wrong-head", pr=n, url=url, detail=f"its head isn't {branch}")
         elif pr.get("merged"):
             if pr["head"]["sha"] != sha:
                 done(1, outcome="not-merged", reason="moved", pr=n, url=url,
