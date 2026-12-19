@@ -269,7 +269,7 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   else. `status --json` gains `owner` and `grants` (schema 1 additions; `labels` later).
 - **`run` returns at once** (mine): the broker starts `agentctl --as <caller> run <agent> [--in <repo>]`
   with the input on stdin, stores the output in a job, and returns its id; `result(job)` gives state and
-  output, size-capped. One running job per target agent; input size-limited.
+  output, size-capped. One running job per caller and target agent; input size-limited.
 - **`send-in` and `fetch-out` stay inside the broker** (mine): `bundle-out <caller> <repo> | bundle-in
   <child> <repo>`, and the reverse. The model never handles the bytes; they arrive as quarantine refs
   (ADR 0020).
@@ -309,11 +309,28 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   agents with no grants (a rule per key, rendered from its profile).
 - **Timeout:** the gateway's default for an MCP backend is 10 s (measured: "upstream call timeout"). The
   target sets `requestTimeout: 900s`, since an `--as` spawn may wait 5 minutes for the spawn lock, then build.
-- **Jobs:** one running job per target agent (a partial unique index); a job is its caller's own; input at
-  most 64k characters; `result` keeps the last 64 KiB of output. A refused or failed run is a failed job,
-  and its `result` a tool error. Jobs running when the broker stops are marked `lost` at its next start (the
-  run itself may finish; its output is lost). Finished jobs are kept 7 days. No long poll: callers poll
-  `result`.
+- **Jobs:** one running job per caller and target agent (a partial unique index on both); a job is its
+  caller's own; input at most 64k characters; `result` keeps the last 64 KiB of output. A refused or failed
+  run is a failed job, and its `result` a tool error. Jobs running when the broker stops are marked `lost` at
+  its next start (the run itself may finish; its output is lost). Finished jobs are kept 1 day. No long
+  poll: callers poll `result`.
+  - Keyed by target alone, the slot was taken before agentctl's policy check, so any agent could hold
+    any other's by naming it. Now a refused caller holds only its own key. The cost: two agents that may
+    both run one target (its owner and a `control` grant) can run it at once; agentctl's `run` takes no
+    lock, so their pi runs share the container and its `/workspace`.
+  - Results outlive the agent: jobs are keyed by the caller's name, and a re-spawned agent of the same
+    name can read its predecessor's results for that day. It needs the job id (48 random bits; no tool
+    lists jobs), which the old agent's owner may still hold and pass on. Deleting a caller's jobs at its
+    destroy would close this, but the operator's destroys don't pass through the broker.
+- **Limits** (review, 2026-12-19): at most 8 agentctl calls in flight (`run`'s and `result` aside), 2 per
+  caller; at most 8 running jobs, 4 per caller. Over a cap the call is a tool error at once
+  (`broker: busy:`; outcome `busy` in the log), never a wait. Two pools, so long runs can't starve
+  `destroy`. Child output reaches the broker only through pipes, of which it keeps the tail (stdout 64 KiB,
+  stderr 8 KiB), so nothing is spooled to disk; the unit adds `PrivateTmp=yes` and `LimitFSIZE=1G`
+  (reasons in the unit), the latter capping the database, the one file the broker writes.
+- **Review fixes** (2026-12-19): text with a lone surrogate (valid JSON, no UTF-8) is refused as invalid
+  before any job exists; a job whose thread can't start is deleted, not left running; `send-in` and
+  `fetch-out` report bundle-in's refusal rather than the broken pipe it leaves bundle-out.
 - **Logs:** one JSON line per tool call in the journal: caller, tool, arguments (`run`'s input and
   `notify`'s message by size only), outcome (`ok`, `invalid`, `refused`, `error`) and the first 500
   characters of an error. The gateway's access log has the full arguments too (`tool_args`; measured on a
