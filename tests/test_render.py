@@ -57,7 +57,7 @@ class Profiles(RenderCase):
         out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
         self.assertEqual(out.splitlines(), [
             "P_KIND=pi", "P_NETWORK=web", "P_MEMORY=2g", "P_PIDS=1024", "P_MODEL=deepseek-v4.1-flash",
-            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me",
+            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me", "P_SUBAGENTS=2",
             "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false", "P_GIT="])
         out = self.call(self.render.cmd_profile, PROFILES / "pi-lead.yaml")
         self.assertEqual(out.splitlines()[-5:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
@@ -66,6 +66,7 @@ class Profiles(RenderCase):
         self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
         self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
         self.assertIn("P_SKILLS=\n", out + "\n")         # no skills key: none
+        self.assertIn("P_SUBAGENTS=\n", out + "\n")      # zeroclaw: no pi subagents
 
     def test_good_variant_loads(self):
         p = self.render.load_profile(self.profile(GOOD))
@@ -113,6 +114,16 @@ class Profiles(RenderCase):
                 self.dies(self.render.load_profile, self.profile(variant(skills=value)), match=match)
         zc = variant(kind="zeroclaw", channel="telegram", skills=["grilling"])
         self.dies(self.render.load_profile, self.profile(zc), match="skills need kind pi")
+
+    def test_subagents(self):
+        self.assertEqual(self.render.load_profile(self.profile(GOOD))["subagents"], 4)   # pi's default
+        for v in (1, 10):
+            self.assertEqual(self.render.load_profile(self.profile(variant(subagents=v)))["subagents"], v)
+        for v in (0, 11, -1, "4", 4.0, True, None):
+            with self.subTest(subagents=v):
+                self.dies(self.render.load_profile, self.profile(variant(subagents=v)), match="from 1 to 10")
+        zc = variant(kind="zeroclaw", channel="telegram", subagents=2)
+        self.dies(self.render.load_profile, self.profile(zc), match="subagents need kind pi")
 
     def test_unpriced_model(self):
         self.dies(self.render.load_profile, self.profile(variant(models={"model": "kimi-k3"})),

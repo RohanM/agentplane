@@ -11,11 +11,24 @@
 #
 # AGENTPLANE_SKILLS (ADR 0033): the profile's skills, space-separated names from the library baked into
 # the image (checked by bin/render.py against images/pi/skills/). Each becomes --skill <dir>; a name that
-# isn't a valid, existing skill stops pi from starting rather than being dropped. AGENTPLANE_SKILLS_DIR
-# exists for the tests only.
+# isn't a valid, existing skill stops pi from starting rather than being dropped.
+#
+# Every pi agent also gets the standard set: pstack's skills (images/pi/pstack, run with /skill:<name>), a
+# line pointing at the pi adapter for their Cursor names, pi's todo extension, and pi's subagent extension
+# (patched by images/pi/subagent.patch): subagents are pi processes in this container, started through this
+# script with AGENTPLANE_SUBAGENT=1, which leaves the subagent extension out, so they don't nest.
+# AGENTPLANE_SKILLS_DIR, AGENTPLANE_PSTACK_DIR and AGENTPLANE_PI_MODULES exist for the tests only.
 set -euo pipefail
 : "${AGENTPLANE_MODEL:?AGENTPLANE_MODEL is not set}"
 skills_dir=${AGENTPLANE_SKILLS_DIR:-/opt/agentplane/skills}
+pstack=${AGENTPLANE_PSTACK_DIR:-/opt/agentplane/pstack}
+modules=${AGENTPLANE_PI_MODULES:-/opt/pi/node_modules}
+examples=$modules/@earendil-works/pi-coding-agent/examples/extensions
+standard=(-e "$examples/todo.ts")
+[[ "${AGENTPLANE_SUBAGENT:-}" == 1 ]] || standard+=(-e "$examples/subagent/index.ts")
+hint="pstack skills ($pstack/skills; run one with /skill:<name>) use Cursor's tool and path names."
+hint+=" Before following one, read $pstack/docs/harness/pi.md, which maps them to pi."
+standard+=(--skill "$pstack/skills" --append-system-prompt "$hint")
 skill_args=()
 read -r -a skills <<<"${AGENTPLANE_SKILLS:-}"
 for s in "${skills[@]}"; do
@@ -25,6 +38,7 @@ for s in "${skills[@]}"; do
   skill_args+=(--skill "$skills_dir/$s")
 done
 if [[ -n "${AGENTPLANE_CLAUDE_MODEL:-}" ]]; then
-  exec pi -e /opt/pi/node_modules/pi-claude-bridge --provider claude-bridge --model "$AGENTPLANE_CLAUDE_MODEL" "${skill_args[@]}" "$@"
+  exec pi -e "$modules/pi-claude-bridge" --provider claude-bridge --model "$AGENTPLANE_CLAUDE_MODEL" "${standard[@]}" \
+    "${skill_args[@]}" "$@"
 fi
-exec pi --provider opencode-go --model "$AGENTPLANE_MODEL" "${skill_args[@]}" "$@"
+exec pi --provider opencode-go --model "$AGENTPLANE_MODEL" "${standard[@]}" "${skill_args[@]}" "$@"

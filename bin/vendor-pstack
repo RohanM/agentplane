@@ -38,7 +38,9 @@ case "${1:-}" in
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     fetch "$commit" "$tmp"
     cp "$DEST/UPSTREAM.md" "$tmp/out/"
-    diff -r "$tmp/out" "$DEST" >/dev/null || { diff -rq "$tmp/out" "$DEST" >&2; die "images/pi/pstack differs from $commit"; }
+    if ! diff -r "$tmp/out" "$DEST" >/dev/null; then
+      diff -rq "$tmp/out" "$DEST" >&2; die "images/pi/pstack differs from $commit"
+    fi
     echo "images/pi/pstack is pstack at $commit, unchanged"
     ;;
   [0-9a-f]*)
@@ -46,7 +48,8 @@ case "${1:-}" in
     commit=$1
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     fetch "$commit" "$tmp"
-    version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$tmp/src/pstack/plugin.json")
+    version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
+              "$tmp/src/pstack/plugin.json")
     cat >"$tmp/out/UPSTREAM.md" <<EOF
 # pstack: upstream
 

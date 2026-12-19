@@ -7,6 +7,7 @@ kind: pi
 network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
 memory: 2g                 # pi + the Claude Code process the bridge runs alongside it
 pids: 1024
+subagents: 2               # each subagent runs a Claude Code process too (guess: ~300-400 MiB). TODO: measure
 models:                    # OpenCode Go, still configured: the gateway key allows it, and /model can switch to it
   model: deepseek-v4.1-flash
 claude_code:
