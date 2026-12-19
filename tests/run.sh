@@ -3,7 +3,7 @@
 #   tests/run.sh [--all] [--offline] [--strict] [-v] [-j N] [PATTERN...]
 #     --all       also run the tracker tests (real bd, ~55 s) when nothing they cover changed since main
 #     --strict    a skipped test fails the run (CI, .github/workflows/checks.yml: a failed download fails)
-#     --offline   don't download the pinned agentgateway, gh and bd binaries (their tests are skipped unless cached)
+#     --offline   don't download the pinned agentgateway, gh, bd, Node and pi (their tests are skipped unless cached)
 #     -v          more output from the unit tests
 #     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
 #     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
@@ -183,6 +183,56 @@ else
   [[ -z "${GH_TEST_BIN:-}" ]] || failed+=(gh-bin)
   unset GH_TEST_BIN
   note "SKIPPING the orchestrate skill's land through the gateway: no verified gh$( (( OFFLINE )) && echo ' (--offline)')"
+fi
+
+# ---------------------------------------------------------------- the pinned pi
+# For test_pi_subagents.py (the pi image's agentplane-pi, subagent extension and pstack, on the real pi): Node
+# (versions.env NODE_*: the cache, else a download of nodejs.org's tarball, checksum checked), then pi and its
+# dependencies from images/pi/package-lock.json with that Node's npm ci, which checks each package's sha512.
+# Cached per lockfile. Without them those tests skip.
+find_pi() {
+  local node=$CACHE/node-${NODE_VERSION#v} lock mods work
+  lock=$(sha256sum images/pi/package-lock.json | cut -c1-16)
+  mods=$CACHE/pi-modules-$lock
+  if [[ "$(cat "$node/.sha256" 2>/dev/null)" != "$NODE_SHA256" ]]; then
+    (( OFFLINE )) && return 1
+    if ! command -v curl >/dev/null || ! command -v xz >/dev/null; then
+      note "curl or xz is missing; can't download Node" >&2; return 1
+    fi
+    note "downloading Node $NODE_VERSION (~30 MB, once; cached in tmp/test-cache/)" >&2
+    mkdir -p "$CACHE"
+    work=$(mktemp -d "$CACHE/node.XXXXXX")
+    if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 600 -o "$work/$NODE_ASSET" \
+         "https://nodejs.org/dist/$NODE_VERSION/$NODE_ASSET" \
+       && echo "$NODE_SHA256  $work/$NODE_ASSET" | sha256sum -c --status - \
+       && mkdir "$work/node" && tar -xJf "$work/$NODE_ASSET" -C "$work/node" --strip-components=1; then
+      rm -rf "$node" && echo "$NODE_SHA256" >"$work/node/.sha256" && mv "$work/node" "$node"
+      rm -rf "$work"
+    else
+      rm -rf "$work"; note "Node download or checksum failed (offline?)" >&2; return 1
+    fi
+  fi
+  if [[ ! -x "$mods/node_modules/.bin/pi" ]]; then
+    (( OFFLINE )) && return 1
+    note "installing pi from images/pi/package-lock.json (~200 MB, once per lockfile; cached in tmp/test-cache/)" >&2
+    work=$(mktemp -d "$CACHE/pi.XXXXXX")
+    cp images/pi/package.json images/pi/package-lock.json "$work/"
+    if (cd "$work" && PATH="$node/bin:$PATH" npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund \
+          --loglevel=error >&2) && [[ "$(PATH="$node/bin:$PATH" "$work/node_modules/.bin/pi" --version)" == "$PI_VERSION" ]]; then
+      rm -rf "$mods" && mv "$work" "$mods"
+    else
+      rm -rf "$work"; note "npm ci of images/pi failed (offline?)" >&2; return 1
+    fi
+  fi
+  echo "$node/bin:$mods/node_modules"
+}
+bold "pi $PI_VERSION (Node $NODE_VERSION)"
+if pi=$(find_pi); then
+  export PI_TEST_NODE_BIN=${pi%%:*} PI_TEST_MODULES=${pi#*:}
+  note "using $PI_TEST_MODULES"
+else
+  unset PI_TEST_NODE_BIN PI_TEST_MODULES
+  note "SKIPPING the tests on the real pi: no verified Node or pi$( (( OFFLINE )) && echo ' (--offline)')"
 fi
 
 # ---------------------------------------------------------------- the pinned bd binary
