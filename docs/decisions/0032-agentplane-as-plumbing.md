@@ -104,7 +104,7 @@ agent A's profile when, on every dimension, P's value is at most A's:
 | Dimension | Order |
 |---|---|
 | network | `sealed` < `web` |
-| Claude token (ADR 0009, 0017) | none < holds the token |
+| Claude route (ADR 0017, 0034) | no < yes (`claude_code.enabled`) |
 | git, per repo | none < read < push |
 | spawn, control, message | subset |
 | MCP tools | subset |

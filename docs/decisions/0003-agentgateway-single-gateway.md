@@ -1,6 +1,6 @@
 # 0003: agentgateway is the single credential gateway (LLM + MCP)
 
-Date: 2026-12-08 · Status: accepted. **Amended by 0009:** there is no Anthropic API key; the Anthropic route passes the Claude Code subscription token through untouched (**0017:** one token, the operator's, shared by every Claude-enabled agent), so gateway budgets don't cover Claude. **Amended by 0015:** budgets are in USD from our own price catalog, with a token backstop; the `rolling` windows are fixed 24h periods from midnight UTC.
+Date: 2026-12-08 · Status: accepted. **Amended by 0009:** there is no Anthropic API key; the Anthropic route passes the Claude Code subscription token through untouched (**0017:** one token, the operator's, shared by every Claude-enabled agent), so gateway budgets don't cover Claude. **Amended by 0034:** the gateway adds that token on the `claude-*` route itself; agents send a placeholder. **Amended by 0015:** budgets are in USD from our own price catalog, with a token backstop; the `rolling` windows are fixed 24h periods from midnight UTC.
 
 ## Context
 Agents must hold no provider or service secrets. Candidates: LiteLLM (best spend tracking, but Python ~400 MB plus Postgres; malicious PyPI releases 1.82.7/1.82.8 in March 2026), Caddy/nginx header injection (no token stats), agentgateway (Rust, LLM + MCP), Bifrost, Docker MCP Gateway (depends on Docker Desktop secrets).

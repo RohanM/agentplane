@@ -4,9 +4,9 @@ A small, self-hosted "agent plane" for one Linux host. Disposable, sandboxed AI 
 ([ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and [pi](https://pi.dev/)) run in gVisor containers,
 fully autonomous inside the sandbox (ADR 0011). They hold **no service
 secrets**: a single gateway ([agentgateway](https://github.com/agentgateway/agentgateway)) injects
-credentials, enforces per-agent allowlists and budgets, and logs every call. The one exception is Claude:
-it runs as the unmodified Claude Code CLI on the operator's subscription, so a Claude-enabled agent holds
-the operator's subscription token (ADR 0009, 0017).
+credentials, enforces per-agent allowlists and budgets, and logs every call. That includes Claude, which
+runs as the unmodified Claude Code CLI on the operator's subscription: a Claude-enabled agent holds only a
+placeholder, and the gateway adds the operator's subscription token on its Anthropic route (ADR 0009, 0034).
 
 > Status: **running**; what has run on the host is [below](#on-the-host). Roadmap: `docs/architecture.md` §5.
 > Unverified items are marked `TODO`.
@@ -23,6 +23,7 @@ what has also run on the host; ADR status lines don't. Update it after a deploy 
 | ZeroClaw `assistant` on `web`, USD budgets, `ps` (0011, 0014, 0015) | Live since 2026-12-13. `TODO`: confirm `recreate assistant` has run, for full autonomy (0011). |
 | pi agents (0012) | Live since 2026-12-13. |
 | `pi-claude` on the operator's token, `recreate` (0009, 0017, 0019) | `spawn`, `run` and `recreate` run 2026-12-16 (operator). Not yet: revoking a token, Claude Code pinning. |
+| The Claude token in the gateway, agents on a placeholder (0034) | Not yet run: `up gateway`, `recreate` each Claude agent, `smoke.sh secrets claude-live`, then rotate the token. |
 | `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, tracker, orchestrate, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
 | Persistent home (0018), agentplane as plumbing (0032) | Proposed; not built. |
 
@@ -53,7 +54,7 @@ orchestrated task (ADR 0026).
 | `bin/agentctl` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume`, `notify`. |
 | `lib/agentctl/` | agentctl's code by area (common, gateway, resolver, agents, lifecycle, workspace, bundle, killswitch, commands), sourced from the installed copy. `shellcheck -x bin/agentctl` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`agentctl bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
-| `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for Claude-enabled agents (ADR 0017). |
+| `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for the gateway (ADR 0017, 0034). |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |

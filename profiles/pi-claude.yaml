@@ -2,7 +2,7 @@
 # subscription (ADR 0017), fully autonomous (ADR 0011), with guarded internet egress.
 # Drive it like pi-web: `agentctl attach <agent>` or `agentctl run <agent> < task.md`.
 # Needs /etc/agentplane/secrets/claude/operator.oauth_token (`claude setup-token`; site.example/secrets.README).
-# The token is shared by every agent on this profile, and a web agent can read it: keep such agents few.
+# The gateway adds it; the agent holds a placeholder (ADR 0034). One subscription for every such agent.
 kind: pi
 network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
 memory: 2g                 # pi + the Claude Code process the bridge runs alongside it

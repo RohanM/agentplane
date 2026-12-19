@@ -4,8 +4,8 @@ Infrastructure-as-code for a single-host agent plane. Read `README.md`, then `do
 
 ## Invariants (do not break without a new ADR)
 
-- No real secrets in this repo or in agent images. Secrets live only in `/etc/agentplane/secrets/` and are mounted into the gateway alone. One exception (ADR 0009, 0017): an agent whose profile enables Claude Code gets the operator's Claude subscription token (`secrets/claude/operator.oauth_token`, from `claude setup-token`), and no other secret.
-- No Anthropic API key, and no subscription token in anything but the unmodified Claude Code binary (ADR 0009, Anthropic's terms).
+- No real secrets in this repo or in agent images or containers. Secrets live only in `/etc/agentplane/secrets/` and are mounted into the gateway alone.
+- No Anthropic API key. The operator's Claude subscription token (`claude setup-token`) is added by the gateway only on its Anthropic pass-through route, only for the keys of agents whose profile enables Claude Code, whose requests come from the unmodified Claude Code binary (ADR 0034).
 - Never mount `/var/run/docker.sock` into any agent or the gateway.
 - Every agent container runs with `--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-privileges`, as a non-root user, with memory and pids limits.
 - `agentctl` accepts only fixed subcommands and validated names. Never pass free-form arguments through to `docker`.

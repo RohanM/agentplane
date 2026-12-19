@@ -6,7 +6,7 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 
 ## 1. Goals
 
-- Run ZeroClaw as a Telegram-driven agent, and pi as a coding agent (ADR 0012), each **holding no service secrets** beyond its own gateway token. The exception is Claude (ADR 0009): a Claude-enabled agent also holds the operator's Claude subscription token (ADR 0017), because only the unmodified Claude Code binary may use it.
+- Run ZeroClaw as a Telegram-driven agent, and pi as a coding agent (ADR 0012), each **holding no service secrets** beyond its own gateway token. Claude included: a Claude-enabled agent runs the unmodified Claude Code binary with a placeholder token, and the gateway adds the operator's subscription token on its Anthropic route (ADR 0009, 0017, 0034).
 - All **credentialed** traffic (LLM providers, MCP backends with keys) goes through one gateway (agentgateway). The gateway injects credentials, enforces allowlists, logs calls and counts tokens.
 - Each agent profile chooses its network mode. `web` allows guarded internet egress. `sealed` has no egress, and everything goes through the gateway (§3).
 - Keep the shape of the "infinite agent plane": agents are disposable OCI containers, each with its own identity (token), budget and tool allowlist. The isolation runtime can be swapped (runc → gVisor → Kata/Firecracker) without changing anything else.
@@ -61,7 +61,7 @@ Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`,
 | | `web` | `sealed` |
 |---|---|---|
 | Internet egress | Yes, except private/LAN/host/metadata ranges (firewall) | None (`--internal`) |
-| Secrets in agent | Gateway token (+ the operator's Claude subscription token if Claude-enabled, ADR 0009, 0017) | Same; the token can only leave via the gateway's Anthropic route |
+| Secrets in agent | Gateway token only (a Claude-enabled agent's `CLAUDE_CODE_OAUTH_TOKEN` is a placeholder; the gateway adds the real one, ADR 0034) | Same |
 | Built-in `web_fetch`, `web_search_tool`, `http_request` | Work directly | Disabled; replaced by MCP fetch/search behind the gateway |
 | Shell `git clone`, `pip install`, `curl` | Work | Fail |
 | Audit | Gateway logs (LLM/MCP) + DNS query log | Gateway logs everything, with arguments |
@@ -146,9 +146,7 @@ enable and disable only agentplane's units); the Docker networks with the site c
 0024); and the systemd units (ADR 0010, 0016).
 
 - `/etc/agentplane/secrets/` (`root:agentplane`): for the gateway alone (mounted, or passed by environment,
-  ADR 0027). The exception is
-  `claude/operator.oauth_token`, which agentctl passes to Claude-enabled agents by environment (ADR 0009,
-  0017).
+  ADR 0027), `claude/operator.oauth_token` included (mounted when it exists, ADR 0034).
 - `/var/lib/agentplane/agents/<name>/{workspace,state}`, owned by uid 10001; `/var/log/agentplane/`.
 - Verified from `runsc` containers on both bridges: item 11 above. `sudo tests/smoke.sh` repeats the
   checks against the live install (ADR 0031).
@@ -251,8 +249,8 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
 - **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
 - **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them. Units fail closed without them (ADR 0024).
-- **The gateway holds every secret but the operator's Claude token.** Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
-- **A Claude-enabled agent holds the operator's subscription token** (ADR 0009, 0017). Claude Code's own tools can read it, and in `web` mode a prompt-injected agent can exfiltrate it. Mitigations: `sealed` mode for sensitive work (the per-call approval was dropped, ADR 0011). How to revoke a token quickly is still unknown.
+- **The gateway holds every secret**, the operator's Claude token included (ADR 0034). Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
+- **A Claude-enabled agent can use the operator's subscription through the gateway** with any client that sends its gateway key and a `claude-cli/` user agent (ADR 0034), within its budget (ADR 0015) and until its key is revoked. It can't take the token away: it holds only a placeholder. How to revoke a token quickly is still unknown; until a rotation after the first host run, the token every Claude agent held before ADR 0034 stays valid.
 - **pi has no approvals or tool allowlist of its own**, and its extensions run with its full permissions (ADR 0012). Add only reviewed extensions, baked into the image.
 - **Subscription usage limits.** Plan limits assume ordinary, individual use. Several always-on Claude-enabled agents may hit them or draw enforcement.
 - **`agentplane` is effectively root** (docker group). Only systemd units and `agentctl` run as it.

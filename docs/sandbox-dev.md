@@ -9,8 +9,8 @@ is different inside the sandbox. The repo's layout is in `README.md` ("Layout").
   (`/workspace`, kept), `/tmp` and `$HOME` (both tmpfs, lost when the container restarts).
 - **No docker, no sudo, no systemd, no gVisor.** You can't build images, run `install.sh` or
   `agentctl`, start the gateway, or test the firewall. Don't try to install them.
-- No secrets, except a Claude-enabled agent's own `CLAUDE_CODE_OAUTH_TOKEN` (ADR 0017): never write it
-  to a file, a commit or a log.
+- No secrets. A Claude-enabled agent's `CLAUDE_CODE_OAUTH_TOKEN` is a placeholder; the gateway adds the
+  real token (ADR 0034).
 - Network: `web` (internet, but no LAN or host) or `sealed` (the gateway only: no `git clone`, `pip`
   or `curl` to the internet). Your profile decides.
 

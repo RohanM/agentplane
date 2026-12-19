@@ -1,6 +1,6 @@
 # 0008: agentctl renders all configs; secrets load from files/env in the gateway only
 
-Date: 2026-12-08 · Status: accepted. **Amended by 0009:** an agent with Claude Code enabled also gets `CLAUDE_CODE_OAUTH_TOKEN` in its container environment, from `/etc/agentplane/secrets/claude/<agent>.oauth_token` (**0017:** one shared `claude/operator.oauth_token`). **Corrected by 0027:** there is no env-file; the Telegram token and `SESSION_KEY` reach `docker create` through agentctl's environment (ADR 0010), and Docker keeps them in the container's config.
+Date: 2026-12-08 · Status: accepted. **Amended by 0009:** an agent with Claude Code enabled also gets `CLAUDE_CODE_OAUTH_TOKEN` in its container environment, from `/etc/agentplane/secrets/claude/<agent>.oauth_token` (**0017:** one shared `claude/operator.oauth_token`). **Amended by 0034:** no longer; the token is mounted into the gateway only, and agents get a placeholder from the pi image. **Corrected by 0027:** there is no env-file; the Telegram token and `SESSION_KEY` reach `docker create` through agentctl's environment (ADR 0010), and Docker keeps them in the container's config.
 
 ## Context
 - ZeroClaw does **not** expand `${VAR}` in `api_key` or MCP headers (it sends the literal string → 401). It does read `ZEROCLAW_providers__models__<type>__<alias>__api_key` env overrides.
