@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# vendor-pstack: copy pstack (Lauren Tan's skills, MIT) at a pinned commit of github.com/cursor/plugins into
+# images/pi/pstack/, which the pi image bakes in as /opt/agentplane/pstack (every pi agent's standard skills).
+#
+#   bin/vendor-pstack COMMIT    replace images/pi/pstack/ with pstack at COMMIT, and write its UPSTREAM.md
+#   bin/vendor-pstack --check   download the commit UPSTREAM.md names and fail if the copy differs from it
+#
+# The copy is upstream's files unchanged: skills/, docs/, agents/, README.md, LICENSE. Not copied: assets/
+# (README images), automations/ (Cursor Automations) and the Cursor plugin metadata. agentplane's additions
+# live outside it (images/pi/pstack-pi.md, images/pi/subagents/), so a re-vendor never overwrites them.
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DEST=$REPO/images/pi/pstack
+KEEP=(skills docs agents README.md LICENSE)
+
+die() { echo "vendor-pstack: $*" >&2; exit 1; }
+
+fetch() {   # fetch COMMIT DIR: pstack at COMMIT, the kept paths only, into DIR
+  local commit=$1 dir=$2 tgz=$2/src.tgz p
+  curl -fsSL --proto '=https' -m 120 -o "$tgz" "https://codeload.github.com/cursor/plugins/tar.gz/$commit" \
+    || die "can't download cursor/plugins at $commit"
+  mkdir "$dir/src"
+  tar -xzf "$tgz" -C "$dir/src" --strip-components=1 --no-same-owner --no-same-permissions plugins-"$commit"/pstack \
+    || die "the archive has no pstack/"
+  mkdir "$dir/out"
+  for p in "${KEEP[@]}"; do
+    [[ -e "$dir/src/pstack/$p" ]] || die "pstack at $commit has no $p"
+    cp -R "$dir/src/pstack/$p" "$dir/out/"
+  done
+  [[ -z "$(find "$dir/out" -type l)" ]] || die "pstack at $commit has symlinks; refusing"
+}
+
+case "${1:-}" in
+  --check)
+    commit=$(sed -n 's/^- Commit: \([0-9a-f]\{40\}\).*/\1/p' "$DEST/UPSTREAM.md")
+    [[ -n "$commit" ]] || die "no commit in $DEST/UPSTREAM.md"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    fetch "$commit" "$tmp"
+    cp "$DEST/UPSTREAM.md" "$tmp/out/"
+    diff -r "$tmp/out" "$DEST" >/dev/null || { diff -rq "$tmp/out" "$DEST" >&2; die "images/pi/pstack differs from $commit"; }
+    echo "images/pi/pstack is pstack at $commit, unchanged"
+    ;;
+  [0-9a-f]*)
+    [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "COMMIT must be a full 40-character commit id"
+    commit=$1
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    fetch "$commit" "$tmp"
+    version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$tmp/src/pstack/plugin.json")
+    cat >"$tmp/out/UPSTREAM.md" <<EOF
+# pstack: upstream
+
+- Source: https://github.com/cursor/plugins/tree/$commit/pstack (pstack $version)
+- Commit: $commit, copied $(date -u +%Y-%m-%d) by bin/vendor-pstack
+- Licence: MIT, copyright Lauren Tan (LICENSE, pstack's own licence file)
+
+## Local changes
+None: these are upstream's files. Not copied: assets/, automations/, .cursor-plugin/, plugin.json.
+agentplane's additions are outside this directory: images/pi/pstack-pi.md (the pi adapter, installed as
+docs/harness/pi.md) and images/pi/subagents/ (the subagent tool's agents). Check: bin/vendor-pstack --check
+EOF
+    rm -rf "$DEST"
+    mv "$tmp/out" "$DEST"
+    chmod -R u=rwX,go=rX "$DEST"
+    echo "images/pi/pstack is now pstack $version at $commit ($(find "$DEST/skills" -name SKILL.md | wc -l) skills)"
+    ;;
+  *) die "usage: bin/vendor-pstack COMMIT | --check" ;;
+esac
