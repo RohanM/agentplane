@@ -28,6 +28,7 @@ import yaml
 from support import PROFILES, REPO, token
 
 BIN = os.environ.get("AGENTGATEWAY_BIN", "")
+GH_BIN = os.environ.get("GH_TEST_BIN", "")   # the pi image's gh (versions.env GH_*), fetched by tests/run.sh
 CHAT_ID = "123456789"
 MCP_SUBNET = "172.30.30.0/24"
 CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
@@ -530,8 +531,11 @@ class BrokerRoute(AgwCase):
 
 class MockGitHub(BaseHTTPRequestHandler):
     """github.com and api.github.com in one: git smart HTTP through `git http-backend` over ROOT (bare repos),
-    and a JSON echo for anything else. Records what reaches it (method, path, headers, repeats kept)."""
+    and for anything else a JSON echo, or, with fake_gh set, the orchestrate skill tests' stand-in for GitHub's
+    REST API (test_orchestrate_skill.FAKE_GH, state in fake_gh). Records what reaches it (method, path,
+    headers, repeats kept)."""
     root = None
+    fake_gh = None
     seen = []
 
     def log_message(self, *a):
@@ -567,6 +571,12 @@ class MockGitHub(BaseHTTPRequestHandler):
                     status = int(v.split()[0])
                 else:
                     headers.append((k, v.strip()))
+        elif self.fake_gh:
+            p = subprocess.run([sys.executable, "-I", str(self.fake_gh / "fake-gh"), "api", "-X", self.command,
+                                self.path.lstrip("/"), *(["--input", "-"] if body else [])], input=body,
+                               env={"FAKE_GH": str(self.fake_gh), "PATH": "/usr/bin:/bin"}, capture_output=True)
+            code = re.search(r"[(]HTTP ([0-9]{3})[)]", p.stderr.decode())
+            status, headers, out = int(code[1]) if p.returncode else 200, [("Content-Type", "application/json")], p.stdout
         else:
             status, headers = 200, [("Content-Type", "application/json")]
             out = json.dumps({"method": self.command, "path": self.path}).encode()
@@ -776,8 +786,8 @@ class GitHubRoute(AgwCase):
         gateway_tls(self.tmp)
         self.assertEqual((self.tls / "gateway.crt").read_bytes(), before)
 
-    def agent_git(self, agent):
-        """git's environment as agentctl gives an agent with a git grant, pointed at this gateway."""
+    def agent_env(self, agent):
+        """The environment agentctl gives an agent with a git grant (gh's and git's), pointed at this gateway."""
         out = subprocess.run(["bash", "-c", 'set -euo pipefail; die() { echo "$*" >&2; exit 1; }; GW_DIR=$1; '
                               'SECRETS=/nonexistent; source "$2"; github_agent_env "$3"; '
                               'printf "%s\\n" "${GITHUB_AGENT_FLAGS[@]}"; '
@@ -800,6 +810,10 @@ class GitHubRoute(AgwCase):
         n = int(env["GIT_CONFIG_COUNT"])
         env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "http.curloptResolve",
                     f"GIT_CONFIG_VALUE_{n}": f"gateway:{self.port}:127.0.0.1"})
+        return env
+
+    def agent_git(self, agent):
+        env = self.agent_env(agent)
         return lambda *args, **kw: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], env=env,
                                                   capture_output=True, text=True, timeout=60, **kw)
 
@@ -829,6 +843,98 @@ class GitHubRoute(AgwCase):
         heads = subprocess.run(["git", "-C", str(self.root / "acme" / "agentplane.git"), "for-each-ref",
                                 "--format=%(refname)"], capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(sorted(heads), ["refs/heads/agents/p", "refs/heads/main"])
+
+    @unittest.skipUnless(GH_BIN, "no gh binary (tests/run.sh fetches the pinned one; offline or --offline: skipped)")
+    def test_land(self):
+        # ADR 0032 step 5's land script, as pi-lead runs it: real git and the pi image's gh, in agentctl's
+        # environment, through this gateway (GitHub's REST side is the skill tests' stand-in). gh can't be
+        # told `gateway` is this host, so both go through a CONNECT proxy that knows only that name.
+        import test_orchestrate_skill
+        fake = self.tmp / "fake-gh-state"
+        fake.mkdir()
+        (fake / "fake-gh").write_text(test_orchestrate_skill.FAKE_GH)
+        (fake / "state.json").write_text(json.dumps({
+            "repo": "acme/agentplane", "default_branch": "main", "remote": str(self.root / "acme" / "agentplane.git"),
+            "pulls": [], "mergeable": ["blocked", "clean"]}))
+        MockGitHub.fake_gh = fake
+        self.addCleanup(setattr, MockGitHub, "fake_gh", None)
+        proxied = []
+
+        def tunnel(c):
+            with c:
+                req = c.recv(4096)
+                target = req.split()[1].decode()
+                proxied.append(target)
+                if target != f"gateway:{self.port}":
+                    c.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                    return
+                with socket.create_connection(("127.0.0.1", self.port)) as up:
+                    c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    t = threading.Thread(target=pump, args=(up, c), daemon=True)
+                    t.start()
+                    pump(c, up)
+                    t.join(10)
+
+        def pump(a, b):
+            try:
+                while (d := a.recv(65536)):
+                    b.sendall(d)
+            except OSError:
+                pass
+            for x in (a, b):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        def serve(srv):
+            while True:
+                try:
+                    conn = srv.accept()[0]
+                except OSError:   # closed at cleanup
+                    return
+                threading.Thread(target=tunnel, args=(conn,), daemon=True).start()
+
+        proxy = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(proxy.close)
+        threading.Thread(target=serve, args=(proxy,), daemon=True).start()
+        bindir = self.tmp / "ghbin"
+        bindir.mkdir()
+        (bindir / "gh").symlink_to(GH_BIN)
+        (self.tmp / "home").mkdir()
+        env = {**self.agent_env("lead"), "PATH": f"{bindir}:/usr/bin:/bin",
+               "HTTPS_PROXY": f"http://127.0.0.1:{proxy.getsockname()[1]}",
+               "GH_NO_UPDATE_NOTIFIER": "1", "GH_TELEMETRY": "0", "GH_PROMPT_DISABLED": "1",   # as the pi image
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        work = self.tmp / "work"
+        git = lambda *a: subprocess.run(["git", *a], cwd=self.tmp, env=env, capture_output=True, text=True, timeout=60)
+        c = git("clone", "-q", "https://github.com/acme/agentplane", str(work))
+        self.assertEqual(c.returncode, 0, c.stderr + self.log.read_text()[-2000:])
+        git("-C", str(work), "commit", "-q", "--allow-empty", "-m", "the change")
+        sha = git("-C", str(work), "rev-parse", "HEAD").stdout.strip()
+        (self.tmp / "title").write_text("Fix the thing\n")
+        (self.tmp / "body").write_text("    the issue\n")
+        branch = "agents/lead/fix-the-thing"
+        p = subprocess.run([str(REPO / "images" / "pi" / "skills" / "orchestrate" / "scripts" / "land"), "merge",
+                            "acme/agentplane", branch, sha, str(self.tmp / "title"), str(self.tmp / "body"),
+                            "--every", "0", "--max", "30"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr + self.log.read_text()[-3000:])
+        self.assertEqual(json.loads(p.stdout)["outcome"], "merged")
+        head = subprocess.run(["git", "-C", str(self.root / "acme" / "agentplane.git"), "rev-parse", branch],
+                              capture_output=True, text=True).stdout.strip()
+        self.assertEqual(head, sha)
+        calls = [json.loads(l) for l in (fake / "calls.jsonl").read_text().splitlines()]
+        self.assertEqual([(c["method"], c["path"].split("?")[0]) for c in calls], [
+            ("GET", "repos/acme/agentplane/pulls"), ("GET", "repos/acme/agentplane"),
+            ("POST", "repos/acme/agentplane/pulls"), ("GET", "repos/acme/agentplane/pulls/1"),
+            ("GET", "repos/acme/agentplane/pulls/1"), ("PUT", "repos/acme/agentplane/pulls/1/merge")])
+        self.assertEqual(calls[-1]["body"], {"sha": sha})
+        # every request reached "GitHub" with the gateway's credential, none with the agent's
+        rest = [h for m, path, h in MockGitHub.seen if path.startswith("/repos/")]
+        self.assertEqual(len(rest), 6)
+        for h in rest:
+            self.assertEqual([v for k, v in h if k.lower() == "authorization"], [f"Bearer {GITHUB_TOKEN}"])
+        self.assertEqual(set(proxied), {f"gateway:{self.port}"}, "gh or git tried another host")
 
 
 if __name__ == "__main__":

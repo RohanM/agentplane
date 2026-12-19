@@ -406,7 +406,9 @@ winning where they differ.
   `github-token`; `agentplane-github-token.timer` every 30 minutes, enabled by `install.sh` when `site.env`
   sets `GITHUB_APP_ID`. `up gateway` mints a token for the new container.
 - **Images:** the gateway's entrypoint is `gateway-start`, which makes the empty token files before
-  agentgateway starts; the pi image gains Debian's `gh` (2.23) and the CA mount point.
+  agentgateway starts. The pi image gains `gh`, GitHub's release binary pinned with its checksum in
+  `versions.env` (`GH_*`; `tests/run.sh` fetches the same one), with telemetry and update checks off, and
+  gains the CA mount point.
 - **Firewall:** 4200 joins the gateway ports open to `ap-web` and `ap-sealed`.
 - **Implementation choices (mine):**
   - **git sends the stand-in up front**, as `http.https://gateway:4200/.extraHeader`, not through the plan's
@@ -448,11 +450,14 @@ winning where they differ.
   - exactly one `Authorization` upstream, the gateway's, with the real host;
   - token file rotation without a restart, and no token of either kind in the access log;
   - real git clone and push with agentctl's exact environment;
+  - step 5's `land merge` (push, find or open the pull request, wait, merge the reviewed `sha`), run with real
+    git and the pinned gh in that environment, through the gateway (GitHub's REST side is the skill tests'
+    stand-in). Every request carried the gateway's credential, and gh and git tried no other host;
   - the certificate as agentctl makes it (name constraint, no CA key on disk).
 
   Checked by hand:
-  - gh 2.23 (Debian's, as in the pi image) and 2.45: `gh api` reads, `POST .../pulls`, `PUT .../merge`
-    with `-f sha=`, another repo 403, and `gh pr list` refused (GraphQL 403);
+  - gh 2.23 and 2.45 (2.108, the pinned one, is in the suite): `gh api` reads, `POST .../pulls`,
+    `PUT .../merge` with `-f sha=`, another repo 403, and `gh pr list` refused (GraphQL 403);
   - the real `github.com` and `api.github.com` with a fake token both answered 401 for it, which shows TLS
     re-origination, the rewrites and the credential reaching GitHub;
   - Node, curl and Python trusting the CA and still trusting public hosts.
@@ -531,7 +536,8 @@ winning where they differ.
   README points at the skill.
 - **Not yet run on the host** (`TODO`): everything above in a container: `pi mcp list` in pi-lead under
   runsc; Claude Code's tool-call limit through the bridge for `wait-job` (10 minutes a call); `gh` and
-  the gateway's git config in the image (step 4); whether the ruleset's "restrict updates" lets the App
+  the gateway's git config in a container (step 4 built them; `land` is checked through the gateway
+  natively); whether the ruleset's "restrict updates" lets the App
   merge into `main`; a first issue end to end.
 
 ## Open questions

@@ -810,7 +810,8 @@ class ImageTags(AgentctlCase):
              ["BASE_IMAGE", "ZEROCLAW_VERSION", "ZEROCLAW_ASSET", "ZEROCLAW_SHA256"]),
             ("pi", "PI_VERSION",
              ["NODE_IMAGE", "PI_VERSION", "CLAUDE_CODE_VERSION", "CLAUDE_CODE_SHA256",
-              "AGENTGATEWAY_VERSION", "AGENTGATEWAY_ASSET", "AGENTGATEWAY_SHA256"]),
+              "AGENTGATEWAY_VERSION", "AGENTGATEWAY_ASSET", "AGENTGATEWAY_SHA256",
+              "GH_VERSION", "GH_ASSET", "GH_SHA256"]),
         ]
         root = self.ap.opt / "images"
         expected = set()
