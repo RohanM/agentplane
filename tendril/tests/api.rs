@@ -1,0 +1,361 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use tendril::api;
+use tendril::store::Store;
+
+struct App {
+    router: Router,
+    _dir: TempDir,
+}
+
+impl App {
+    async fn new() -> App {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tendril.db")).await.unwrap();
+        App {
+            router: api::router(store),
+            _dir: dir,
+        }
+    }
+
+    async fn send(&self, method: Method, uri: &str, body: Option<String>) -> (StatusCode, Value) {
+        let request = Request::builder().method(method).uri(uri);
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(body)),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, Value) {
+        self.send(Method::GET, uri, None).await
+    }
+
+    async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+        self.send(Method::POST, uri, Some(body.to_string())).await
+    }
+
+    async fn create_goal(&self) -> String {
+        let (status, goal) = self
+            .post(
+                "/api/goals",
+                json!({
+                    "title": "Ship the tracker",
+                    "charter": "The tracker core passes its tests.",
+                    "gardener_profile": "gardener",
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{goal}");
+        goal["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn create_task(&self, fields: Value) -> String {
+        let mut body = json!({ "title": "A task", "brief": "Do the thing.", "profile": "sprout" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (status, task) = self.post("/api/tasks", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{task}");
+        task["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn command(&self, task: &str, cmd: Value) -> StatusCode {
+        self.post(&format!("/api/tasks/{task}/commands"), cmd)
+            .await
+            .0
+    }
+
+    async fn task_state(&self, task: &str) -> String {
+        let (status, task) = self.get(&format!("/api/tasks/{task}")).await;
+        assert_eq!(status, StatusCode::OK);
+        task["state"]["kind"].as_str().unwrap().to_owned()
+    }
+
+    async fn ready(&self) -> Vec<String> {
+        let (status, tasks) = self.get("/api/ready").await;
+        assert_eq!(status, StatusCode::OK);
+        ids(&tasks)
+    }
+
+    async fn events_after(&self, seq: i64) -> Vec<Value> {
+        let (status, events) = self.get(&format!("/api/events?after={seq}")).await;
+        assert_eq!(status, StatusCode::OK);
+        events.as_array().unwrap().clone()
+    }
+
+    async fn last_seq(&self) -> i64 {
+        let events = self.events_after(0).await;
+        events.last().map_or(0, |e| e["seq"].as_i64().unwrap())
+    }
+}
+
+fn ids(items: &Value) -> Vec<String> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn claim(agent: &str) -> Value {
+    json!({ "kind": "Claim", "agent": agent, "run": format!("run-{agent}") })
+}
+
+#[tokio::test]
+async fn ready_set_follows_blockers_through_a_goal() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let t1 = app.create_task(json!({ "goal": goal })).await;
+    let t2 = app
+        .create_task(json!({ "goal": goal, "blocked_by": [t1] }))
+        .await;
+    let t3 = app
+        .create_task(json!({ "goal": goal, "blocked_by": [t1] }))
+        .await;
+
+    assert_eq!(app.ready().await, [t1.as_str()]);
+
+    assert_eq!(app.command(&t1, claim("sprout-1")).await, StatusCode::OK);
+    assert_eq!(app.ready().await, Vec::<String>::new());
+    assert_eq!(
+        app.command(&t2, claim("sprout-2")).await,
+        StatusCode::CONFLICT
+    );
+
+    let finish = json!({ "kind": "Finish", "outcome": "merged" });
+    assert_eq!(app.command(&t1, finish).await, StatusCode::OK);
+    assert_eq!(app.ready().await, [t2.as_str(), t3.as_str()]);
+
+    let (status, detail) = app.get(&format!("/api/goals/{goal}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&detail["tasks"]), [t1, t2, t3]);
+    assert_eq!(detail["tasks"][1]["blocked_by"], json!(["T-1"]));
+}
+
+#[tokio::test]
+async fn only_one_of_two_concurrent_claims_wins() {
+    let app = App::new().await;
+    let task = app.create_task(json!({})).await;
+
+    let (a, b) = tokio::join!(
+        app.command(&task, claim("sprout-a")),
+        app.command(&task, claim("sprout-b"))
+    );
+    let mut statuses = [a, b];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+
+    assert_eq!(
+        app.command(&task, claim("sprout-c")).await,
+        StatusCode::CONFLICT
+    );
+    let claims = app
+        .events_after(0)
+        .await
+        .into_iter()
+        .filter(|e| e["kind"] == "Claim")
+        .count();
+    assert_eq!(claims, 1);
+}
+
+#[tokio::test]
+async fn invalid_transition_is_a_conflict_and_appends_no_event() {
+    let app = App::new().await;
+    let task = app.create_task(json!({})).await;
+    let seq = app.last_seq().await;
+
+    let finish = json!({ "kind": "Finish", "outcome": "skipped the work" });
+    assert_eq!(app.command(&task, finish).await, StatusCode::CONFLICT);
+
+    assert_eq!(app.events_after(seq).await, Vec::<Value>::new());
+    assert_eq!(app.task_state(&task).await, "Open");
+}
+
+#[tokio::test]
+async fn proposed_task_is_not_ready_until_accepted() {
+    let app = App::new().await;
+    let task = app.create_task(json!({ "proposed": true })).await;
+
+    assert_eq!(app.task_state(&task).await, "Proposed");
+    assert_eq!(app.ready().await, Vec::<String>::new());
+    assert_eq!(
+        app.command(&task, claim("sprout-1")).await,
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        app.command(&task, json!({ "kind": "Accept" })).await,
+        StatusCode::OK
+    );
+    assert_eq!(app.ready().await, [task]);
+}
+
+#[tokio::test]
+async fn events_after_a_seq_are_only_the_later_events_in_order() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(json!({ "goal": goal })).await;
+    let goal_created = app.events_after(0).await[0]["seq"].as_i64().unwrap();
+    let (status, _) = app
+        .post(
+            &format!("/api/tasks/{task}/comments"),
+            json!({ "body": "On it." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let events = app.events_after(goal_created).await;
+    let summary: Vec<_> = events
+        .iter()
+        .map(|e| (e["item"].as_str().unwrap(), e["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        summary,
+        [(task.as_str(), "Created"), (task.as_str(), "Commented")]
+    );
+    let seqs: Vec<i64> = events.iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+    assert!(seqs[0] > goal_created && seqs[1] > seqs[0], "{seqs:?}");
+    assert!(events.iter().all(|e| e["actor"] == "operator"));
+}
+
+#[tokio::test]
+async fn comments_are_listed_on_their_item_and_change_no_state() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(json!({ "goal": goal })).await;
+
+    let (status, _) = app
+        .post(
+            &format!("/api/goals/{goal}/comments"),
+            json!({ "body": "Start with the schema." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = app
+        .post(
+            &format!("/api/tasks/{task}/comments"),
+            json!({ "body": "Use WAL." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, goal_detail) = app.get(&format!("/api/goals/{goal}")).await;
+    let (_, task_detail) = app.get(&format!("/api/tasks/{task}")).await;
+    assert_eq!(goal_detail["comments"][0]["body"], "Start with the schema.");
+    assert_eq!(goal_detail["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(task_detail["comments"][0]["body"], "Use WAL.");
+    assert_eq!(task_detail["comments"][0]["actor"], "operator");
+    assert_eq!(task_detail["state"]["kind"], "Open");
+}
+
+#[tokio::test]
+async fn goal_commands_move_the_goal_through_its_states() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let commands = format!("/api/goals/{goal}/commands");
+
+    let (status, body) = app.post(&commands, json!({ "kind": "Pause" })).await;
+    assert_eq!(
+        (status, &body["state"]),
+        (StatusCode::OK, &json!({ "kind": "Paused" }))
+    );
+    let (status, _) = app.post(&commands, json!({ "kind": "Pause" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let close = json!({ "kind": "Close", "outcome": "Achieved" });
+    let (status, body) = app.post(&commands, close.clone()).await;
+    assert_eq!(
+        (status, &body["state"]),
+        (
+            StatusCode::OK,
+            &json!({ "kind": "Closed", "outcome": "Achieved" })
+        )
+    );
+    let (status, _) = app.post(&commands, close).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn bad_requests_and_unknown_ids_get_their_status_codes() {
+    let app = App::new().await;
+    let task = app.create_task(json!({})).await;
+    let task_body = |extra: Value| {
+        let mut body = json!({ "title": "t", "brief": "b", "profile": "sprout" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+
+    let cases = [
+        (app.get("/api/tasks/T-999").await, StatusCode::NOT_FOUND),
+        (app.get("/api/goals/G-999").await, StatusCode::NOT_FOUND),
+        (app.get("/api/goals/12").await, StatusCode::BAD_REQUEST),
+        (app.get("/api/goals/T-1").await, StatusCode::BAD_REQUEST),
+        (
+            app.get("/api/events?after=x").await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post("/api/tasks", task_body(json!({ "profile": "Not A Name" })))
+                .await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post("/api/tasks", task_body(json!({ "blocked_by": ["T-999"] })))
+                .await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post("/api/tasks", task_body(json!({ "goal": "G-999" })))
+                .await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post("/api/tasks", task_body(json!({ "priority": 1 })))
+                .await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.send(Method::POST, "/api/tasks", Some("{not json".to_owned()))
+                .await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post(
+                &format!("/api/tasks/{task}/commands"),
+                json!({ "kind": "Explode" }),
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post("/api/tasks/T-999/commands", json!({ "kind": "Cancel" }))
+                .await,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            app.post("/api/goals/G-999/comments", json!({ "body": "hi" }))
+                .await,
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+    for (i, ((status, body), expected)) in cases.into_iter().enumerate() {
+        assert_eq!(status, expected, "case {i}: {body}");
+        assert!(body["error"].is_string(), "case {i}: {body}");
+    }
+}
