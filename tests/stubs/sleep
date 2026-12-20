@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# Test stub for sleep: returns at once, so agentctl's waits don't slow the tests.
+# Test stub for sleep: returns at once, so trellis's waits don't slow the tests.
 exit 0

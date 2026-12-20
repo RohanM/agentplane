@@ -1,11 +1,11 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). The resolver (DNS with query logs, ADR 0004).
+# trellis library, sourced by bin/trellis (never run directly). The resolver (DNS with query logs, ADR 0004).
 
 # ---------------------------------------------------------------- resolver
 dns_docker() {
   local verb=$1; shift
   docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \
-    -v "$AP_OPT/resolver/blocky.yml:/config/blocky.yml:ro" -v "$DNS_LOG:/logs" "$@"
+    -v "$TR_OPT/resolver/blocky.yml:/config/blocky.yml:ro" -v "$DNS_LOG:/logs" "$@"
 }
 
 up_resolver() {
@@ -17,10 +17,10 @@ up_resolver() {
     >/dev/null || die "resolver config failed validation (see above)"
   down_one resolver
   # Port 53 as a non-root user: allow unprivileged binds from 53 up, in this container's netns only.
-  dns_docker create --name ap-dns --label agentplane.role=resolver --memory 128m --pids-limit 128 \
+  dns_docker create --name tr-dns --label trellis.role=resolver --memory 128m --pids-limit 128 \
     --sysctl net.ipv4.ip_unprivileged_port_start=53 \
-    --network "name=ap-web,ip=$AP_WEB_RESOLVER_IP" \
+    --network "name=tr-web,ip=$TR_WEB_RESOLVER_IP" \
     "$DNS_IMAGE" >/dev/null
   svc_enable resolver
-  say "resolver up ($AP_WEB_RESOLVER_IP on ap-web; query log in $DNS_LOG)"
+  say "resolver up ($TR_WEB_RESOLVER_IP on tr-web; query log in $DNS_LOG)"
 }

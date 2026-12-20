@@ -5,8 +5,8 @@
  
  export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryResult {
 -	const userDir = path.join(getAgentDir(), "agents");
-+	// agentplane: the agents baked into the image (read-only), not the state volume
-+	const userDir = process.env.AGENTPLANE_SUBAGENTS_DIR ?? path.join(getAgentDir(), "agents");
++	// trellis: the agents baked into the image (read-only), not the state volume
++	const userDir = process.env.TRELLIS_SUBAGENTS_DIR ?? path.join(getAgentDir(), "agents");
  	const projectAgentsDir = findNearestProjectAgentsDir(cwd);
  
  	const userAgents = scope === "project" ? [] : loadAgentsFromDir(userDir, "user");
@@ -18,9 +18,9 @@
  
 -const MAX_PARALLEL_TASKS = 8;
 -const MAX_CONCURRENCY = 4;
-+// agentplane: up to 10 subagents in one container; how many run at once is the profile's subagents.
++// trellis: up to 10 subagents in one container; how many run at once is the profile's subagents.
 +const MAX_PARALLEL_TASKS = 10;
-+const MAX_CONCURRENCY = Math.min(10, Math.max(1, Number.parseInt(process.env.AGENTPLANE_SUBAGENTS ?? "4", 10) || 4));
++const MAX_CONCURRENCY = Math.min(10, Math.max(1, Number.parseInt(process.env.TRELLIS_SUBAGENTS ?? "4", 10) || 4));
  const COLLAPSED_ITEM_COUNT = 10;
  const PER_TASK_OUTPUT_CAP = 50 * 1024;
  const TRUNCATION_NOTICE_RESERVE = 256;
@@ -28,8 +28,8 @@
  	return { dir: tmpDir, filePath };
  }
  
-+// agentplane: a subagent starts as the agent does, through agentplane-pi (provider, Claude bridge, skills),
-+// with AGENTPLANE_SUBAGENT=1 so it doesn't load this extension again: subagents don't spawn subagents.
++// trellis: a subagent starts as the agent does, through trellis-pi (provider, Claude bridge, skills),
++// with TRELLIS_SUBAGENT=1 so it doesn't load this extension again: subagents don't spawn subagents.
  function getPiInvocation(args: string[]): { command: string; args: string[] } {
 -	const currentScript = process.argv[1];
 -	// Bun-compiled binaries report their embedded entry as argv[1]: "/$bunfs/root/..." on
@@ -48,7 +48,7 @@
 -	}
 -
 -	return { command: "pi", args };
-+	return { command: "agentplane-pi", args };
++	return { command: "trellis-pi", args };
  }
  
  type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
@@ -56,7 +56,7 @@
  					cwd: effectiveCwd,
  					shell: false,
  					stdio: ["ignore", "pipe", "pipe"],
-+					env: { ...process.env, AGENTPLANE_SUBAGENT: "1" },
++					env: { ...process.env, TRELLIS_SUBAGENT: "1" },
  				});
  			} catch (error) {
  				finish({

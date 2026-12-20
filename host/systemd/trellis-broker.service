@@ -1,32 +1,32 @@
 [Unit]
-Description=agentplane broker: agents' lifecycle tools, through the gateway (ADR 0032)
-# The broker listens on the host's ap-mcp address (Docker's bridge), which the firewall opens to that bridge
+Description=trellis broker: agents' lifecycle tools, through the gateway (ADR 0032)
+# The broker listens on the host's tr-mcp address (Docker's bridge), which the firewall opens to that bridge
 # alone; so, like the gateway, it starts only once the firewall is in place, and checks it first (ADR 0024).
 # Until Docker has created the bridge the address doesn't exist and the bind fails: Restart= retries.
-After=docker.service network-online.target agentplane-firewall.service
-Requires=agentplane-firewall.service
+After=docker.service network-online.target trellis-firewall.service
+Requires=trellis-firewall.service
 
 [Service]
 Type=simple
-User=agentplane-broker
-Group=agentplane-broker
+User=trellis-broker
+Group=trellis-broker
 # NET_MCP_SUBNET, copied from site.env by install.sh (the broker can't read site.env's directory).
-EnvironmentFile=/etc/agentplane/broker.env
-ExecStartPre=+/opt/agentplane/host/firewall/web-firewall.sh --check
-ExecStart=/usr/bin/python3 -I /opt/agentplane/bin/broker.py ${NET_MCP_SUBNET}
-# The jobs database (bin/broker.py DB). Logs: journalctl -u agentplane-broker, one JSON line per tool call.
-StateDirectory=agentplane-broker
+EnvironmentFile=/etc/trellis/broker.env
+ExecStartPre=+/opt/trellis/host/firewall/web-firewall.sh --check
+ExecStart=/usr/bin/python3 -I /opt/trellis/bin/broker.py ${NET_MCP_SUBNET}
+# The jobs database (bin/broker.py DB). Logs: journalctl -u trellis-broker, one JSON line per tool call.
+StateDirectory=trellis-broker
 StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=5
 # No NoNewPrivileges, ProtectSystem and the like: the broker's children inherit them, and its children are
-# sudo (setuid) and agentctl, which writes /var/lib/agentplane and runs docker. The broker's limits are the
-# user it runs as (in neither the docker nor the agentplane group) and its sudoers rule, and these two.
-# The children inherit both, and keep working: agentctl's temporary files are its own (it hands docker
+# sudo (setuid) and trellis, which writes /var/lib/trellis and runs docker. The broker's limits are the
+# user it runs as (in neither the docker nor the trellis group) and its sudoers rule, and these two.
+# The children inherit both, and keep working: trellis's temporary files are its own (it hands docker
 # their contents, never a /tmp path: bundles go by pipe), and nothing it writes for an agent comes near
 # 1 GiB. The broker itself writes only the database (child output goes through pipes, tail kept), so
 # LimitFSIZE caps that: full, a run fails until the day's jobs expire, rather than the host's disk filling.
-# TODO on the host: during a run, /proc/<agentctl's pid>/limits shows "Max file size 1073741824" (sudo kept it).
+# TODO on the host: during a run, /proc/<trellis's pid>/limits shows "Max file size 1073741824" (sudo kept it).
 PrivateTmp=yes
 LimitFSIZE=1G
 

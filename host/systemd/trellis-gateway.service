@@ -1,21 +1,21 @@
 [Unit]
-Description=agentplane gateway (agentgateway)
+Description=trellis gateway (agentgateway)
 # Start only once the agent-bridge firewall is in place (ADR 0010).
 # Requires=, not Wants=, on the firewall (ADR 0024): if it fails to apply, this unit doesn't start
 # (fail closed). Before every start, the check (as root: the + prefix) confirms the rules are still in
-# place. Re-apply the rules with `systemctl reload agentplane-firewall`: a restart or stop of the
+# place. Re-apply the rules with `systemctl reload trellis-firewall`: a restart or stop of the
 # firewall unit restarts or stops this unit too.
-After=docker.service network-online.target agentplane-firewall.service
-Requires=docker.service agentplane-firewall.service
+After=docker.service network-online.target trellis-firewall.service
+Requires=docker.service trellis-firewall.service
 
 [Service]
 Type=simple
-User=agentplane
-# The container is created by `agentctl up gateway`, which also enables this unit; this unit only
-# supervises it. Logs: journalctl -u agentplane-gateway (or agentctl logs gateway).
-ExecStartPre=+/opt/agentplane/host/firewall/web-firewall.sh --check
-ExecStart=/usr/bin/docker start -a ap-gateway
-ExecStop=/usr/bin/docker stop -t 10 ap-gateway
+User=trellis
+# The container is created by `trellis up gateway`, which also enables this unit; this unit only
+# supervises it. Logs: journalctl -u trellis-gateway (or trellis logs gateway).
+ExecStartPre=+/opt/trellis/host/firewall/web-firewall.sh --check
+ExecStart=/usr/bin/docker start -a tr-gateway
+ExecStop=/usr/bin/docker stop -t 10 tr-gateway
 Restart=on-failure
 RestartSec=5
 

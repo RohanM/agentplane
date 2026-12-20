@@ -1,8 +1,8 @@
-# Review: `agentplane` (commit `ab9833f`)
+# Review: `trellis` (commit `ab9833f`)
 
 ## 1. Summary
 
-This is an unusually careful piece of IaC: the invariants in `CLAUDE.md` are mostly *actually implemented* in code, `agentctl` genuinely avoids free-form arguments, and the templates are rendered from a strict allowlist of pattern-checked values. The network isolation design is well thought out (destination-keyed firewall rules, no source-address trust, `icc=false`, a logging resolver, per-agent gateway keys with USD budgets).
+This is an unusually careful piece of IaC: the invariants in `CLAUDE.md` are mostly *actually implemented* in code, `trellis` genuinely avoids free-form arguments, and the templates are rendered from a strict allowlist of pattern-checked values. The network isolation design is well thought out (destination-keyed firewall rules, no source-address trust, `icc=false`, a logging resolver, per-agent gateway keys with USD budgets).
 
 The most serious problem I found is not an injection bug but a **fail-open systemd dependency**: the gateway and every agent unit only *`Wants=`* the firewall unit, and the firewall script flushes its own chains in place before rebuilding them. A firewall failure — most plausibly a boot-time race with dockerd recreating the bridges, which the script itself says is unverified — leaves `web` agents running with no `DOCKER-USER` filter, i.e. full LAN and host reachability.
 
@@ -14,14 +14,14 @@ Correctness-wise the code is good but the *operational* error paths are weak: `u
 
 ### F1 — `critical`/`high`: the agent and gateway units fail **open** if the firewall fails
 
-**Location:** `host/systemd/agentplane-agent@.service:5`, `host/systemd/agentplane-gateway.service:5`, `host/systemd/agentplane-pi@.service:5`, `host/firewall/web-firewall.sh:80`
+**Location:** `host/systemd/trellis-agent@.service:5`, `host/systemd/trellis-gateway.service:5`, `host/systemd/trellis-pi@.service:5`, `host/firewall/web-firewall.sh:80`
 
 ```
-host/systemd/agentplane-agent@.service:4  Requires=agentplane-gateway.service
-host/systemd/agentplane-agent@.service:5  Wants=agentplane-firewall.service
+host/systemd/trellis-agent@.service:4  Requires=trellis-gateway.service
+host/systemd/trellis-agent@.service:5  Wants=trellis-firewall.service
 ```
 
-`Wants=` is a *weak* dependency: per `systemd.unit(5)`, "if the listed units fail to start … this has no impact on the validity of the transaction as a whole, and this unit will still be started" (https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). So the comment in `agentplane-gateway.service:3` — *"Start only once the agent-bridge firewall is in place"* — is only true about ordering, not about success. If `agentplane-firewall.service` fails, agents start anyway.
+`Wants=` is a *weak* dependency: per `systemd.unit(5)`, "if the listed units fail to start … this has no impact on the validity of the transaction as a whole, and this unit will still be started" (https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). So the comment in `trellis-gateway.service:3` — *"Start only once the agent-bridge firewall is in place"* — is only true about ordering, not about success. If `trellis-firewall.service` fails, agents start anyway.
 
 That is bad on its own, but `web-firewall.sh` makes it dangerous rather than merely useless, because it rebuilds its chains in place:
 
@@ -29,13 +29,13 @@ That is bad on its own, but `web-firewall.sh` makes it dangerous rather than mer
 80: ensure_chain() { $IPT -N "$1" 2>/dev/null || true; $IPT -F "$1"; }
 ```
 
-The `DOCKER-USER → AP-WEB-EGRESS` jump installed by a *previous* successful run still exists while the chain is flushed and then re-populated one `iptables -A` at a time under `set -euo pipefail`. Any failure after the flush leaves an **empty** `AP-WEB-EGRESS`, so packets fall through to Docker's rules: `icc=false` still blocks agent→agent, but internet, the LAN and the host are all reachable.
+The `DOCKER-USER → TR-WEB-EGRESS` jump installed by a *previous* successful run still exists while the chain is flushed and then re-populated one `iptables -A` at a time under `set -euo pipefail`. Any failure after the flush leaves an **empty** `TR-WEB-EGRESS`, so packets fall through to Docker's rules: `icc=false` still blocks agent→agent, but internet, the LAN and the host are all reachable.
 
 Concrete scenarios:
-* Reboot (explicitly *not* tested — architecture §5 item 11: "Still to test: a reboot"). `agentplane-firewall.service` is `After=docker.service`, but `docker.service` returns once the daemon's socket is up; bridge devices for existing networks are restored by dockerd around the same time. `web-firewall.sh:60` does `ip link show dev "$br" … || die "bridge $br does not exist"` — if dockerd has not yet brought `br-ap-web` up, the unit fails, and agents start regardless.
+* Reboot (explicitly *not* tested — architecture §5 item 11: "Still to test: a reboot"). `trellis-firewall.service` is `After=docker.service`, but `docker.service` returns once the daemon's socket is up; bridge devices for existing networks are restored by dockerd around the same time. `web-firewall.sh:60` does `ip link show dev "$br" … || die "bridge $br does not exist"` — if dockerd has not yet brought `br-tr-web` up, the unit fails, and agents start regardless.
 * Any single failing `iptables -A` (e.g. `-m multiport` module not loaded, nft/iptables mix-up) aborts the script mid-chain. `install.sh:190` only rejects an *nftables* backend.
 
-**Fix:** make the dependency hard (`Requires=agentplane-firewall.service` in all three units, or `ExecStartPre=/bin/sh -c 'until …'`), and stop mutating live chains: build into a temporary chain (`AP-WEB-EGRESS.new`), `-A` everything, then swap the jump with `iptables -R`/delete+insert, so a failure leaves the previous rules in place. Also add a startup retry/`ConditionPathExists` for the bridges.
+**Fix:** make the dependency hard (`Requires=trellis-firewall.service` in all three units, or `ExecStartPre=/bin/sh -c 'until …'`), and stop mutating live chains: build into a temporary chain (`TR-WEB-EGRESS.new`), `-A` everything, then swap the jump with `iptables -R`/delete+insert, so a failure leaves the previous rules in place. Also add a startup retry/`ConditionPathExists` for the bridges.
 
 ### F2 — `high`: the MCP per-agent tool allowlist is rendered as "allow everything"
 
@@ -73,15 +73,15 @@ This does not break the "gateway holds the secrets" invariant, but it does break
 
 **Fix:** put the same `apiKey` policy on the Telegram gateway as on `:3000`, and (for real isolation) either one bot per agent or a gateway-side filter on `chat_id`/`update_id` per key.
 
-### F4 — `medium`: `install.sh` never installs or checks `python3-yaml`, so a fresh host fails at the first `agentctl` command
+### F4 — `medium`: `install.sh` never installs or checks `python3-yaml`, so a fresh host fails at the first `trellis` command
 
-**Location:** `install.sh:41-48` (`preflight`), `bin/agentctl:77`
+**Location:** `install.sh:41-48` (`preflight`), `bin/trellis:77`
 
 ```
 install.sh:44   command -v docker >/dev/null || die "docker not installed"
 ```
 
-`agentctl` calls `python3 -I "$AP_OPT/bin/render.py"` for *every* profile-related operation (`load_profile`, `spawn`, `destroy`, `status`, `up gateway`, `agentctl kind`). `render.py:18` does `import yaml`. PyYAML is a separate package (`python3-yaml`) on Ubuntu 24.04 and is not part of a minimal Python install; nothing in the repo installs or verifies it, and `install.sh --check` passes while the stack is unusable. (I hit exactly this: `python3 -I render.py …` → `ModuleNotFoundError: No module named 'yaml'`.)
+`trellis` calls `python3 -I "$TR_OPT/bin/render.py"` for *every* profile-related operation (`load_profile`, `spawn`, `destroy`, `status`, `up gateway`, `trellis kind`). `render.py:18` does `import yaml`. PyYAML is a separate package (`python3-yaml`) on Ubuntu 24.04 and is not part of a minimal Python install; nothing in the repo installs or verifies it, and `install.sh --check` passes while the stack is unusable. (I hit exactly this: `python3 -I render.py …` → `ModuleNotFoundError: No module named 'yaml'`.)
 
 Same class of gap: `preflight` checks only `docker`, but `install.sh` needs `rsync` (`:119`), `visudo` (`:129`), `iptables`/`ip6tables`, `gpg`/`curl`, and `cmp`.
 
@@ -103,16 +103,16 @@ install.sh:74        run apt-get install -y runsc
 
 ### F6 — `medium`: `up gateway` destroys the working gateway before it knows a replacement can be created, and persists the unit as *disabled*
 
-**Location:** `bin/agentctl:172-180`
+**Location:** `bin/trellis:172-180`
 
 ```
 172:   apply_gateway_config --no-reload
 173:   down_one gateway                       # svc_disable -> systemctl disable --now; docker rm -f
-174:   gw_docker create --name ap-gateway …
+174:   gw_docker create --name tr-gateway …
 180:   svc_enable gateway
 ```
 
-There is no rollback. If `docker create` fails (an IP in the subnet already taken, a network removed by `install.sh`, a bad `--network` string from `site.env`), `set -e` aborts with the gateway container **gone** and `agentplane-gateway.service` **disabled** — permanently, because `systemctl disable` writes the disablement. Every agent unit `Requires=` the gateway, so nothing starts. On the next reboot the plane does not come back by itself.
+There is no rollback. If `docker create` fails (an IP in the subnet already taken, a network removed by `install.sh`, a bad `--network` string from `site.env`), `set -e` aborts with the gateway container **gone** and `trellis-gateway.service` **disabled** — permanently, because `systemctl disable` writes the disablement. Every agent unit `Requires=` the gateway, so nothing starts. On the next reboot the plane does not come back by itself.
 
 `up_gateway:184-193` makes this worse: it restarts enabled agents in a loop that calls `agent_kind` → `load_profile` → `render.py`, which `exit 1`s on any broken profile, leaving the remaining agents stopped.
 
@@ -120,7 +120,7 @@ There is no rollback. If `docker create` fails (an IP in the subnet already take
 
 ### F7 — `medium`: `destroy` removes the token file *before* the revocation is applied, and there is no atomicity between the two
 
-**Location:** `bin/agentctl:503-507`
+**Location:** `bin/trellis:503-507`
 
 ```
 503:  if [[ -e "$dir/token" ]]; then
@@ -128,27 +128,27 @@ There is no rollback. If `docker create` fails (an IP in the subnet already take
 505:    apply_gateway_config
 ```
 
-If `apply_gateway_config` fails — the reload-watch times out (`:142-146`), validation fails, or *another* agent's profile is now unparseable and `cmd_gateway` dies — the key stays live at the running gateway while the agent directory no longer records it. `destroy` then aborts under `set -e` before cleaning the rest of the directory, so the operator sees a half-destroyed agent whose token still authenticates. `agentctl` prints "gateway key for $name revoked" only *after* the call, so the failure mode is silent apart from the renderer's output.
+If `apply_gateway_config` fails — the reload-watch times out (`:142-146`), validation fails, or *another* agent's profile is now unparseable and `cmd_gateway` dies — the key stays live at the running gateway while the agent directory no longer records it. `destroy` then aborts under `set -e` before cleaning the rest of the directory, so the operator sees a half-destroyed agent whose token still authenticates. `trellis` prints "gateway key for $name revoked" only *after* the call, so the failure mode is silent apart from the renderer's output.
 
 **Fix:** render the new config first, validate, then move the token aside, apply, and only delete it after the reload is confirmed; on failure restore the token file and tell the operator the key is still live (and how to revoke it).
 
 ### F8 — `medium`: no locking around the gateway config read-modify-write
 
-**Location:** `bin/agentctl:130`, `bin/agentctl:139-141`
+**Location:** `bin/trellis:130`, `bin/trellis:139-141`
 
 ```
 130:  render_gateway_config >"$GW_DIR/config.yaml.new"
-139:  docker exec -i ap-gateway sh -c 'cat >/data/config.yaml.tmp && mv -f /data/config.yaml.tmp /data/config.yaml' \
+139:  docker exec -i tr-gateway sh -c 'cat >/data/config.yaml.tmp && mv -f /data/config.yaml.tmp /data/config.yaml' \
 140:    <"$GW_DIR/config.yaml.new"
 ```
 
-Two concurrent `agentctl` runs (spawn in one terminal, destroy in another — both are ordinary operator actions) share the same `config.yaml.new` path and the same in-container `/data/config.yaml.tmp`. Interleaved writes can rename a half-written file into place. agentgateway keeps serving its previous config when a reload fails, which means the failure is *invisible until the next start*, when the gateway comes up with a truncated config — a good way to lose the plane at the worst moment. `spawn`'s `sleep 2` at `:396` also assumes only one writer.
+Two concurrent `trellis` runs (spawn in one terminal, destroy in another — both are ordinary operator actions) share the same `config.yaml.new` path and the same in-container `/data/config.yaml.tmp`. Interleaved writes can rename a half-written file into place. agentgateway keeps serving its previous config when a reload fails, which means the failure is *invisible until the next start*, when the gateway comes up with a truncated config — a good way to lose the plane at the worst moment. `spawn`'s `sleep 2` at `:396` also assumes only one writer.
 
 **Fix:** `flock` a lock file (e.g. `$GW_DIR/.lock`) around render+apply, and use `mktemp` for the temporary files.
 
 ### F9 — `medium-low` (possible): each agent's *writable* state volume is mounted over its *config* directory
 
-**Location:** `bin/agentctl:288-295` (zeroclaw), `bin/agentctl:302-309` (pi)
+**Location:** `bin/trellis:288-295` (zeroclaw), `bin/trellis:302-309` (pi)
 
 ```
 293:    -v "$dir/state:/home/zc/.zeroclaw" \
@@ -159,18 +159,18 @@ The `:ro` on `config.toml` protects exactly one filename. Everything else the ag
 
 I could not verify from the code whether such a file exists in ZeroClaw v0.9.0 / pi 1.10.0, so I mark this **possible**. It is worth checking deliberately (run `strace -f -e trace=openat` on a fresh start) because it is exactly the class of "the sandbox holds" assumption ADR 0011 relies on.
 
-**Fix:** put the writable state in a directory that is *not* the config root (e.g. `-v state:/state` plus `ZEROCLAW_CONFIG_DIR=/home/zc/.zeroclaw` on a tmpfs, with only `config.toml` bind-mounted), so the only config the process can read is the one `agentctl` rendered.
+**Fix:** put the writable state in a directory that is *not* the config root (e.g. `-v state:/state` plus `ZEROCLAW_CONFIG_DIR=/home/zc/.zeroclaw` on a tmpfs, with only `config.toml` bind-mounted), so the only config the process can read is the one `trellis` rendered.
 
 ### F10 — `low-medium`: the Telegram bot token is baked into the container's environment record
 
-**Location:** `bin/agentctl:151-159`
+**Location:** `bin/trellis:151-159`
 
 ```
 153:  SESSION_KEY=$(<"$GW_DIR/session_key") TELEGRAM_BOT_TOKEN=$(<"$SECRETS/telegram_bot_token") \
 155:    -e SESSION_KEY -e TELEGRAM_BOT_TOKEN \
 ```
 
-ADR 0010 states the token is "passed through `agentctl`'s environment (`-e NAME`), never on a command line **or in another file**". `docker create -e NAME` copies the value into the container's `Config.Env`, i.e. into `/var/lib/docker` and `docker inspect` output, where it persists for the container's lifetime and is readable by anything in the `docker` group. This isn't an escalation (the `agentplane` user can already read `/etc/agentplane/secrets/`), but it silently widens the places the token lives and contradicts the ADR — and it means `docker inspect ap-gateway` is a way to harvest it.
+ADR 0010 states the token is "passed through `trellis`'s environment (`-e NAME`), never on a command line **or in another file**". `docker create -e NAME` copies the value into the container's `Config.Env`, i.e. into `/var/lib/docker` and `docker inspect` output, where it persists for the container's lifetime and is readable by anything in the `docker` group. This isn't an escalation (the `trellis` user can already read `/etc/trellis/secrets/`), but it silently widens the places the token lives and contradicts the ADR — and it means `docker inspect tr-gateway` is a way to harvest it.
 
 **Fix:** use the file-based secret path for the Telegram token too (agentgateway supports `{file: …}` and hot-reloads it); at minimum, correct ADR 0010's wording.
 
@@ -182,7 +182,7 @@ ADR 0010 states the token is "passed through `agentctl`'s environment (`-e NAME`
 11: #   (IPv4 only; agents also run with --sysctl net.ipv6.conf.all.disable_ipv6=1)
 ```
 
-No `--sysctl` appears in `BASE_FLAGS` (`bin/agentctl:61-62`), `agent_docker`, `pi_docker`, or anywhere else (`grep -rn ipv6` finds only this comment). Nothing breaks today — the bridges are IPv4-only and `ip6_guard` drops IPv6 from them — but the header states a hardening step that isn't there, and someone reading it will conclude IPv6 is off in the containers when it isn't.
+No `--sysctl` appears in `BASE_FLAGS` (`bin/trellis:61-62`), `agent_docker`, `pi_docker`, or anywhere else (`grep -rn ipv6` finds only this comment). Nothing breaks today — the bridges are IPv4-only and `ip6_guard` drops IPv6 from them — but the header states a hardening step that isn't there, and someone reading it will conclude IPv6 is off in the containers when it isn't.
 
 **Fix:** add the sysctl to `BASE_FLAGS`, or delete the claim.
 
@@ -213,11 +213,11 @@ No `--sysctl` appears in `BASE_FLAGS` (`bin/agentctl:61-62`), `agent_docker`, `p
 
 ### F14 — `low`: untrusted agent output is written straight to the operator's terminal
 
-**Location:** `bin/agentctl:424` (`attach`), `bin/agentctl:441` (`run`)
+**Location:** `bin/trellis:424` (`attach`), `bin/trellis:441` (`run`)
 
 ```
 424:  exec docker exec -it -e "TERM=$term" "pi-$1" tmux attach -t main
-441:  exec docker exec -i "pi-$name" agentplane-pi "${mode[@]}"
+441:  exec docker exec -i "pi-$name" trellis-pi "${mode[@]}"
 ```
 
 ADR 0013 reasons carefully about pulled archives being untrusted (no `git` in them, unpack into an empty dir), but `attach` and `run` hand a prompt-injectable agent a raw terminal: OSC 52 clipboard writes, title/`OSC 0` spoofing, DSR replies and full-screen overwrites all reach the operator's emulator directly from the sandboxed process. `run` also mixes agent output into a shell pipeline that the operator will likely parse.
@@ -226,25 +226,25 @@ ADR 0013 reasons carefully about pulled archives being untrusted (no `git` in th
 
 ### F15 — `low`: `spawn`'s half-state message is the only cleanup, and a failed reload can leave the key registered
 
-**Location:** `bin/agentctl:323-324`, `362`, `394-404`
+**Location:** `bin/trellis:323-324`, `362`, `394-404`
 
-`spawn_failed` only prints advice; `mv "$dir/token.new" "$dir/token"` (`:394`) happens before `apply_gateway_config` (`:395`), so a failure there leaves `token` present with no container. That is recoverable via `agentctl destroy` (which does work for that shape — I checked the `-O`/`agent_wipe` branches), but `spawn` will refuse to retry (`:334` "agent $name already exists"), and if the gateway reload timed out the key may or may not be registered. An `ERR` trap that writes the token back to `token.new` on failure would make the retry path obvious.
+`spawn_failed` only prints advice; `mv "$dir/token.new" "$dir/token"` (`:394`) happens before `apply_gateway_config` (`:395`), so a failure there leaves `token` present with no container. That is recoverable via `trellis destroy` (which does work for that shape — I checked the `-O`/`agent_wipe` branches), but `spawn` will refuse to retry (`:334` "agent $name already exists"), and if the gateway reload timed out the key may or may not be registered. An `ERR` trap that writes the token back to `token.new` on failure would make the retry path obvious.
 
 ## 3. Doc/code inconsistencies
 
 * **`host/firewall/README.md:6`** — "**Status: not yet run.**" while `host/firewall/web-firewall.sh:4` says "verified on the host 2026-12-09" and `docs/architecture.md` §5 item 11 records 19/19 + 23/23 passing runs. The README is stale in the most alarming direction.
-* **`docs/architecture.md` §5 Phase 3** container flags list `--restart unless-stopped` and `--dns <resolver-ip>`; `bin/agentctl` uses neither (systemd instead of restart policies, ADR 0010; a mounted `resolv.conf` instead of `--dns`, `:346-355`).
+* **`docs/architecture.md` §5 Phase 3** container flags list `--restart unless-stopped` and `--dns <resolver-ip>`; `bin/trellis` uses neither (systemd instead of restart policies, ADR 0010; a mounted `resolv.conf` instead of `--dns`, `:346-355`).
 * **`docs/architecture.md` §3** and table §4 (`http_request, file_download | web: keep`) vs `profiles/web.yaml` `disabled: [browser, file_download]` and the web template's `[tools] optional`, which never grants `file_download`.
-* **ADR 0008** — "the Telegram token and `SESSION_KEY` come from a **root-only env-file**"; **ADR 0010** — "passed through `agentctl`'s environment (`-e NAME`), never … in another file". ADR 0010 supersedes 0008 but 0008 was not amended, and neither matches reality exactly (see F10: the token *is* persisted in Docker's container config).
-* **ADR 0013** — "site config … is included in `agentctl backup`" (ADR 0006 too), but `backup`/`restore` are `not_yet` (`bin/agentctl:520`), and `README.md`'s install steps tell the operator to run `agentctl restore <backup.tar>`. `site.example/site.env:24 AGENTS="assistant:web"` is dead config — nothing reads it.
+* **ADR 0008** — "the Telegram token and `SESSION_KEY` come from a **root-only env-file**"; **ADR 0010** — "passed through `trellis`'s environment (`-e NAME`), never … in another file". ADR 0010 supersedes 0008 but 0008 was not amended, and neither matches reality exactly (see F10: the token *is* persisted in Docker's container config).
+* **ADR 0013** — "site config … is included in `trellis backup`" (ADR 0006 too), but `backup`/`restore` are `not_yet` (`bin/trellis:520`), and `README.md`'s install steps tell the operator to run `trellis restore <backup.tar>`. `site.example/site.env:24 AGENTS="assistant:web"` is dead config — nothing reads it.
 * **`docs/architecture.md:16`** and Phase 2 claim a per-agent MCP tool allowlist; `render.py:208` hardcodes `[]` (allow-all). The `TODO` in `config.template.yaml:108` says the CEL variable is unconfirmed, but the *effect* of `[]` is not a TODO — it is written down in agentgateway's docs.
 * **`host/firewall/web-firewall.sh:11`** claims `--sysctl net.ipv6.conf.all.disable_ipv6=1` on agents; not applied anywhere (F11).
 * `docs/architecture.md` §8 still lists "Respawn `assistant` to pick up full autonomy" as open while ADR 0011 is accepted — consistent, just noting the live `assistant` is running `supervised` (ADR 0011 consequences) and there is no re-render path.
-* `bin/agentctl:47` usage text advertises `stats`, `backup`, `restore`, `kill-all` and `:520` maps them to `not_yet` — honest, but the `usage` output and `README.md` table give different impressions of what `kill-all` is (the documented mitigation for §7 risks does not exist yet).
+* `bin/trellis:47` usage text advertises `stats`, `backup`, `restore`, `kill-all` and `:520` maps them to `not_yet` — honest, but the `usage` output and `README.md` table give different impressions of what `kill-all` is (the documented mitigation for §7 risks does not exist yet).
 
 ## 4. Things done well (keep these)
 
-* **Input validation is real.** `agentctl` is genuinely argument-safe: names/profiles are `^[a-z][a-z0-9-]{0,30}$`, `render.py` pattern-checks *every* substituted value (`MEMORY_RE`, `MODEL_RE`, `TOKEN_RE`, `TELEGRAM_ID_RE`, `PRICE_RE`) and refuses leftover `${…}` placeholders, no `eval` anywhere, `load_profile` parses with `read`/`printf -v`, and nothing but fixed flags and a validated name reaches `docker`. This is the hardest part to get right in bash and it was done.
+* **Input validation is real.** `trellis` is genuinely argument-safe: names/profiles are `^[a-z][a-z0-9-]{0,30}$`, `render.py` pattern-checks *every* substituted value (`MEMORY_RE`, `MODEL_RE`, `TOKEN_RE`, `TELEGRAM_ID_RE`, `PRICE_RE`) and refuses leftover `${…}` placeholders, no `eval` anywhere, `load_profile` parses with `read`/`printf -v`, and nothing but fixed flags and a validated name reaches `docker`. This is the hardest part to get right in bash and it was done.
 * **The firewall's trust model** is documented *and* implemented: no rule trusts a source address, every `ACCEPT` is destination- or conntrack-keyed, `RETURN`-vs-`ACCEPT` is explained, `icc=false` interaction is understood, the fixed IPs are proved to be outside the dynamic range (`check_net`), and the resolver/gateway egress exceptions are minimal. DNS-rebinding and same-bridge lateral movement are both closed.
 * **Gateway config rendering** — JSON-as-YAML-flow, no template quoting rules, comment lines excluded from placeholder substitution, exactly-one-placeholder enforcement, and a *validation container with `--network none`* before the live config is replaced.
 * **Two guards against silently-degraded agent configs**: `zeroclaw config list` warning scan and `pi --list-models` check, both run in the real mount layout. Catching "resets a malformed section to defaults with exit 0" is exactly the right instinct.

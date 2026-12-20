@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
+# The trellis test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
 #   tests/run.sh [--offline] [--strict] [-v] [-j N] [PATTERN...]
 #     --strict    a skipped test fails the run (CI, .github/workflows/checks.yml: a failed download fails)
 #     --offline   don't download the pinned agentgateway, gh, Node and pi (their tests are skipped unless cached)
 #     -v          more output from the unit tests
-#     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
-#     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
-# Steps: shellcheck on every shell script (in the background, reported last); the unittest suites in tests/test_*.py (render.py, agentctl under
+#     -j N        run N tests at a time (default: TR_TEST_JOBS, else the number of CPUs, at most 8)
+#     PATTERN     run only the tests whose id contains it (e.g. trellis.Spawn); shellcheck always runs
+# Steps: shellcheck on every shell script (in the background, reported last); the unittest suites in tests/test_*.py (render.py, trellis under
 # stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only).
 # Exits non-zero if anything failed.
 set -euo pipefail
@@ -41,11 +41,11 @@ python3 -c 'import yaml' 2>/dev/null || { echo "tests/run.sh: PyYAML is missing 
 # ---------------------------------------------------------------- temporary files
 # Several tests run stub scripts they copy into TMPDIR. Where that's mounted noexec (/tmp in an agent's
 # container: Docker's --tmpfs default), use tmp/scratch in the repo (gitignored) instead, and keep the old
-# TMPDIR (a tmpfs there: much faster) for the directories nothing is run from (AP_TEST_DATA_TMPDIR,
+# TMPDIR (a tmpfs there: much faster) for the directories nothing is run from (TR_TEST_DATA_TMPDIR,
 # tests/support.py).
 can_exec_in() {
   local probe ok=1
-  probe=$(mktemp "$1/ap-exec.XXXXXX" 2>/dev/null) || return 1
+  probe=$(mktemp "$1/tr-exec.XXXXXX" 2>/dev/null) || return 1
   printf '#!/bin/sh\n' >"$probe"
   chmod 0700 "$probe" && "$probe" 2>/dev/null && ok=0
   rm -f "$probe"
@@ -53,7 +53,7 @@ can_exec_in() {
 }
 if ! can_exec_in "${TMPDIR:-/tmp}"; then
   note "can't run scripts from ${TMPDIR:-/tmp} (noexec?): using tmp/scratch for the files that are run"
-  export AP_TEST_DATA_TMPDIR=${TMPDIR:-/tmp}
+  export TR_TEST_DATA_TMPDIR=${TMPDIR:-/tmp}
   export TMPDIR=$REPO/tmp/scratch
   mkdir -p "$TMPDIR"
 fi
@@ -75,13 +75,13 @@ while IFS= read -r -d '' f; do
   first=""
   [[ "$f" == *.sh ]] || { IFS= read -r -n 256 first <"$f" || true; } 2>/dev/null   # a builtin: no process per file
   if [[ "$f" == *.sh || "$first" =~ $SHEBANG_RE ]]; then
-    if [[ "$f" == lib/agentctl/* ]]; then libs+=("$f"); else scripts+=("$f"); fi
+    if [[ "$f" == lib/trellis/* ]]; then libs+=("$f"); else scripts+=("$f"); fi
   fi
 done < <(list_files | sort -z)
 
 # The two shellcheck runs go in the background, alongside the unit tests (it needs several seconds of one CPU), and
 # reports at the end. Its exit status goes to a file of its own, next to its output.
-SC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ap-shellcheck.XXXXXX")
+SC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tr-shellcheck.XXXXXX")
 sc_pid=""
 cleanup() {
   [[ -z "$sc_pid" ]] || kill "$sc_pid" 2>/dev/null || true
@@ -89,8 +89,8 @@ cleanup() {
 }
 trap cleanup EXIT
 (
-  # agentctl's library files set variables that other files use (SC2034 can't see across them); shellcheck -x
-  # on bin/agentctl doesn't report problems inside sourced files, so each is checked on its own too.
+  # trellis's library files set variables that other files use (SC2034 can't see across them); shellcheck -x
+  # on bin/trellis doesn't report problems inside sourced files, so each is checked on its own too.
   shellcheck -x "${scripts[@]}" >"$SC_DIR/scripts.out" 2>&1; echo $? >"$SC_DIR/scripts.rc"
   shellcheck -x -e SC2034 "${libs[@]}" >"$SC_DIR/libs.out" 2>&1; echo $? >"$SC_DIR/libs.rc"
 ) &
@@ -98,15 +98,15 @@ sc_pid=$!
 report_shellcheck() {
   wait "$sc_pid" || true
   sc_pid=""
-  bold "shellcheck (${#scripts[@]} scripts, ${#libs[@]} agentctl library files)"
+  bold "shellcheck (${#scripts[@]} scripts, ${#libs[@]} trellis library files)"
   cat "$SC_DIR/scripts.out"
   if [[ "$(cat "$SC_DIR/scripts.rc" 2>/dev/null)" == 0 ]]; then note "ok"; else failed+=(shellcheck); fi
   cat "$SC_DIR/libs.out"
   if [[ "$(cat "$SC_DIR/libs.rc" 2>/dev/null)" == 0 ]]; then note "ok (library files, SC2034 off)"; else failed+=(shellcheck-lib); fi
 }
-bold "agentctl library files sourced"
+bold "trellis library files sourced"
 for f in "${libs[@]}"; do
-  grep -qF "source \"\$AP_OPT/$f\"" bin/agentctl || { echo "  $f isn't sourced by bin/agentctl"; failed+=(lib-sourced); }
+  grep -qF "source \"\$TR_OPT/$f\"" bin/trellis || { echo "  $f isn't sourced by bin/trellis"; failed+=(lib-sourced); }
 done
 (( ${#failed[@]} )) || note "ok (${#libs[@]} files)"
 
@@ -183,7 +183,7 @@ else
 fi
 
 # ---------------------------------------------------------------- the pinned pi
-# For test_pi_subagents.py (the pi image's agentplane-pi, subagent extension and pstack, on the real pi): Node
+# For test_pi_subagents.py (the pi image's trellis-pi, subagent extension and pstack, on the real pi): Node
 # (versions.env NODE_*: the cache, else a download of nodejs.org's tarball, checksum checked), then pi and its
 # dependencies from images/pi/package-lock.json with that Node's npm ci, which checks each package's sha512.
 # Cached per lockfile. Without them those tests skip.

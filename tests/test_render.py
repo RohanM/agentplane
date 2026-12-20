@@ -61,7 +61,7 @@ class Profiles(RenderCase):
             "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false", "P_GIT="])
         out = self.call(self.render.cmd_profile, PROFILES / "pi-lead.yaml")
         self.assertEqual(out.splitlines()[-5:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
-                                                 "P_NOTIFY=true", "P_GIT=agentplane=merge"])
+                                                 "P_NOTIFY=true", "P_GIT=trellis=merge"])
         out = self.call(self.render.cmd_profile, PROFILES / "web.yaml")
         self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
         self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
@@ -244,9 +244,9 @@ class Grants(RenderCase):
         self.profile("child")
         g = self.render.load_profile(self.profile(
             "p", network="web", grants={"spawn": ["child"], "spawn_max": 2, "control": ["lead-*", "x"],
-                                        "git": {"agentplane": "push"}, "notify": True}))["grants"]
+                                        "git": {"trellis": "push"}, "notify": True}))["grants"]
         self.assertEqual(g, {"spawn": ["child"], "spawn_max": 2, "control": ["lead-*", "x"],
-                             "git": {"agentplane": "push"}, "notify": True})
+                             "git": {"trellis": "push"}, "notify": True})
         none = {"spawn": [], "spawn_max": 0, "control": [], "git": {}, "notify": False}
         self.assertEqual(self.render.load_profile(self.profile("q"))["grants"], none)
         self.assertEqual(self.render.load_profile(self.profile("r", grants=None))["grants"], none)
@@ -272,13 +272,13 @@ class Grants(RenderCase):
             ({"control": ["a**"]}, "grants.control entry"),
             ({"control": ["a*b"]}, "grants.control entry"),
             ({"control": ["a" * 32]}, "grants.control entry"),
-            ({"git": ["agentplane"]}, "grants.git must be a mapping"),
-            ({"git": {"agentplane": "admin"}}, "grants.git.agentplane must be read, push or merge"),
-            ({"git": {"agentplane": None}}, "must be read, push or merge"),
+            ({"git": ["trellis"]}, "grants.git must be a mapping"),
+            ({"git": {"trellis": "admin"}}, "grants.git.trellis must be read, push or merge"),
+            ({"git": {"trellis": None}}, "must be read, push or merge"),
             ({"git": {"Owner/Repo": "read"}}, "grants.git repo"),
             ({"notify": "true"}, "grants.notify must be true or false"),
-            ({"message": ["owner"]}, "grants.message needs agentplane's messages, which aren't built yet"),
-            ({"triggers": True}, "grants.triggers needs agentplane's triggers"),
+            ({"message": ["owner"]}, "grants.message needs trellis's messages, which aren't built yet"),
+            ({"triggers": True}, "grants.triggers needs trellis's triggers"),
             ({"spawns": ["child"]}, "unknown key grants.spawns"),
         ]
         for grants, match in cases:
@@ -286,7 +286,7 @@ class Grants(RenderCase):
                 self.dies(self.render.load_profile, self.profile("p", grants=grants), match=match)
         # ADR 0032 step 4: what an agent with a git grant gets is in the pi image only
         self.dies(self.render.load_profile, self.profile("z", kind="zeroclaw", channel="telegram", network="web",
-                                                         grants={"git": {"agentplane": "read"}}),
+                                                         grants={"git": {"trellis": "read"}}),
                   match="grants.git needs kind pi")
 
     def test_spawn_only_what_it_dominates(self):
@@ -306,7 +306,7 @@ class Grants(RenderCase):
             ({"grants": spawner}, "grants.spawn"),
             ({"grants": {**spawner, "spawn_max": 2}}, "grants.spawn, grants.spawn_max"),
             ({"grants": {"control": ["x"]}}, "grants.control"),
-            ({"grants": {"git": {"agentplane": "read"}}}, "grants.git"),
+            ({"grants": {"git": {"trellis": "read"}}}, "grants.git"),
             ({"grants": {"notify": True}}, "grants.notify"),
         ]
         for changes, dimensions in cases:
@@ -328,9 +328,9 @@ class Grants(RenderCase):
         cases = [
             ({"spawn": ["leaf"], "spawn_max": 2}, {"spawn": ["leaf"], "spawn_max": 2}, True),
             ({"spawn": ["leaf"], "spawn_max": 1}, {"spawn": ["leaf"], "spawn_max": 2}, False),
-            ({"git": {"agentplane": "merge"}}, {"git": {"agentplane": "push"}}, True),
-            ({"git": {"agentplane": "push"}}, {"git": {"agentplane": "merge"}}, False),
-            ({"git": {"agentplane": "merge"}}, {"git": {"other": "read"}}, False),
+            ({"git": {"trellis": "merge"}}, {"git": {"trellis": "push"}}, True),
+            ({"git": {"trellis": "push"}}, {"git": {"trellis": "merge"}}, False),
+            ({"git": {"trellis": "merge"}}, {"git": {"other": "read"}}, False),
             ({"control": ["lead-*"]}, {"control": ["lead-impl-*", "lead-x", "lead-*"]}, True),
             ({"control": ["lead-x"]}, {"control": ["lead-*"]}, False),
             ({"control": ["lead-*"]}, {"control": ["leader"]}, False),
@@ -453,7 +453,7 @@ class PiMcp(RenderCase):
 
     def test_pi_lead_gets_the_broker(self):
         tok = token()
-        self.assertEqual(self.mcp(PROFILES / "pi-lead.yaml", tok), {"mcpServers": {"agentplane": {
+        self.assertEqual(self.mcp(PROFILES / "pi-lead.yaml", tok), {"mcpServers": {"trellis": {
             "url": "http://gateway:3000/mcp", "headers": {"Authorization": f"Bearer {tok}"},
             "exposure": "direct", "timeout": 900}}})
 
@@ -466,10 +466,10 @@ class PiMcp(RenderCase):
         self.write("child.yaml", yaml.safe_dump(variant()))
         for grants, served in (({"spawn": ["child"], "spawn_max": 1}, True), ({"control": ["x-*"]}, True),
                                ({"notify": True}, True), ({"notify": False}, False),
-                               ({"git": {"agentplane": "merge"}}, False), ({}, False)):
+                               ({"git": {"trellis": "merge"}}, False), ({}, False)):
             with self.subTest(grants=grants):
                 p = self.write("p.yaml", yaml.safe_dump(variant(grants=grants)))
-                self.assertEqual("agentplane" in self.mcp(p, token())["mcpServers"], served)
+                self.assertEqual("trellis" in self.mcp(p, token())["mcpServers"], served)
 
     def test_refusals(self):
         self.dies(self.render.cmd_pi_mcp, PROFILES / "web.yaml", self.write("t", token()), match="kind: pi")
@@ -483,10 +483,10 @@ class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
     NOTIFY_KEY = token(99)
 
-    REPOS = "agentplane=Acme/agent.plane tools=acme/tools"
+    REPOS = "trellis=Acme/agent.plane tools=acme/tools"
 
     def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24", repos=REPOS):
-        """cmd_gateway's last five arguments: agentctl's notify key file and the site's Telegram ID (ADR 0029),
+        """cmd_gateway's last five arguments: trellis's notify key file and the site's Telegram ID (ADR 0029),
         whether the gateway has the Claude token (ADR 0034), and the site's NET_MCP_SUBNET and GITHUB_REPOS
         (ADR 0032)."""
         f = self.tmp / "notify_key"
@@ -519,12 +519,12 @@ class Gateway(RenderCase):
         self.assertEqual(cfg["config"]["modelCatalog"], [{"inline": self.render.load_catalog()}])
 
     def test_notify_listener_and_route(self):
-        # ADR 0029: agentctl's key only, on its own listener; the route pins the chat and the method
+        # ADR 0029: trellis's key only, on its own listener; the route pins the chat and the method
         _, cfg = self.gateway()
         n = cfg["gateways"]["notify"]
         self.assertEqual(n["port"], 4101)
         self.assertEqual(n["apiKey"]["mode"], "strict")
-        self.assertEqual(n["apiKey"]["keys"], [{"key": self.NOTIFY_KEY, "metadata": {"user": "agentctl-notify"}}])
+        self.assertEqual(n["apiKey"]["keys"], [{"key": self.NOTIFY_KEY, "metadata": {"user": "trellis-notify"}}])
         self.assertNotIn(self.NOTIFY_KEY, yaml.safe_dump(cfg["gateways"]["telegram"]))
         route = [r for r in cfg["routes"] if r["name"] == "notify"]
         self.assertEqual(len(route), 1)
@@ -595,7 +595,7 @@ class Gateway(RenderCase):
         target, = cfg["mcp"]["targets"]
         self.assertEqual(target["name"], "broker")
         self.assertEqual(target["mcp"], {"host": "http://172.30.30.1:3100/mcp"})
-        self.assertEqual(target["policies"], {"transformations": {"request": {"set": {"x-agentplane-agent": "apiKey.user"}}},
+        self.assertEqual(target["policies"], {"transformations": {"request": {"set": {"x-trellis-agent": "apiKey.user"}}},
                                               "http": {"requestTimeout": "900s"}})
         out = self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
                         *self.notify_args(subnet="10.20.0.0/16"))
@@ -610,7 +610,7 @@ class Gateway(RenderCase):
         return route
 
     def test_claude_token_in_the_gateway(self):
-        # ADR 0034: the gateway sets Authorization from the file agentctl mounts; only claude-cli may use it
+        # ADR 0034: the gateway sets Authorization from the file trellis mounts; only claude-cli may use it
         self.agent("cl", "pi-claude")
         self.agent("go", "pi-web")
         cfg, err = self.gateway_warnings()
@@ -618,7 +618,7 @@ class Gateway(RenderCase):
         r = self.claude_route(cfg)
         self.assertEqual(r["auth"], {"key": {"value": {"file": "/run/secrets/claude_oauth_token"},
                                              "location": {"header": {"name": "authorization", "prefix": "Bearer "}}}})
-        self.assertEqual(r["requestHeaders"], {"remove": ["x-agentplane-token"]})
+        self.assertEqual(r["requestHeaders"], {"remove": ["x-trellis-token"]})
         self.assertEqual(r["authorization"]["rules"],
                          ['"user-agent" in request.headers && request.headers["user-agent"].startsWith("claude-cli/")'])
         keys = {k["metadata"]["name"]: k["allowedModels"] for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
@@ -636,7 +636,7 @@ class Gateway(RenderCase):
         self.assertRegex(err, r"^render: warning: no Claude token for the gateway: agents cl are left off")
         shutil.rmtree(self.tmp / "agents" / "cl")   # no Claude agent: nothing to warn about
         self.assertEqual(self.gateway_warnings(claude="no")[1], "")
-        for bad in ("", "true", "1", "/etc/agentplane/secrets/claude/operator.oauth_token"):
+        for bad in ("", "true", "1", "/etc/trellis/secrets/claude/operator.oauth_token"):
             with self.subTest(claude=bad):
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
                           *self.notify_args(claude=bad), match="claude-token must be yes or no")
@@ -676,7 +676,7 @@ class Gateway(RenderCase):
                 if prof is None:
                     (d / "profile").unlink()
                 cfg, err = self.gateway_warnings()
-                self.assertRegex(err, r"^render: skipping .*" + match)   # agentctl resume refuses on this prefix
+                self.assertRegex(err, r"^render: skipping .*" + match)   # trellis resume refuses on this prefix
                 self.assertIn("left off the gateway", err)
                 for section in (cfg["llm"]["policies"]["apiKey"]["keys"], cfg["mcp"]["policies"]["apiKey"]["keys"]):
                     self.assertEqual([k["key"] for k in section], [good])
@@ -725,7 +725,7 @@ class Gateway(RenderCase):
         return profiles
 
     def test_github_listener(self):
-        # ADR 0032 step 4: TLS on 4200 with agentctl's certificate; only agents with a git grant hold a key,
+        # ADR 0032 step 4: TLS on 4200 with trellis's certificate; only agents with a git grant hold a key,
         # in both forms (gh's token, git's Basic x-access-token); deny-all first; one rule per agent and repo
         lead, other = token(1), token(2)
         self.agent("lead", "pi-lead", lead)
@@ -766,14 +766,14 @@ class Gateway(RenderCase):
         self.assertEqual(self.github(cfg), ({}, ["false"]))
         (self.tmp / "agents" / "aa" / "profile").write_text("pi-lead\n")
         cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                                       *self.notify_args(repos="agentplane=acme/agentplane")))
+                                       *self.notify_args(repos="trellis=acme/trellis")))
         self.assertEqual(len(self.github(cfg)[1]), 2)
 
     def test_github_rules_per_level(self):
         # Each level allows its requests and the levels' before it; the native test (test_gateway_validate
         # GitHubRoute) checks what the gateway does with them.
-        profiles = self.git_profiles(r={"agentplane": "read"}, p={"agentplane": "push"},
-                                     m={"agentplane": "merge", "tools": "read"})
+        profiles = self.git_profiles(r={"trellis": "read"}, p={"trellis": "push"},
+                                     m={"trellis": "merge", "tools": "read"})
         for name in "rpm":
             self.agent(name, f"g-{name}", token(ord(name)))
         cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles,
@@ -801,7 +801,7 @@ class Gateway(RenderCase):
         # The gateway leaves out a grant on a repo GITHUB_REPOS doesn't map, with a warning, and renders every
         # agent's other keys: one agent's grant can't block another's revocation. github-grants (spawn, recreate,
         # install.sh) refuses such a profile.
-        profiles = self.git_profiles(x={"other": "read"}, y={"agentplane": "push", "other": "read"})
+        profiles = self.git_profiles(x={"other": "read"}, y={"trellis": "push", "other": "read"})
         self.agent("x", "g-x", token(1))
         self.agent("y", "g-y", token(2))
         out, err = io.StringIO(), io.StringIO()
@@ -817,13 +817,13 @@ class Gateway(RenderCase):
         self.assertEqual(sorted(set(keys)), ["y"])
         self.assertEqual(len(rules), 2)
         self.assertNotIn("acme/other", json.dumps(rules))
-        self.call(self.render.cmd_github_grants, profiles / "g-y.yaml", "agentplane=acme/agentplane other=acme/other")
+        self.call(self.render.cmd_github_grants, profiles / "g-y.yaml", "trellis=acme/trellis other=acme/other")
         self.call(self.render.cmd_github_grants, PROFILES / "pi-web.yaml", "")
         self.dies(self.render.cmd_github_grants, profiles / "g-x.yaml", self.REPOS,
                   match=r"^profile g-x grants git on other, which isn't in GITHUB_REPOS")
         self.dies(self.render.cmd_github_grants, PROFILES / "pi-lead.yaml", "",
-                  match="grants git on agentplane, which isn't in GITHUB_REPOS")
-        for bad in ("agentplane", "agentplane=acme", "agentplane=acme/", "Agentplane=acme/x", "a=-acme/x",
+                  match="grants git on trellis, which isn't in GITHUB_REPOS")
+        for bad in ("trellis", "trellis=acme", "trellis=acme/", "Trellis=acme/x", "a=-acme/x",
                     "a=acme/x/y", "a=acme/..", "a=acme/.", "a=ac me/x", "a=acme/x a=acme/y", "a=acme/x;rm",
                     "a=acme/" + "x" * 101):
             with self.subTest(repos=bad):
@@ -950,7 +950,7 @@ class StatusJson(RenderCase):
         # ADR 0032: the owner, and the grants of the agent's profile
         self.assertEqual((out["agents"][0]["owner"], out["agents"][0]["grants"]),
                          ("operator", {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
-                                       "git": {"agentplane": "merge"}, "notify": True}))
+                                       "git": {"trellis": "merge"}, "notify": True}))
         self.assertIsNone(out["agents"][2]["owner"])
         self.assertIn("pi-dev", out["profiles"])
         self.assertEqual((out["killed"], out["killed_since"]), (False, None))
@@ -1070,14 +1070,14 @@ class NotifyBody(unittest.TestCase):
                               input=data, capture_output=True)
 
     def test_body(self):
-        p = self.body("  issue ap-1: merged\n\tabc..def\x1b]52;c;evil\x07 \x1b[31mred\u009b \u00e9\n\n".encode())
+        p = self.body("  issue tr-1: merged\n\tabc..def\x1b]52;c;evil\x07 \x1b[31mred\u009b \u00e9\n\n".encode())
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(p.stdout.endswith(b"\n"))
-        self.assertEqual(p.stdout.count(b"\n"), 1)      # one line: agentctl sends the key line before it
+        self.assertEqual(p.stdout.count(b"\n"), 1)      # one line: trellis sends the key line before it
         out = json.loads(p.stdout)
         self.assertEqual(list(out), ["chat_id", "text"])
         self.assertEqual(out["chat_id"], 123456789)
-        self.assertEqual(out["text"], "issue ap-1: merged\n\tabc..def]52;c;evil [31mred \u00e9")
+        self.assertEqual(out["text"], "issue tr-1: merged\n\tabc..def]52;c;evil [31mred \u00e9")
 
     def test_refusals(self):
         for data, match in ((b"", "empty"), (b" \n\x1b\x07\t", "empty"), (b"\xff\xfe", "UTF-8"),
@@ -1094,16 +1094,16 @@ class NotifyBody(unittest.TestCase):
 
 
 class GitHubToken(unittest.TestCase):
-    """render.py github-request and github-creds (agentctl github-token, ADR 0032 step 4), through the CLI."""
+    """render.py github-request and github-creds (trellis github-token, ADR 0032 step 4), through the CLI."""
 
     def run_cmd(self, *args, stdin=""):
         return subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), *args],
                               input=stdin, capture_output=True, text=True)
 
     def test_request(self):
-        p = self.run_cmd("github-request", "agentplane=Acme/agentplane tools=acme/tools t2=acme/tools")
+        p = self.run_cmd("github-request", "trellis=Acme/trellis tools=acme/tools t2=acme/tools")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout), {"repositories": ["agentplane", "tools"], "permissions": {
+        self.assertEqual(json.loads(p.stdout), {"repositories": ["tools", "trellis"], "permissions": {
             "contents": "write", "pull_requests": "write", "metadata": "read"}})
         for repos, match in (("", "empty"), ("a=acme/x b=other/y", "several owners"), ("a=acme", "GITHUB_REPOS")):
             with self.subTest(repos=repos):
@@ -1144,7 +1144,7 @@ class Cli(unittest.TestCase):
 
     def test_refusal_via_cli(self):
         # A RenderError from any command: one line on stderr, exit 1, nothing on stdout, no traceback.
-        tmp = Path(tempfile.mkdtemp(prefix="ap-test-"))
+        tmp = Path(tempfile.mkdtemp(prefix="tr-test-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         bad = tmp / "bad.yaml"
         bad.write_text("kind: pi\ngrant: {}\n")

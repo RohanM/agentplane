@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). ADR 0032's policy: owners, grants and
-# limits, checked for `agentctl --as <agent> <command>`, the broker's calls on an agent's behalf. Without
+# trellis library, sourced by bin/trellis (never run directly). ADR 0032's policy: owners, grants and
+# limits, checked for `trellis --as <agent> <command>`, the broker's calls on an agent's behalf. Without
 # --as the caller is the operator, who is never refused.
 
 AS=""   # the calling agent (--as), or empty for the operator
@@ -38,7 +38,7 @@ children() {
 }
 
 # refuse MESSAGE: a policy refusal, exit 3, so that the broker can tell it from a failure.
-refuse() { echo "agentctl: refused: $*" >&2; exit 3; }
+refuse() { echo "trellis: refused: $*" >&2; exit 3; }
 
 AS_PROFILE="" AS_SPAWN_MAX=0 AS_NOTIFY=false AS_SPAWN=() AS_CONTROL=()
 
@@ -50,11 +50,11 @@ as_command() {
     spawn|run|status|destroy|bundle-in|bundle-out|notify) ;;
     *) refuse "$cmd isn't allowed with --as (only spawn, run, status, destroy, bundle-in, bundle-out, notify)" ;;
   esac
-  if killed; then refuse "the kill switch is set (agentctl kill-all, since $(killed_since))"; fi
+  if killed; then refuse "the kill switch is set (trellis kill-all, since $(killed_since))"; fi
   local dir=$AGENTS_DIR/$AS
   [[ -e "$dir/token" && -r "$dir/profile" ]] || refuse "no such agent: $AS"
   AS_PROFILE=$(<"$dir/profile")
-  [[ "$AS_PROFILE" =~ $NAME_RE && -f "$AP_OPT/profiles/$AS_PROFILE.yaml" ]] \
+  [[ "$AS_PROFILE" =~ $NAME_RE && -f "$TR_OPT/profiles/$AS_PROFILE.yaml" ]] \
     || refuse "the profile of $AS ($AS_PROFILE) isn't installed"
   if as_doomed "$AS"; then refuse "$AS is being destroyed, or an agent that owns it is"; fi
   load_profile "$AS_PROFILE"
@@ -63,7 +63,7 @@ as_command() {
   read -ra AS_CONTROL <<<"${P[control]}"   # read: no pathname expansion of a trailing *
   case "$cmd" in
     spawn)      as_spawn "$@" ;;
-    status)     [[ "$*" == --json ]] || die "usage: agentctl --as <agent> status --json"; status_json ;;
+    status)     [[ "$*" == --json ]] || die "usage: trellis --as <agent> status --json"; status_json ;;
     run)        as_control "${1:-}"; cmd_run "$@" ;;
     destroy)    as_control "${1:-}"; cmd_destroy "$@" ;;
     bundle-in)  as_control "${1:-}" self; cmd_bundle_in "$@" ;;
@@ -111,23 +111,23 @@ as_control() {
   if [[ "${2:-}" == self && "$t" == "$AS" ]] || as_owns "$t"; then return 0; fi
   as_named "$t" || refuse "$AS doesn't control $t (an agent controls what it owns, and what its control grants name)"
   prof=$(cat "$AGENTS_DIR/$t/profile" 2>/dev/null) || prof=""
-  [[ "$prof" =~ $NAME_RE && -f "$AP_OPT/profiles/$prof.yaml" ]] || refuse "$t has no installed profile to check $AS's control grant against"
-  why=$(render dominates "$AP_OPT/profiles/$AS_PROFILE.yaml" "$AP_OPT/profiles/$prof.yaml" 2>&1) \
+  [[ "$prof" =~ $NAME_RE && -f "$TR_OPT/profiles/$prof.yaml" ]] || refuse "$t has no installed profile to check $AS's control grant against"
+  why=$(render dominates "$TR_OPT/profiles/$AS_PROFILE.yaml" "$TR_OPT/profiles/$prof.yaml" 2>&1) \
     || refuse "$AS's control grant names $t, but ${why#render: } (ADR 0032)"
 }
 
-# spawn_lock: one --as spawn at a time, from its counts until agentctl exits, so two can't both pass
+# spawn_lock: one --as spawn at a time, from its counts until trellis exits, so two can't both pass
 # spawn_max or MAX_AGENTS. Taken before any agent lock; the operator's spawns don't take it.
 spawn_lock() {
-  local fd f=$AP_HOME/spawn.lock
+  local fd f=$TR_HOME/spawn.lock
   exec {fd}>>"$f" || die "can't open the lock file $f"
-  flock -w 300 "$fd" || die "another agent's spawn has held $f for 5 minutes; see: ps -u agentplane -f"
+  flock -w 300 "$fd" || die "another agent's spawn has held $f for 5 minutes; see: ps -u trellis -f"
 }
 
 # as_spawn PROFILE SUFFIX: spawn <caller>-<suffix> from a profile in the caller's grants.spawn, owned by the
 # caller. stdout: the new agent's name alone; everything else goes to stderr.
 as_spawn() {
-  [[ $# -eq 2 ]] || die "usage: agentctl --as <agent> spawn <profile> <suffix>"
+  [[ $# -eq 2 ]] || die "usage: trellis --as <agent> spawn <profile> <suffix>"
   local profile=$1 name=$AS-$2 c now list=() live
   local -a kids
   valid_name "$profile"
@@ -145,7 +145,7 @@ as_spawn() {
   fi
   load_site
   [[ "${MAX_AGENTS:-}" =~ ^[1-9][0-9]{0,2}$ ]] \
-    || die "MAX_AGENTS in $AP_ETC/site.env must be a number from 1 to 999 (see site.example/site.env)"
+    || die "MAX_AGENTS in $TR_ETC/site.env must be a number from 1 to 999 (see site.example/site.env)"
   live=$(find "$AGENTS_DIR" -mindepth 2 -maxdepth 2 -name profile | wc -l)
   (( live < MAX_AGENTS )) || refuse "the host has $live live agents, and MAX_AGENTS (site.env) is $MAX_AGENTS"
   OWNER=$AS

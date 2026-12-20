@@ -1,14 +1,14 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). The emergency stop: kill-all and resume (ADR 0023).
+# trellis library, sourced by bin/trellis (never run directly). The emergency stop: kill-all and resume (ADR 0023).
 
 # ---------------------------------------------------------------- kill switch
 # The kill switch is a file. While it exists:
 #   - the gateway config is gateway/deny-all.yaml (no listeners for agents), whatever renders it;
 #   - spawn, recreate and `up gateway` are refused; reload installs the deny-all config.
-# kill-all sets it, and only `agentctl resume` removes it. It survives reboots and gateway restarts, and
-# nothing in it comes from an agent: it lives in agentplane's home, which no container mounts.
-KILL_MARKER=$AP_HOME/killed
-DENY_ALL_CONFIG=$AP_OPT/gateway/deny-all.yaml
+# kill-all sets it, and only `trellis resume` removes it. It survives reboots and gateway restarts, and
+# nothing in it comes from an agent: it lives in trellis's home, which no container mounts.
+KILL_MARKER=$TR_HOME/killed
+DENY_ALL_CONFIG=$TR_OPT/gateway/deny-all.yaml
 
 killed() { [[ -e "$KILL_MARKER" ]]; }
 
@@ -21,23 +21,23 @@ killed_since() {
 # kill_banner: one block for status and ps, only while the kill switch is set.
 kill_banner() {
   killed || return 0
-  echo "*** KILLED since $(killed_since) (agentctl kill-all): agents stopped, gateway down with a deny-all config."
-  echo "*** spawn, recreate and up gateway are refused. To lift it: agentctl resume"
+  echo "*** KILLED since $(killed_since) (trellis kill-all): agents stopped, gateway down with a deny-all config."
+  echo "*** spawn, recreate and up gateway are refused. To lift it: trellis resume"
   echo
 }
 
 # refuse_if_killed WHAT: die while the kill switch is set.
 refuse_if_killed() {
   killed || return 0
-  die "the kill switch is set (agentctl kill-all, since $(killed_since)): $1 refused until: agentctl resume"
+  die "the kill switch is set (trellis kill-all, since $(killed_since)): $1 refused until: trellis resume"
 }
 
 # kill_targets: names of the running containers kill-all stops (every agent, and the gateway). Fails if
 # docker can't be asked. Every docker and systemctl call in kill-all has a timeout: a hung daemon must not
 # stop it from getting to the next step.
 kill_targets() {
-  timeout 15 docker ps --filter label=agentplane.role=agent --format '{{.Names}}' || return 1
-  timeout 15 docker ps --filter 'name=^ap-gateway$' --format '{{.Names}}' || return 1
+  timeout 15 docker ps --filter label=trellis.role=agent --format '{{.Names}}' || return 1
+  timeout 15 docker ps --filter 'name=^tr-gateway$' --format '{{.Names}}' || return 1
 }
 
 # kill_agent_names: every agent name kill-all can find, from three places that don't depend on each other
@@ -45,18 +45,18 @@ kill_targets() {
 kill_agent_names() {
   local d
   for d in "$AGENTS_DIR"/*/; do [[ -d "$d" ]] && basename "$d"; done
-  { docker ps -a --filter label=agentplane.role=agent --format '{{.Names}}' 2>/dev/null || true; } \
+  { docker ps -a --filter label=trellis.role=agent --format '{{.Names}}' 2>/dev/null || true; } \
     | sed -n 's/^\(zc\|pi\)-//p'
-  { systemctl list-units --all --plain --no-legend 'agentplane-agent@*' 'agentplane-pi@*' 2>/dev/null || true; } \
-    | awk '{print $1}' | sed -n 's/^agentplane-\(agent\|pi\)@\(.*\)\.service$/\2/p'
+  { systemctl list-units --all --plain --no-legend 'trellis-agent@*' 'trellis-pi@*' 2>/dev/null || true; } \
+    | awk '{print $1}' | sed -n 's/^trellis-\(agent\|pi\)@\(.*\)\.service$/\2/p'
 }
 
 # unit_live UNIT: the unit is enabled, or in any state but inactive (active, activating, auto-restart,
 # failed, deactivating).
 unit_live() {
   local a
-  systemctl is-enabled --quiet "agentplane-$1.service" 2>/dev/null && return 0
-  a=$(systemctl is-active "agentplane-$1.service" 2>/dev/null || true)
+  systemctl is-enabled --quiet "trellis-$1.service" 2>/dev/null && return 0
+  a=$(systemctl is-active "trellis-$1.service" 2>/dev/null || true)
   [[ -n "$a" && "$a" != inactive ]]
 }
 
@@ -71,7 +71,7 @@ unit_live() {
 # It never takes the gateway-config lock (gw_lock): it must not wait on a hung command. A command holding
 # it re-checks the switch after installing a config (kill_switch_wins), and spawn/recreate before starting.
 cmd_kill_all() {
-  [[ $# -eq 0 ]] || die "usage: agentctl kill-all"
+  [[ $# -eq 0 ]] || die "usage: trellis kill-all"
   local failed=() tmp
   tmp_dir; tmp=$TMP_DIR
 
@@ -108,13 +108,13 @@ cmd_kill_all() {
   fi
 
   # 4. Disable and stop the units, all at once: the same `sudo -n systemctl disable --now` as svc_disable,
-  # which host/sudoers.d/agentplane allows as it is. The unit's ExecStop gives docker stop 20s at most.
+  # which host/sudoers.d/trellis allows as it is. The unit's ExecStop gives docker stop 20s at most.
   local names=() n k units=() u
   mapfile -t names < <(kill_agent_names | sort -u)
   for n in "${names[@]}"; do
     [[ -n "$n" ]] || continue
     if [[ ! "$n" =~ $NAME_RE ]]; then
-      failed+=("agent '$n': not a valid name, so agentctl can't stop its unit; stop it by hand")
+      failed+=("agent '$n': not a valid name, so trellis can't stop its unit; stop it by hand")
       continue
     fi
     for k in agent pi; do unit_live "$k@$n" && units+=("$k@$n"); done
@@ -122,15 +122,15 @@ cmd_kill_all() {
   unit_live gateway && units+=(gateway)
   local -A job=()
   for u in "${units[@]}"; do
-    timeout 60 sudo -n /usr/bin/systemctl disable --now "agentplane-$u.service" >"$tmp/$u.log" 2>&1 &
+    timeout 60 sudo -n /usr/bin/systemctl disable --now "trellis-$u.service" >"$tmp/$u.log" 2>&1 &
     job[$u]=$!
   done
   local disabled=()
   for u in "${units[@]}"; do
     if wait "${job[$u]}"; then
-      disabled+=("agentplane-$u")
+      disabled+=("trellis-$u")
     else
-      failed+=("unit agentplane-$u.service didn't stop: $(tail -n 1 "$tmp/$u.log")")
+      failed+=("unit trellis-$u.service didn't stop: $(tail -n 1 "$tmp/$u.log")")
     fi
   done
   if (( ${#disabled[@]} )); then say "units disabled and stopped: ${disabled[*]}"; else say "no unit to stop"; fi
@@ -152,15 +152,15 @@ cmd_kill_all() {
   for n in "${still[@]}"; do failed+=("container $n is still running: $(grep -m1 -F "$n" "$tmp/kill.err" || true)"); done
   local a
   for u in "${units[@]}"; do
-    a=$(systemctl is-active "agentplane-$u.service" 2>/dev/null || true)
-    case "$a" in active|activating|reloading|deactivating) failed+=("unit agentplane-$u.service is $a") ;; esac
+    a=$(systemctl is-active "trellis-$u.service" 2>/dev/null || true)
+    case "$a" in active|activating|reloading|deactivating) failed+=("unit trellis-$u.service is $a") ;; esac
   done
 
   # Record which agents were stopped, for resume to list (the first kill-all's time stays).
   if killed; then
     local -A seen=()
     for n in "${targets[@]}" "${disabled[@]}"; do
-      [[ "$n" =~ ^(zc-|pi-|agentplane-agent@|agentplane-pi@)(.+)$ ]] && seen[${BASH_REMATCH[2]}]=1
+      [[ "$n" =~ ^(zc-|pi-|trellis-agent@|trellis-pi@)(.+)$ ]] && seen[${BASH_REMATCH[2]}]=1
     done
     for n in "${!seen[@]}"; do
       grep -qxF "stopped=$n" "$KILL_MARKER" || printf 'stopped=%s\n' "$n" >>"$KILL_MARKER"
@@ -168,26 +168,26 @@ cmd_kill_all() {
   fi
 
   if (( ${#failed[@]} )); then
-    echo "agentctl: kill-all: NOT everything is confirmed stopped:" >&2
+    echo "trellis: kill-all: NOT everything is confirmed stopped:" >&2
     printf '  - %s\n' "${failed[@]}" >&2
-    echo "agentctl: rerun agentctl kill-all; if that fails too, as root: systemctl stop 'agentplane-agent@*' 'agentplane-pi@*' agentplane-gateway; then docker kill what still runs" >&2
+    echo "trellis: rerun trellis kill-all; if that fails too, as root: systemctl stop 'trellis-agent@*' 'trellis-pi@*' trellis-gateway; then docker kill what still runs" >&2
     exit 1
   fi
   say "KILLED: no agent or gateway container is running, and the gateway's config is deny-all."
-  say "spawn, recreate and up gateway are refused until: agentctl resume"
+  say "spawn, recreate and up gateway are refused until: trellis resume"
 }
 
 # resume: lift the kill switch and start the gateway with its normal config. Agents stay stopped: start
-# each one deliberately with `agentctl recreate <agent>`.
+# each one deliberately with `trellis recreate <agent>`.
 RESUMING=0
 resume_failed() {
   (( RESUMING )) || return 0
-  echo "agentctl: the kill switch is lifted, but the gateway didn't start (see above). Agents are still" \
-       "stopped. Fix the cause, then: agentctl up gateway" >&2
+  echo "trellis: the kill switch is lifted, but the gateway didn't start (see above). Agents are still" \
+       "stopped. Fix the cause, then: trellis up gateway" >&2
 }
 
 cmd_resume() {
-  [[ $# -eq 0 ]] || die "usage: agentctl resume"
+  [[ $# -eq 0 ]] || die "usage: trellis resume"
   if ! killed; then
     say "the kill switch isn't set; nothing to resume"
     return 0
@@ -199,10 +199,10 @@ cmd_resume() {
   # token, a git grant GITHUB_REPOS doesn't map) leave every agent in, and are passed on.
   local warnings
   warnings=$(render_normal_gateway_config 2>&1 >/dev/null) \
-    || { printf '%s\n' "$warnings" >&2; die "the gateway config doesn't render (above); still killed. Fix it, then rerun: agentctl resume"; }
+    || { printf '%s\n' "$warnings" >&2; die "the gateway config doesn't render (above); still killed. Fix it, then rerun: trellis resume"; }
   [[ -z "$warnings" ]] || printf '%s\n' "$warnings" >&2
   if grep -q '^render: skipping ' <<<"$warnings"; then
-    die "the gateway config would leave out an agent (above); still killed. Fix it or destroy it, then rerun: agentctl resume"
+    die "the gateway config would leave out an agent (above); still killed. Fix it or destroy it, then rerun: trellis resume"
   fi
   local since stopped=() n
   since=$(killed_since)
@@ -216,6 +216,6 @@ cmd_resume() {
   for n in "${stopped[@]}"; do [[ -e "$AGENTS_DIR/$n/token" ]] && left+=("$n"); done
   if (( ${#left[@]} )); then
     say "agents stay stopped. Start each one deliberately:"
-    printf '  agentctl recreate %s\n' "${left[@]}"
+    printf '  trellis recreate %s\n' "${left[@]}"
   fi
 }

@@ -1,20 +1,20 @@
 [Unit]
-Description=agentplane agent %i
+Description=trellis agent %i
 # Wants=, not Requires=, on the gateway (ADR 0016): starting an agent pulls in the gateway, but stopping
 # or recreating the gateway leaves the agent running (its calls fail until the gateway is back).
-After=docker.service agentplane-firewall.service agentplane-gateway.service
+After=docker.service trellis-firewall.service trellis-gateway.service
 # Requires=, not Wants=, on the firewall (ADR 0024): if it fails to apply, this unit doesn't start
 # (fail closed). Before every start, the check (as root: the + prefix) confirms the rules are still in
-# place. Re-apply the rules with `systemctl reload agentplane-firewall`: a restart or stop of the
+# place. Re-apply the rules with `systemctl reload trellis-firewall`: a restart or stop of the
 # firewall unit restarts or stops this unit too.
-Requires=docker.service agentplane-firewall.service
-Wants=agentplane-gateway.service
+Requires=docker.service trellis-firewall.service
+Wants=trellis-gateway.service
 
 [Service]
 Type=simple
-User=agentplane
-# Created by `agentctl spawn`; supervised here.
-ExecStartPre=+/opt/agentplane/host/firewall/web-firewall.sh --check
+User=trellis
+# Created by `trellis spawn`; supervised here.
+ExecStartPre=+/opt/trellis/host/firewall/web-firewall.sh --check
 ExecStart=/usr/bin/docker start -a zc-%i
 ExecStop=/usr/bin/docker stop -t 20 zc-%i
 Restart=on-failure

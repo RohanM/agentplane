@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""agentplane renderer: profile YAML -> agent config (ZeroClaw or pi) and gateway key lists.
+"""trellis renderer: profile YAML -> agent config (ZeroClaw or pi) and gateway key lists.
 
-Called by agentctl as `python3 -I /opt/agentplane/bin/render.py <command> ...`. It writes to stdout and
+Called by trellis as `python3 -I /opt/trellis/bin/render.py <command> ...`. It writes to stdout and
 never touches Docker. Every value it substitutes is checked against a strict pattern first, so the
 templates need no quoting or escaping.
 
-  profile        <profile.yaml>                        shell assignments for agentctl (NETWORK=... etc.)
+  profile        <profile.yaml>                        shell assignments for trellis (NETWORK=... etc.)
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
   pi-mcp         <profile.yaml> <token-file>          pi's mcp.json: the broker's tools, with a grant (kind: pi)
   gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id> <claude-token: yes|no>
                  <net-mcp-subnet> <github-repos>
-  notify-body    <telegram-id>                         Telegram sendMessage JSON for agentctl notify (text on stdin)
+  notify-body    <telegram-id>                         Telegram sendMessage JSON for trellis notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
-  status-json    <profiles-dir> <killed-since|->       agentctl status --json (states on stdin; ADR 0028)
+  status-json    <profiles-dir> <killed-since|->       trellis status --json (states on stdin; ADR 0028)
   dominates      <profile.yaml> <other-profile.yaml>   exit 0 if the first holds at least the second's power (ADR 0032)
-  github-request <github-repos>                        the body of agentctl github-token's request to GitHub
+  github-request <github-repos>                        the body of trellis github-token's request to GitHub
   github-creds                                         GitHub's answer (stdin) -> the token and git's Basic value
   github-grants  <profile.yaml> <github-repos>         exit 0 if GITHUB_REPOS maps every repo the profile's git grant names
 """
@@ -41,7 +41,7 @@ TELEGRAM_ID_RE = re.compile(r"^[1-9][0-9]{4,19}$")
 # Agent Skills names (ADR 0033): lowercase letters and digits, single hyphens inside; at most 64 (checked apart).
 SKILL_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PRICE_RE = re.compile(r"^(0|[1-9][0-9]{0,3})(\.[0-9]{1,6})?$")
-# Model prices (ADR 0015), next to the gateway template: /opt/agentplane/gateway/model-catalog.json.
+# Model prices (ADR 0015), next to the gateway template: /opt/trellis/gateway/model-catalog.json.
 CATALOG = Path(__file__).resolve().parent.parent / "gateway" / "model-catalog.json"
 # The pi skill library (ADR 0033), baked into the pi image: a skill is a directory with a SKILL.md.
 SKILLS = Path(__file__).resolve().parent.parent / "images" / "pi" / "skills"
@@ -58,27 +58,27 @@ OPTIONAL_RATE_FIELDS = ("cacheWrite",)
 # crates/agentgateway/src/http/authorization.rs; McpAuthorizationSet::validate in src/mcp/rbac.rs). So the
 # list always holds this never-matching allow rule: no rules from profiles means deny-all, never allow-all.
 MCP_DENY_ALL = ["false"]
-# The broker (ADR 0032): every agent may list and call its tools; agentctl decides what each call may do. It
-# listens on the host's address on the ap-mcp bridge (bin/broker.py listen_addr), port BROKER_PORT, which
+# The broker (ADR 0032): every agent may list and call its tools; trellis decides what each call may do. It
+# listens on the host's address on the tr-mcp bridge (bin/broker.py listen_addr), port BROKER_PORT, which
 # host/firewall/web-firewall.sh opens to that bridge alone.
 BROKER_RULE = 'mcp.tool.target == "broker"'
 BROKER_PORT = 3100
 # pi's MCP client (pi 1.10.0, docs/mcp.md in its npm package): a pi agent whose grants the broker serves gets
-# the broker's tools as direct tools (mcp__agentplane__spawn, ...), through the gateway's MCP listener, its
+# the broker's tools as direct tools (mcp__trellis__spawn, ...), through the gateway's MCP listener, its
 # gateway token as the bearer key. timeout: pi's default is 60 s per request; an --as spawn may wait 5 minutes
 # for the spawn lock and then build, so it matches the gateway's requestTimeout for the broker (900 s).
 PI_MCP_SERVER = {"url": "http://gateway:3000/mcp", "exposure": "direct", "timeout": 900}
-# agentctl notify (ADR 0029): the gateway's notify route accepts exactly {"chat_id": <the site's ID>, "text":
-# <1..4096 characters>}. agentctl sends at most NOTIFY_MAX_BYTES of UTF-8, control characters removed.
+# trellis notify (ADR 0029): the gateway's notify route accepts exactly {"chat_id": <the site's ID>, "text":
+# <1..4096 characters>}. trellis sends at most NOTIFY_MAX_BYTES of UTF-8, control characters removed.
 NOTIFY_MAX_BYTES = 2000
 # The ID is compared as a number in the gateway's CEL rule: keep it inside a double's exact integers.
 NOTIFY_ID_MAX = 2 ** 53
 # ADR 0034: the gateway sets Authorization on the claude-* route from the operator's Claude token, which
-# agentctl mounts at this path when the token file exists. render.py never reads the token.
+# trellis mounts at this path when the token file exists. render.py never reads the token.
 CLAUDE_AUTH = {"key": {"value": {"file": "/run/secrets/claude_oauth_token"},
                        "location": {"header": {"name": "authorization", "prefix": "Bearer "}}}}
 # ADR 0032 step 4: the gateway's GitHub listener (:4200). GITHUB_REPOS in the site config maps the short names
-# grants.git uses to GitHub's owner/repo, space-separated: "agentplane=RohanM/agentplane". GitHub's own name rules.
+# grants.git uses to GitHub's owner/repo, space-separated: "trellis=RohanM/trellis". GitHub's own name rules.
 GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 # What each git level allows on a repo, on top of the levels before it (GIT_LEVELS): (method, path, query).
@@ -105,7 +105,7 @@ GITHUB_ACCESS = {
 # One rule per agent and repo: its key, no dot segment (/. or /.. ending a segment: GitHub could resolve them
 # into another repo's path), and one of the requests its level allows.
 GITHUB_RULE = 'apiKey.user == "{name}" && !request.path.matches("/[.][.]?(/|$)") && ({alts})'
-# The installation token agentctl github-token asks for: the App's permissions (ADR 0032), for the mapped
+# The installation token trellis github-token asks for: the App's permissions (ADR 0032), for the mapped
 # repos only, even if the App was given more.
 GITHUB_PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
 # Since late 2026 GitHub sends longer tokens (390 characters seen) with "-" and "."; none of these characters
@@ -194,11 +194,11 @@ def name_list(value, pattern, what):
 
 
 def load_grants(p, where):
-    """ADR 0032: what an agent may do outside its sandbox, through agentctl --as. Absent: nothing."""
+    """ADR 0032: what an agent may do outside its sandbox, through trellis --as. Absent: nothing."""
     g = section(p, "grants", where)
     for key, what in (("message", "messages"), ("triggers", "triggers")):
         if key in g:
-            raise RenderError(f"{where}: grants.{key} needs agentplane's {what}, which aren't built yet (ADR 0032)")
+            raise RenderError(f"{where}: grants.{key} needs trellis's {what}, which aren't built yet (ADR 0032)")
     spawn = name_list(g.get("spawn"), NAME_RE, f"{where}: grants.spawn")
     spawn_max = g.get("spawn_max")
     if spawn and (isinstance(spawn_max, bool) or not isinstance(spawn_max, int) or not 1 <= spawn_max <= 100):
@@ -346,7 +346,7 @@ def load_profile(path, _spawned_by=()):
 
     grants = load_grants(p, where)
     if grants["git"] and kind != "pi":
-        # agentctl gives an agent with a git grant gh's and git's settings and the gateway's CA, at a mount
+        # trellis gives an agent with a git grant gh's and git's settings and the gateway's CA, at a mount
         # point the pi image makes (ADR 0032 step 4).
         raise RenderError(f"{where}: grants.git needs kind pi (gh and the gateway's CA mount point are in the pi image)")
     loaded = {
@@ -356,7 +356,7 @@ def load_profile(path, _spawned_by=()):
         "telegram": channel == "telegram", "skills": skills, "subagents": subagents, "grants": grants,
     }
     # The no-escalation rule, checked here, statically (ADR 0032): every profile in grants.spawn exists and
-    # holds no more power than this one, and no profile can reach itself through spawn lists. So agentctl
+    # holds no more power than this one, and no profile can reach itself through spawn lists. So trellis
     # --as only checks that a profile is in the caller's list: spawn takes no overrides.
     chain = _spawned_by + (path.stem,)
     for t in loaded["grants"]["spawn"]:
@@ -375,7 +375,7 @@ def load_profile(path, _spawned_by=()):
 def cmd_profile(path):
     p = load_profile(path)
     g = p["grants"]
-    # Values are already pattern-checked; agentctl reads these lines into P.
+    # Values are already pattern-checked; trellis reads these lines into P.
     print(f"P_KIND={p['kind']}\nP_NETWORK={p['network']}\nP_MEMORY={p['memory']}\nP_PIDS={p['pids']}\nP_MODEL={p['model']}\n"
           f"P_CLAUDE_MODEL={p['claude_model']}\nP_SKILLS={' '.join(p['skills'])}\nP_SUBAGENTS={p['subagents'] or ''}\n"
           f"P_SPAWN={' '.join(g['spawn'])}\nP_SPAWN_MAX={g['spawn_max']}\nP_CONTROL={' '.join(g['control'])}\n"
@@ -383,7 +383,7 @@ def cmd_profile(path):
 
 
 def cmd_dominates(path, other):
-    """agentctl --as: a control grant reaches only an agent whose profile the caller's dominates (ADR 0032)."""
+    """trellis --as: a control grant reaches only an agent whose profile the caller's dominates (ADR 0032)."""
     more = escalations(load_profile(path), load_profile(other))
     if more:
         raise RenderError(f"profile {Path(other).stem} holds more power than {Path(path).stem} on: {', '.join(more)}")
@@ -447,7 +447,7 @@ def cmd_pi_mcp(profile_path, token_file):
     # values can't trigger.
     servers = {}
     if broker_grants(p["grants"]):
-        servers["agentplane"] = {**PI_MCP_SERVER, "headers": {"Authorization": f"Bearer {read_token(token_file)}"}}
+        servers["trellis"] = {**PI_MCP_SERVER, "headers": {"Authorization": f"Bearer {read_token(token_file)}"}}
     sys.stdout.write(json.dumps({"mcpServers": servers}, indent=2) + "\n")
 
 
@@ -464,7 +464,7 @@ def warn(msg):
 
 
 def skip(msg):
-    """An agent left off the gateway. Its own prefix: agentctl resume refuses on these lines alone."""
+    """An agent left off the gateway. Its own prefix: trellis resume refuses on these lines alone."""
     print(f"render: skipping {msg}", file=sys.stderr)
 
 
@@ -482,7 +482,7 @@ def agent_entry(d, profiles_dir):
     except OSError as e:
         skip(f"{d}: {e}; its key is left off the gateway")
         return None
-    left = f"its key is left off the gateway (fix it, or: agentctl destroy {d.name})"
+    left = f"its key is left off the gateway (fix it, or: trellis destroy {d.name})"
     if not NAME_RE.match(d.name):
         skip(f"{d}: not a valid agent name; its key is left off the gateway (remove it by hand)")
         return None
@@ -513,7 +513,7 @@ def notify_chat_id(telegram_id):
 
 def broker_url(subnet):
     """The broker's MCP URL, from the site's NET_MCP_SUBNET: the subnet's first address, which Docker gives the
-    bridge (install.sh creates ap-mcp with --subnet alone). bin/broker.py binds the same address."""
+    bridge (install.sh creates tr-mcp with --subnet alone). bin/broker.py binds the same address."""
     try:
         net = ipaddress.IPv4Network(subnet)
     except ValueError:
@@ -561,7 +561,7 @@ def unmapped_message(missing):
 
 
 def cmd_github_grants(path, github_repos_text):
-    """agentctl spawn and recreate, install.sh: refuse a profile whose git grant names a repo GITHUB_REPOS doesn't
+    """trellis spawn and recreate, install.sh: refuse a profile whose git grant names a repo GITHUB_REPOS doesn't
     map. (The gateway render only warns about one, for the agents already running.)"""
     missing = unmapped_repos(load_profile(path), github_repos(github_repos_text))
     if missing:
@@ -575,13 +575,13 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
     # agent's token in both forms clients send: gh's `token <t>`, and git's Basic base64(x-access-token:<t>).
     repos = github_repos(github_repos_text)
     github_keys, github_rules = [], ["false"]   # never matches: no grants is deny-all, not allow-all (ADR 0024)
-    # claude_token: yes if agentctl gives the gateway the operator's Claude token (ADR 0034). Without it,
+    # claude_token: yes if trellis gives the gateway the operator's Claude token (ADR 0034). Without it,
     # no key may use claude-* (fail closed for Claude only; the gateway would refuse a missing file).
     if claude_token not in ("yes", "no"):
         raise RenderError(f"claude-token must be yes or no, not {claude_token!r}")
     claude, no_claude = claude_token == "yes", []
-    # agentctl's own key for the notify listener (ADR 0029): only agentctl holds it, no agent does.
-    notify_keys = [{"key": read_token(notify_key_file), "metadata": {"user": "agentctl-notify"}}]
+    # trellis's own key for the notify listener (ADR 0029): only trellis holds it, no agent does.
+    notify_keys = [{"key": read_token(notify_key_file), "metadata": {"user": "trellis-notify"}}]
     chat_id = notify_chat_id(telegram_id)
     try:
         dirs = sorted(Path(agents_dir).iterdir())
@@ -630,10 +630,10 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
         raise RenderError("agents " + ", ".join(k["metadata"]["user"] for k in telegram_keys) + " all have the "
                           "Telegram channel, but they share one bot, so each could read the others' messages "
                           "(ADR 0024). Keep one and destroy the others "
-                          "(agentctl destroy <name> [--keep-workspace]).")
+                          "(trellis destroy <name> [--keep-workspace]).")
     if no_claude:
         warn(f"no Claude token for the gateway: agents {', '.join(no_claude)} are left off the claude-* route "
-             "until it's stored (bin/claude-token) and the gateway restarted (agentctl up gateway)")
+             "until it's stored (bin/claude-token) and the gateway restarted (trellis up gateway)")
     lines = Path(template).read_text().splitlines(keepends=True)
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
@@ -653,7 +653,7 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
 
 
 def cmd_github_request(github_repos_text):
-    """agentctl github-token: the body of POST /app/installations/<id>/access_tokens. The token is limited to the
+    """trellis github-token: the body of POST /app/installations/<id>/access_tokens. The token is limited to the
     mapped repos (names within the installation's account, so they share one owner) and GITHUB_PERMISSIONS."""
     repos = github_repos(github_repos_text)
     owners = {full.split("/")[0].lower() for full in repos.values()}
@@ -667,7 +667,7 @@ def cmd_github_request(github_repos_text):
 
 
 def cmd_github_creds():
-    """agentctl github-token: GitHub's answer on stdin -> two lines, the installation token (the gateway's REST
+    """trellis github-token: GitHub's answer on stdin -> two lines, the installation token (the gateway's REST
     credential) and base64(x-access-token:<token>) (git's Basic credential). Refuses anything but a token."""
     raw = sys.stdin.read(1 << 20)
     try:
@@ -692,7 +692,7 @@ def cmd_github_creds():
 
 
 def cmd_notify_body(telegram_id):
-    """agentctl notify (ADR 0029): stdin -> {"chat_id": ID, "text": TEXT} as one line of JSON. The text must be
+    """trellis notify (ADR 0029): stdin -> {"chat_id": ID, "text": TEXT} as one line of JSON. The text must be
     UTF-8, at most NOTIFY_MAX_BYTES; control characters other than newline and tab are removed (Telegram shows
     plain text: no parse_mode is ever sent, and the gateway refuses one)."""
     chat_id = notify_chat_id(telegram_id)
@@ -887,7 +887,7 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
             if not u["priced"]:
                 notes.add("+? some calls had no price (model missing from gateway/model-catalog.json?)")
             if u["errors"]:
-                notes.add("! calls that failed today (e.g. 429 budget exceeded): agentctl logs gateway")
+                notes.add("! calls that failed today (e.g. 429 budget exceeded): trellis logs gateway")
             row = (name, kind, state, cpu, mem, fmt_tokens(u["ctx"]) if u["ctx"] is not None else "-",
                    fmt_tokens(u["in"]) + cached, fmt_tokens(u["out"]), cost, budget,
                    (fmt_ago((now - u["last"]).total_seconds()) if u["last"] else "-")
@@ -911,8 +911,8 @@ def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
 
 
 def cmd_status_json(profiles_dir, killed_since):
-    """agentctl status --json (ADR 0028): the stack's state for scripts, one JSON object on stdout.
-    stdin, tab-separated, from agentctl: `service NAME UNIT_STATE` and
+    """trellis status --json (ADR 0028): the stack's state for scripts, one JSON object on stdout.
+    stdin, tab-separated, from trellis: `service NAME UNIT_STATE` and
     `agent NAME KIND PROFILE COMPLETE UNIT_STATE CONTAINER RUNNING OWNER` (PROFILE `-` if unknown; RUNNING
     true, false or absent; OWNER an agent or `operator`). killed_since: the kill switch's time, or `-` when
     it isn't set. The contract (schema 1) is in ADR 0028: fields may be added, never renamed or removed."""

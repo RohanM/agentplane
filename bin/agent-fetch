@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # agent-fetch: bring an agent's commits back into your own clone, quarantined (ADR 0020).
-# Run by the human, as yourself, inside your own repo (not as root, not as agentplane):
+# Run by the human, as yourself, inside your own repo (not as root, not as trellis):
 #
-#   bin/agent-fetch <agent> <repo> [base]           sudo -u agentplane agentctl bundle-out <agent> <repo>
+#   bin/agent-fetch <agent> <repo> [base]           sudo -u trellis trellis bundle-out <agent> <repo>
 #   bin/agent-fetch --file <bundle> <agent> [base]  a bundle you already saved
 #
 # The agent's branches land in refs/agents/<agent>/<branch>, never in refs/heads, and the commits each
@@ -58,13 +58,13 @@ if [[ -n "$file" ]]; then
   (( $(stat -c %s "$file") <= max )) || die "$file is over $MAX_MB MiB (AGENT_FETCH_MAX_MB)"
   cp -- "$file" "$b"
 else
-  say "sudo -u agentplane agentctl bundle-out $agent $repo"
+  say "sudo -u trellis trellis bundle-out $agent $repo"
   set +o pipefail
-  sudo -u agentplane agentctl bundle-out "$agent" "$repo" | head -c $((max + 1)) >"$b"
+  sudo -u trellis trellis bundle-out "$agent" "$repo" | head -c $((max + 1)) >"$b"
   rc=("${PIPESTATUS[@]}")
   set -o pipefail
   (( $(stat -c %s "$b") <= max )) || die "the bundle is over $MAX_MB MiB (AGENT_FETCH_MAX_MB); not fetched"
-  (( rc[0] == 0 )) || die "agentctl bundle-out failed"
+  (( rc[0] == 0 )) || die "trellis bundle-out failed"
 fi
 [[ -s "$b" ]] || die "empty bundle"
 

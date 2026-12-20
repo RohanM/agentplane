@@ -1,4 +1,4 @@
-"""Shared helpers for the agentplane test suite (ADR 0022). stdlib + PyYAML only; never needs docker or sudo."""
+"""Shared helpers for the trellis test suite (ADR 0022). stdlib + PyYAML only; never needs docker or sudo."""
 import contextlib
 import importlib.util
 import io
@@ -19,12 +19,12 @@ PROFILES = REPO / "profiles"
 # A PATH with the stubs first and only the system directories after them, so a real docker, sudo or claude
 # elsewhere on the caller's PATH can never be reached.
 STUB_PATH = f"{STUBS}:/usr/bin:/bin"
-# Scratch space for files nothing is run from: AP_TEST_DATA_TMPDIR, else TMPDIR. In an agent's container
+# Scratch space for files nothing is run from: TR_TEST_DATA_TMPDIR, else TMPDIR. In an agent's container
 # /tmp is a noexec tmpfs, so tests/run.sh points TMPDIR at tmp/scratch on the (slower) workspace disk and
-# leaves /tmp here: the busiest directories (agentctl's state and the stub call logs) go to memory, while
+# leaves /tmp here: the busiest directories (trellis's state and the stub call logs) go to memory, while
 # copies of scripts that get run stay in TMPDIR. Never put a script or hook in a data directory, also not
 # one a test checks is NOT run: noexec would make that pass.
-DATA_TMPDIR = os.environ.get("AP_TEST_DATA_TMPDIR") or None
+DATA_TMPDIR = os.environ.get("TR_TEST_DATA_TMPDIR") or None
 
 
 def data_mkdtemp(prefix):
@@ -57,7 +57,7 @@ class RenderCase(unittest.TestCase):
         cls.render = load_render()
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-test-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def call(self, fn, *args, stdin=None):
@@ -136,11 +136,11 @@ def run_pty(argv, env, stdin_tty=True, stdout_tty=True, feed=None, timeout=20, c
     return p.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
 
-# ---------------------------------------------------------------- agentctl under stubs
+# ---------------------------------------------------------------- trellis under stubs
 
-# The hard-coded paths at the top of bin/agentctl, replaced in the test copy (never made overridable:
-# agentctl runs through sudo, and must not be pointable at other code).
-AGENTCTL_PATHS = ("AP_OPT", "AP_HOME", "AP_ETC", "AP_LOG")
+# The hard-coded paths at the top of bin/trellis, replaced in the test copy (never made overridable:
+# trellis runs through sudo, and must not be pointable at other code).
+TRELLIS_PATHS = ("TR_OPT", "TR_HOME", "TR_ETC", "TR_LOG")
 
 SITE_ENV = """TELEGRAM_USER_ID=123456789
 NET_WEB_SUBNET=172.30.10.0/24
@@ -149,10 +149,10 @@ NET_MCP_SUBNET=172.30.30.0/24
 NET_EGRESS_SUBNET=172.30.40.0/24
 NET_WEB_DYNAMIC_RANGE=172.30.10.128/25
 NET_SEALED_DYNAMIC_RANGE=172.30.20.128/25
-AP_WEB_GATEWAY_IP=172.30.10.2
-AP_WEB_RESOLVER_IP=172.30.10.3
-AP_SEALED_GATEWAY_IP=172.30.20.2
-GITHUB_REPOS="agentplane=acme/agentplane"
+TR_WEB_GATEWAY_IP=172.30.10.2
+TR_WEB_RESOLVER_IP=172.30.10.3
+TR_SEALED_GATEWAY_IP=172.30.20.2
+GITHUB_REPOS="trellis=acme/trellis"
 """
 
 
@@ -172,24 +172,24 @@ class Call:
         return f"Call({self.seq}, {self.argv!r})"
 
 
-class AgentctlEnv:
-    """A private copy of the tree with agentctl's paths pointed into a temporary directory, run with stub
+class TrellisEnv:
+    """A private copy of the tree with trellis's paths pointed into a temporary directory, run with stub
     docker, systemctl, sudo, id and sleep on PATH. Nothing outside its two temporary directories is touched."""
 
     def __init__(self):
         # The tree that runs (opt) in TMPDIR, everything else in the data directory (see DATA_TMPDIR).
-        self.root = data_mkdtemp("ap-agentctl-")
-        self.opt_root = Path(tempfile.mkdtemp(prefix="ap-agentctl-opt-"))
+        self.root = data_mkdtemp("tr-trellis-")
+        self.opt_root = Path(tempfile.mkdtemp(prefix="tr-trellis-opt-"))
         self.opt, self.home = self.opt_root / "opt", self.root / "home"
         self.etc, self.log, self.state = self.root / "etc", self.root / "log", self.root / "stub"
         shutil.copytree(REPO, self.opt, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", "tmp", "site", "tests", "docs", "__pycache__"))
-        ctl = self.opt / "bin" / "agentctl"
+        ctl = self.opt / "bin" / "trellis"
         text = ctl.read_text()
-        for var, path in zip(AGENTCTL_PATHS, (self.opt, self.home, self.etc, self.log)):
+        for var, path in zip(TRELLIS_PATHS, (self.opt, self.home, self.etc, self.log)):
             text, n = re.subn(rf"^{var}=/\S+$", f"{var}={path}", text, flags=re.M)
             if n != 1:
-                raise AssertionError(f"bin/agentctl: expected one {var}=/... line, found {n}")
+                raise AssertionError(f"bin/trellis: expected one {var}=/... line, found {n}")
         ctl.write_text(text)
         for d in (self.home / "agents", self.log, self.state, self.etc / "secrets" / "claude"):
             d.mkdir(parents=True, exist_ok=True)
@@ -226,16 +226,16 @@ class AgentctlEnv:
         return e
 
     def run(self, *args, stdin=b"", user=None, check=None):
-        """agentctl ARGS; returns CompletedProcess (text). check=True/False asserts success/failure."""
+        """trellis ARGS; returns CompletedProcess (text). check=True/False asserts success/failure."""
         extra = {"STUB_USER": user} if user else {}
-        p = subprocess.run([str(self.opt / "bin" / "agentctl"), *args], input=stdin, env=self.env(**extra),
+        p = subprocess.run([str(self.opt / "bin" / "trellis"), *args], input=stdin, env=self.env(**extra),
                            capture_output=True, timeout=60)
         p.stdout, p.stderr = p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
         self._collect_tokens()
         if check is True and p.returncode != 0:
-            raise AssertionError(f"agentctl {' '.join(args)} failed ({p.returncode}):\n{p.stdout}{p.stderr}")
+            raise AssertionError(f"trellis {' '.join(args)} failed ({p.returncode}):\n{p.stdout}{p.stderr}")
         if check is False and p.returncode == 0:
-            raise AssertionError(f"agentctl {' '.join(args)} succeeded, expected a refusal:\n{p.stdout}")
+            raise AssertionError(f"trellis {' '.join(args)} succeeded, expected a refusal:\n{p.stdout}")
         return p
 
     def _collect_tokens(self):

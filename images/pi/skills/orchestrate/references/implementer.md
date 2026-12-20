@@ -12,7 +12,7 @@ How to work:
    read its CLAUDE.md or AGENTS.md, and the documents they tell you to read: they are the rules for this repo.
 2. Create the branch `{{BRANCH}}` from `{{BASE}}` (git switch -c {{BRANCH}}) and commit your work there, in
    small commits. Never push, and never rewrite a commit once made.
-3. Run the checks the repo's rules name (for agentplane: tests/run.sh). Fix failures your change causes.
+3. Run the checks the repo's rules name (for trellis: tests/run.sh). Fix failures your change causes.
 4. Finish with a short summary, at most 40 lines: what changed (with commit ids), the results of the checks,
    and anything you couldn't verify (marked TODO, with how to verify it).
 

@@ -1,9 +1,9 @@
-# pi agent image (ADR 0012). Built by agentctl with build args from versions.env:
+# pi agent image (ADR 0012). Built by trellis with build args from versions.env:
 #   docker build --build-arg NODE_IMAGE --build-arg PI_VERSION --build-arg CLAUDE_CODE_VERSION \
 #     --build-arg CLAUDE_CODE_SHA256 --build-arg AGENTGATEWAY_VERSION --build-arg AGENTGATEWAY_ASSET \
 #     --build-arg AGENTGATEWAY_SHA256 --build-arg GH_VERSION --build-arg GH_ASSET --build-arg GH_SHA256 \
-#     -t agentplane/pi:<ver> .
-# Holds no secrets. agentctl mounts the agent's models.json (the gateway URL and the agent's gateway
+#     -t trellis/pi:<ver> .
+# Holds no secrets. trellis mounts the agent's models.json (the gateway URL and the agent's gateway
 # token) read-only into the state directory at run time. CLAUDE_CODE_OAUTH_TOKEN below is a placeholder:
 # the gateway replaces it with the operator's token on the claude-* route (ADR 0034).
 #
@@ -24,15 +24,15 @@ ARG AGENTGATEWAY_SHA256
 ARG GH_VERSION
 ARG GH_ASSET
 ARG GH_SHA256
-# Tools for the agent's shell. tmux holds the interactive session (agentctl attach); tini reaps.
-# shellcheck and python3-yaml: so an agent can run agentplane's own checks (ADR 0021).
-# /etc/agentplane/gateway-ca is where agentctl mounts the gateway's CA for agents with a git grant (ADR 0032).
+# Tools for the agent's shell. tmux holds the interactive session (trellis attach); tini reaps.
+# shellcheck and python3-yaml: so an agent can run trellis's own checks (ADR 0021).
+# /etc/trellis/gateway-ca is where trellis mounts the gateway's CA for agents with a git grant (ADR 0032).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git python3 ripgrep fd-find jq curl less procps tini tmux \
       shellcheck python3-yaml \
  && rm -rf /var/lib/apt/lists/* \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
- && mkdir -p /etc/agentplane/gateway-ca
+ && mkdir -p /etc/trellis/gateway-ca
 # agentgateway, only for `agw-validate` (agentgateway --validate-only on a rendered gateway config, with
 # dummy secrets). It never runs as a gateway here: the agent holds no secrets and its network is unchanged.
 RUN curl -fsSLo /tmp/agentgateway \
@@ -41,7 +41,7 @@ RUN curl -fsSLo /tmp/agentgateway \
  && install -m 0755 /tmp/agentgateway /usr/local/bin/agentgateway \
  && rm /tmp/agentgateway \
  && test "$(agentgateway --version | jq -r .version)" = "${AGENTGATEWAY_VERSION#v}"
-# gh: GitHub's REST API through the gateway's GitHub listener (GH_HOST, GH_ENTERPRISE_TOKEN: agentctl sets them
+# gh: GitHub's REST API through the gateway's GitHub listener (GH_HOST, GH_ENTERPRISE_TOKEN: trellis sets them
 # for agents with a git grant). The release's tarball, checked against its published checksum.
 RUN curl -fsSLo /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/${GH_VERSION}/${GH_ASSET}" \
  && echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - \
@@ -59,20 +59,20 @@ RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
  && cc=node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude \
  && echo "${CLAUDE_CODE_SHA256}  $cc" | sha256sum -c - \
  && test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 $cc --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)"
-COPY tmux.conf /etc/agentplane/tmux.conf
+COPY tmux.conf /etc/trellis/tmux.conf
 # The skill library (ADR 0033), root-owned and on the read-only rootfs. Profiles choose skills by name;
-# agentplane-pi passes each as --skill.
-COPY skills /opt/agentplane/skills
-# Every pi agent's standard set (agentplane-pi): pstack, vendored by bin/vendor-pstack, with the pi adapter
+# trellis-pi passes each as --skill.
+COPY skills /opt/trellis/skills
+# Every pi agent's standard set (trellis-pi): pstack, vendored by bin/vendor-pstack, with the pi adapter
 # its skills are pointed at; the subagent tool's agents; and pi's own subagent extension, patched to start
-# subagents through agentplane-pi. A patch that no longer applies (a pi upgrade) fails the build.
-COPY pstack /opt/agentplane/pstack
-COPY pstack-pi.md /opt/agentplane/pstack/docs/harness/pi.md
-COPY subagents /opt/agentplane/subagents
+# subagents through trellis-pi. A patch that no longer applies (a pi upgrade) fails the build.
+COPY pstack /opt/trellis/pstack
+COPY pstack-pi.md /opt/trellis/pstack/docs/harness/pi.md
+COPY subagents /opt/trellis/subagents
 COPY subagent.patch /tmp/subagent.patch
 RUN git -C /opt/pi/node_modules/@earendil-works/pi-coding-agent/examples/extensions/subagent apply -p1 /tmp/subagent.patch \
  && rm /tmp/subagent.patch
-COPY --chmod=0755 agentplane-pi pi-session pi-loop agw-validate /usr/local/bin/
+COPY --chmod=0755 trellis-pi pi-session pi-loop agw-validate /usr/local/bin/
 RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
  && mkdir -p /workspace && chown pi:pi /workspace
 # PI_OFFLINE: no startup calls to pi.dev (version check, model catalog refresh). The rootfs is
@@ -81,8 +81,8 @@ RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
 # subscription client and sends the OAuth anthropic-beta value; Anthropic accepts no request with it.
 ENV PATH=/opt/pi/node_modules/.bin:$PATH \
     PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 \
-    CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-agentplane-placeholder-not-a-token \
-    PI_CODING_AGENT_DIR=/home/pi/.pi/agent AGENTPLANE_SUBAGENTS_DIR=/opt/agentplane/subagents \
+    CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-trellis-placeholder-not-a-token \
+    PI_CODING_AGENT_DIR=/home/pi/.pi/agent TRELLIS_SUBAGENTS_DIR=/opt/trellis/subagents \
     NPM_CONFIG_UPDATE_NOTIFIER=false GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 GH_TELEMETRY=0 \
     GH_PROMPT_DISABLED=1 \
     TERM=xterm-256color

@@ -1,53 +1,53 @@
 #!/usr/bin/env bash
-# agentctl: the only interface to the agentplane stack.
-# Runs as the `agentplane` user, which has docker access. Humans call it via:
-#   sudo -u agentplane agentctl <command>
+# trellis: the only interface to the trellis stack.
+# Runs as the `trellis` user, which has docker access. Humans call it via:
+#   sudo -u trellis trellis <command>
 # It accepts only fixed subcommands and validated names. Never pass free-form args to docker.
 set -euo pipefail
 
-AP_OPT=/opt/agentplane
-AP_HOME=/var/lib/agentplane
-AP_ETC=/etc/agentplane
-AP_LOG=/var/log/agentplane
-SECRETS=$AP_ETC/secrets
-GW_DIR=$AP_HOME/gateway
-DNS_LOG=$AP_LOG/dns
+TR_OPT=/opt/trellis
+TR_HOME=/var/lib/trellis
+TR_ETC=/etc/trellis
+TR_LOG=/var/log/trellis
+SECRETS=$TR_ETC/secrets
+GW_DIR=$TR_HOME/gateway
+DNS_LOG=$TR_LOG/dns
 # shellcheck source=SCRIPTDIR/../versions.env
-source "$AP_OPT/versions.env"
+source "$TR_OPT/versions.env"
 
-die() { echo "agentctl: $*" >&2; exit 1; }
-say() { echo "agentctl: $*"; }
-[[ "$(id -un)" == agentplane ]] || die "run as agentplane: sudo -u agentplane agentctl $*"
+die() { echo "trellis: $*" >&2; exit 1; }
+say() { echo "trellis: $*"; }
+[[ "$(id -un)" == trellis ]] || die "run as trellis: sudo -u trellis trellis $*"
 
-# The rest of agentctl lives in root-owned library files next to it (installed under $AP_OPT/lib).
-# shellcheck source=SCRIPTDIR/../lib/agentctl/common.sh
-source "$AP_OPT/lib/agentctl/common.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/gateway.sh
-source "$AP_OPT/lib/agentctl/gateway.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/resolver.sh
-source "$AP_OPT/lib/agentctl/resolver.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/agents.sh
-source "$AP_OPT/lib/agentctl/agents.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/lifecycle.sh
-source "$AP_OPT/lib/agentctl/lifecycle.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/workspace.sh
-source "$AP_OPT/lib/agentctl/workspace.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/bundle.sh
-source "$AP_OPT/lib/agentctl/bundle.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/commands.sh
-source "$AP_OPT/lib/agentctl/commands.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/killswitch.sh
-source "$AP_OPT/lib/agentctl/killswitch.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/notify.sh
-source "$AP_OPT/lib/agentctl/notify.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/policy.sh
-source "$AP_OPT/lib/agentctl/policy.sh"
-# shellcheck source=SCRIPTDIR/../lib/agentctl/github.sh
-source "$AP_OPT/lib/agentctl/github.sh"
+# The rest of trellis lives in root-owned library files next to it (installed under $TR_OPT/lib).
+# shellcheck source=SCRIPTDIR/../lib/trellis/common.sh
+source "$TR_OPT/lib/trellis/common.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/gateway.sh
+source "$TR_OPT/lib/trellis/gateway.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/resolver.sh
+source "$TR_OPT/lib/trellis/resolver.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/agents.sh
+source "$TR_OPT/lib/trellis/agents.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/lifecycle.sh
+source "$TR_OPT/lib/trellis/lifecycle.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/workspace.sh
+source "$TR_OPT/lib/trellis/workspace.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/bundle.sh
+source "$TR_OPT/lib/trellis/bundle.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/commands.sh
+source "$TR_OPT/lib/trellis/commands.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/killswitch.sh
+source "$TR_OPT/lib/trellis/killswitch.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/notify.sh
+source "$TR_OPT/lib/trellis/notify.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/policy.sh
+source "$TR_OPT/lib/trellis/policy.sh"
+# shellcheck source=SCRIPTDIR/../lib/trellis/github.sh
+source "$TR_OPT/lib/trellis/github.sh"
 
 usage() {
   cat <<'EOF'
-usage: agentctl [--as <agent>] <command> [args]
+usage: trellis [--as <agent>] <command> [args]
   --as <agent>                 on an agent's behalf (the broker, ADR 0032): only spawn <profile> <suffix>,
                                run, status --json, destroy, bundle-in, bundle-out and notify, as its grants
                                allow; a refusal exits 3. spawn names the agent <agent>-<suffix>, owned by it
@@ -77,7 +77,7 @@ usage: agentctl [--as <agent>] <command> [args]
   notify < message             send a short plain-text message (stdin, at most 2000 bytes) to the operator's
                                Telegram chat, through the gateway (ADR 0029)
   github-token                 give the gateway a new GitHub App installation token (an hour's), for agents'
-                               git grants (ADR 0032); run every 30 minutes by agentplane-github-token.timer
+                               git grants (ADR 0032); run every 30 minutes by trellis-github-token.timer
 EOF
 }
 

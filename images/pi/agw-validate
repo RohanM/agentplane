@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # agw-validate CONFIG: check a rendered gateway config with the pinned agentgateway (--validate-only),
-# offline, without any real secret (ADR 0021). For agents testing agentplane in the sandbox; also works on
+# offline, without any real secret (ADR 0021). For agents testing trellis in the sandbox; also works on
 # any machine with `agentgateway` on PATH.
 #
 # The real gateway reads provider keys from /run/secrets/<name>, the GitHub token from /tmp/github/<name>,
@@ -10,7 +10,7 @@
 # throwaway certificate for /data/tls), and runs agentgateway with dummy values in an otherwise empty
 # environment.
 # Render a config first, e.g. (an empty agents directory gives no agent keys):
-#   mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes 172.30.30.0/24 agentplane=owner/agentplane >/tmp/gw.yaml
+#   mkdir -p /tmp/agents && printf %064d 0 >/tmp/agents/notify_key && python3 bin/render.py gateway gateway/config.template.yaml /tmp/agents profiles /tmp/agents/notify_key 123456789 yes 172.30.30.0/24 trellis=owner/trellis >/tmp/gw.yaml
 #   agw-validate /tmp/gw.yaml
 set -euo pipefail
 if [[ $# -ne 1 ]]; then

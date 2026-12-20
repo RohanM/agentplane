@@ -1,8 +1,8 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). Agent lifecycle: spawn, recreate (ADR 0019), destroy.
+# trellis library, sourced by bin/trellis (never run directly). Agent lifecycle: spawn, recreate (ADR 0019), destroy.
 
-# agent_lock NAME: take the agent's lock, held until this agentctl exits, or refuse at once if another
-# agentctl holds it. spawn, recreate and destroy take it before they look at the agent's files, so two of
+# agent_lock NAME: take the agent's lock, held until this trellis exits, or refuse at once if another
+# trellis holds it. spawn, recreate and destroy take it before they look at the agent's files, so two of
 # them can't interleave on one agent (two spawns of one name could leave the first agent registered with the
 # second's key). destroy also takes the lock of each agent it cascades to, and an --as spawn the caller's
 # (ADR 0032). The lock file sits beside the agent's directory, which destroy removes (a lock on a deleted
@@ -11,7 +11,7 @@
 agent_lock() {
   local fd f=$AGENTS_DIR/.$1.lock
   exec {fd}>>"$f" || die "can't open the lock file $f"
-  flock -n "$fd" || die "another agentctl command (spawn, recreate or destroy) is working on agent $1; retry when it has finished"
+  flock -n "$fd" || die "another trellis command (spawn, recreate or destroy) is working on agent $1; retry when it has finished"
 }
 
 SPAWNING=""
@@ -21,11 +21,11 @@ spawn_failed() {
   [[ -n "$SPAWNING" ]] || return 0
   local registered=""
   [[ -e "$AGENTS_DIR/$SPAWNING/token" ]] && registered=" Its gateway key may be registered; destroy revokes it."
-  echo "agentctl: spawn of $SPAWNING failed part-way; clean up with: agentctl destroy $SPAWNING.$registered" >&2
+  echo "trellis: spawn of $SPAWNING failed part-way; clean up with: trellis destroy $SPAWNING.$registered" >&2
 }
 
 cmd_spawn() {
-  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl spawn <profile> [name]"
+  [[ $# -ge 1 && $# -le 2 ]] || die "usage: trellis spawn <profile> [name]"
   local profile=$1 name=${2:-$1}
   valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
   refuse_if_killed spawn
@@ -41,9 +41,9 @@ cmd_spawn() {
     || refuse "$name is left from an earlier agent (a kept workspace or a failed spawn): destroy it first if you own it; only the operator's spawn reuses it"
   for k in zeroclaw pi; do
     c=$(agent_container "$name" "$k")
-    ! docker container inspect "$c" >/dev/null 2>&1 || die "container $c already exists (agentctl destroy $name)"
+    ! docker container inspect "$c" >/dev/null 2>&1 || die "container $c already exists (trellis destroy $name)"
   done
-  gateway_running || die "the gateway isn't running (agentctl up gateway)"
+  gateway_running || die "the gateway isn't running (trellis up gateway)"
   local net=() resolv
   agent_network
   agent_image
@@ -85,19 +85,19 @@ recreate_cleanup() {
   local dir=$AGENTS_DIR/$RECREATING
   rm -f "$dir/config.toml.new" "$dir/models.json.new" "$dir/mcp.json.new" "$dir/resolv.conf.new"
   (( RECREATE_STOPPED )) || return 0
-  echo "agentctl: recreate of $RECREATING failed after stopping it: the agent is down, and its old" \
+  echo "trellis: recreate of $RECREATING failed after stopping it: the agent is down, and its old" \
        "container may be gone. Workspace, state and gateway token are kept. Fix the cause above, then" \
-       "rerun: agentctl recreate $RECREATING" >&2
+       "rerun: trellis recreate $RECREATING" >&2
 }
 
 cmd_recreate() {
-  [[ $# -eq 1 ]] || die "usage: agentctl recreate <agent>"
+  [[ $# -eq 1 ]] || die "usage: trellis recreate <agent>"
   local name=$1
   valid_name "$name"; reserved_name "$name"
   refuse_if_killed recreate
   agent_lock "$name"
   local dir=$AGENTS_DIR/$name profile
-  [[ -e "$dir/token" ]] || die "no such agent: $name (create it with agentctl spawn)"
+  [[ -e "$dir/token" ]] || die "no such agent: $name (create it with trellis spawn)"
   local s
   for s in workspace state; do [[ -d "$dir/$s" ]] || die "$dir/$s is missing; destroy and spawn $name instead"; done
   [[ -r "$dir/profile" ]] || die "$dir/profile is missing; destroy and spawn $name instead"
@@ -127,9 +127,9 @@ cmd_recreate() {
   gw_lock   # the comparison and the apply see the same config (review F8)
   if ! cmp -s <(render_gateway_config) "$GW_DIR/config.yaml"; then
     apply_gateway_config
-    say "gateway config re-applied: it differed from the installed one (this agent's model, budget or Claude"         "setting, or any other pending profile change, as agentctl reload would apply)"
+    say "gateway config re-applied: it differed from the installed one (this agent's model, budget or Claude"         "setting, or any other pending profile change, as trellis reload would apply)"
   fi
-  gateway_running || say "warning: the gateway isn't running; $name can't reach models until: agentctl up gateway"
+  gateway_running || say "warning: the gateway isn't running; $name can't reach models until: trellis up gateway"
 
   local unit
   unit=$(agent_unit "$name" "${P[kind]}")
@@ -152,15 +152,15 @@ destroy_failed() {
   [[ -n "$DESTROYING" ]] || return 0
   local dir=$AGENTS_DIR/$DESTROYING
   [[ -e "$dir/token" ]] || mv -f "$dir/token.revoking" "$dir/token" 2>/dev/null || true
-  echo "agentctl: destroy of $DESTROYING stopped before its gateway key was confirmed revoked: the gateway may" \
+  echo "trellis: destroy of $DESTROYING stopped before its gateway key was confirmed revoked: the gateway may" \
        "still accept it. The agent is stopped and its files are kept, token included. Fix the cause above," \
-       "then rerun: agentctl destroy $DESTROYING (or agentctl kill-all to shut the gateway now)" >&2
+       "then rerun: trellis destroy $DESTROYING (or trellis kill-all to shut the gateway now)" >&2
 }
 
 # destroy <name>: the agent and, depth-first, every agent it owns (ADR 0032), children before their owner.
 # --keep-workspace keeps only the named agent's workspace.
 cmd_destroy() {
-  [[ $# -ge 1 && $# -le 2 ]] || die "usage: agentctl destroy <name> [--keep-workspace]"
+  [[ $# -ge 1 && $# -le 2 ]] || die "usage: trellis destroy <name> [--keep-workspace]"
   local name=$1 keep=0 n
   case "${2:-}" in "") ;; --keep-workspace) keep=1 ;; *) die "unknown option: $2" ;; esac
   valid_name "$name"; reserved_name "$name"
@@ -217,7 +217,7 @@ destroy_one() {
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do
     [[ -d "$dir/$s" ]] || continue
-    # Still agentplane's if a spawn failed before handing it to uid 10001: remove it directly.
+    # Still trellis's if a spawn failed before handing it to uid 10001: remove it directly.
     if [[ -O "$dir/$s" ]]; then rm -rf -- "${dir:?}/$s"; else wipe+=("$s"); fi
   done
   if (( ${#wipe[@]} )); then

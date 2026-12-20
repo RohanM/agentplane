@@ -1,10 +1,10 @@
-# pstack in pi (agentplane)
+# pstack in pi (trellis)
 
-pstack skills use Cursor names. In an agentplane pi agent, read this file once per session, then map each
-Cursor name in a skill with the tables below. `<pstack>` is `/opt/agentplane/pstack`, which holds `skills/`,
+pstack skills use Cursor names. In an trellis pi agent, read this file once per session, then map each
+Cursor name in a skill with the tables below. `<pstack>` is `/opt/trellis/pstack`, which holds `skills/`,
 `docs/`, `agents/` and `README.md` (read-only). If a Cursor field has no row, drop it and say so.
 
-You run in a sandbox: one container, no Cursor, no IDE, often headless (`agentctl run`, nobody watching).
+You run in a sandbox: one container, no Cursor, no IDE, often headless (`trellis run`, nobody watching).
 Work autonomously. When a skill says to ask the user, decide yourself, say what you decided, and go on.
 
 ## Tools

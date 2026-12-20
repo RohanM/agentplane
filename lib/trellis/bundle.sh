@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). Git in and out of an agent's /workspace
+# trellis library, sourced by bin/trellis (never run directly). Git in and out of an agent's /workspace
 # as bundles (ADR 0020): bundle-in, bundle-out. Uses running_agent from workspace.sh.
 
 # Both commands run git inside the agent's own container (docker exec, as its uid 10001, under gVisor),
@@ -16,7 +16,7 @@
 # shellcheck disable=SC2016  # a fixed script for sh -c: its $variables expand inside the container
 BUNDLE_IN_SH='set -eu
 agent=$2 dest=/workspace/$1 created=
-tmp=$(mktemp /workspace/.agentplane-bundle-in.XXXXXX)
+tmp=$(mktemp /workspace/.trellis-bundle-in.XXXXXX)
 # `git bundle verify` always prints "<file> is okay"; keep its output for failures only.
 verify() { out=$(git -C "$dest" bundle verify --quiet "$tmp" 2>&1) || { printf "%s\n" "$out" >&2; exit 3; }; }
 cleanup() { rc=$?; rm -f "$tmp"; if [ "$rc" -ne 0 ] && [ -n "$created" ]; then rm -rf "$dest"; fi; }
@@ -48,7 +48,7 @@ done
 git -C "$dest" symbolic-ref HEAD "refs/heads/$branch"
 git -C "$dest" reset -q --hard
 git -C "$dest" config user.name "$agent"
-git -C "$dest" config user.email "$agent@agentplane.invalid"
+git -C "$dest" config user.email "$agent@trellis.invalid"
 echo "cloned into $dest, on $branch; branches:"
 git -C "$dest" for-each-ref --format="  %(refname:short) %(objectname:short)" refs/heads/'
 
@@ -63,8 +63,8 @@ fi
 git -C "$dest" bundle create -q - --branches'
 
 cmd_bundle_in() {
-  [[ $# -eq 2 ]] || die "usage: agentctl bundle-in <agent> <repo> < repo.bundle"
-  [[ ! -t 0 ]] || die "give the bundle on stdin: git bundle create - main | agentctl bundle-in $1 $2"
+  [[ $# -eq 2 ]] || die "usage: trellis bundle-in <agent> <repo> < repo.bundle"
+  [[ ! -t 0 ]] || die "give the bundle on stdin: git bundle create - main | trellis bundle-in $1 $2"
   valid_name "$2"
   local c; c=$(running_agent "$1")
   docker exec -i "$c" sh -c "$BUNDLE_IN_SH" sh "$2" "$1" \
@@ -72,11 +72,11 @@ cmd_bundle_in() {
 }
 
 cmd_bundle_out() {
-  [[ $# -eq 2 ]] || die "usage: agentctl bundle-out <agent> <repo> > repo.bundle"
-  [[ ! -t 1 ]] || die "redirect the bundle to a file: agentctl bundle-out $1 $2 > repo.bundle"
+  [[ $# -eq 2 ]] || die "usage: trellis bundle-out <agent> <repo> > repo.bundle"
+  [[ ! -t 1 ]] || die "redirect the bundle to a file: trellis bundle-out $1 $2 > repo.bundle"
   valid_name "$2"
   local c; c=$(running_agent "$1")
   docker exec "$c" sh -c "$BUNDLE_OUT_SH" sh "$2" </dev/null \
     || die "bundle-out from $c:/workspace/$2 failed (see above)"
-  echo "agentctl: untrusted agent output: fetch it with bin/agent-fetch, into refs/agents/$1/* (ADR 0020)" >&2
+  echo "trellis: untrusted agent output: fetch it with bin/agent-fetch, into refs/agents/$1/* (ADR 0020)" >&2
 }

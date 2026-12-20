@@ -8,7 +8,7 @@ current directory.
       wait until GitHub reports it mergeable (its required checks passed), then merge it with `sha` = SHA, so
       GitHub refuses if the branch moved after the review
 
-git is plain `git push https://github.com/...` (agentctl's git config sends it to the gateway); GitHub's API is
+git is plain `git push https://github.com/...` (trellis's git config sends it to the gateway); GitHub's API is
 `gh api` REST only (the gateway refuses GraphQL). Never a force push. Hooks are off for the push.
 merge is idempotent: run it again after exit 3 and it picks up the same pull request.
 

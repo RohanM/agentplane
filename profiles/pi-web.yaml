@@ -1,8 +1,8 @@
 # Profile: pi coding agent (ADR 0012), fully autonomous (ADR 0011), with guarded internet egress.
-# No channel: drive it with `agentctl attach <agent>` (tmux + pi's terminal UI) or
-# `agentctl run <agent> < task.md` (one-shot). pi's config is rendered by bin/render.py (models.json).
+# No channel: drive it with `trellis attach <agent>` (tmux + pi's terminal UI) or
+# `trellis run <agent> < task.md` (one-shot). pi's config is rendered by bin/render.py (models.json).
 kind: pi
-network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+network: web               # tr-web: egress allowed; LAN/host/metadata firewalled; DNS logged
 memory: 1g
 pids: 512                  # node + tmux + the agent's own tools
 models:                    # pi's built-in OpenCode Go provider, base URL pointed at the gateway

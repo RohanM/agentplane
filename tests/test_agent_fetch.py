@@ -15,7 +15,7 @@ class AgentFetch(unittest.TestCase):
     def setUp(self):
         if os.geteuid() == 0:
             self.skipTest("agent-fetch refuses to run as root")
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-fetch-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-fetch-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / "stub").mkdir()
         self.env = {"PATH": STUB_PATH, "HOME": str(self.tmp), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
@@ -108,7 +108,7 @@ class AgentFetch(unittest.TestCase):
         self.git(self.ag, "commit", "-q", "-m", "big")
         b = self.bundle("--branches")
         self.refused(self.fetch("--file", str(b), "dev1", env={"AGENT_FETCH_MAX_MB": "1"}), "over 1 MiB")
-        # from agentctl (sudo stubbed): the stream is cut off at the cap, and refused
+        # from trellis (sudo stubbed): the stream is cut off at the cap, and refused
         self.refused(self.fetch("dev1", "repo", env={"AGENT_FETCH_MAX_MB": "1", "STUB_SUDO_STDOUT": str(b)}),
                      "over 1 MiB")
         for bad in ("0", "x", "-1", "1000000"):
@@ -116,13 +116,13 @@ class AgentFetch(unittest.TestCase):
                 self.refused(self.fetch("--file", str(b), "dev1", env={"AGENT_FETCH_MAX_MB": bad}),
                              "AGENT_FETCH_MAX_MB")
 
-    def test_via_agentctl(self):
+    def test_via_trellis(self):
         b = self.bundle("--branches")
         p = self.fetch("dev1", "repo", env={"STUB_SUDO_STDOUT": str(b)})
         self.assertEqual(p.returncode, 0, p.stderr)
         calls = sorted((self.tmp / "stub" / "calls").glob("*.argv"))
         self.assertEqual([c.read_bytes().split(b"\0")[:-1] for c in calls],
-                         [[b"sudo", b"-u", b"agentplane", b"agentctl", b"bundle-out", b"dev1", b"repo"]])
+                         [[b"sudo", b"-u", b"trellis", b"trellis", b"bundle-out", b"dev1", b"repo"]])
         self.assertIn("refs/agents/dev1/main", self.refs(self.op, "refs/agents"))
         p = self.fetch("dev2", "repo", env={"STUB_SUDO_STDOUT": str(b), "STUB_SUDO_RC": "1"})
         self.assertEqual(p.returncode, 1)

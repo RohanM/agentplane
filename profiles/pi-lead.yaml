@@ -1,10 +1,10 @@
 # Profile: the first spawner (ADR 0032). A pi agent on Claude, as pi-claude, that runs a task through
 # children it spawns: an implementer (pi-dev) and a Claude reviewer (pi-claude), ADR 0030. The operator drives
-# it with `agentctl run <agent> < issue.md`; its children are named <agent>-<suffix>, owned by it, and are
+# it with `trellis run <agent> < issue.md`; its children are named <agent>-<suffix>, owned by it, and are
 # destroyed with it. It must dominate every profile in grants.spawn (render.py checks it), so its limits and
 # budget are at least pi-claude's.
 kind: pi
-network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+network: web               # tr-web: egress allowed; LAN/host/metadata firewalled; DNS logged
 memory: 2g
 pids: 1024
 subagents: 4               # each subagent runs a Claude Code process too (guess: ~300-400 MiB each in 2g). TODO: measure
@@ -18,8 +18,8 @@ budget:                    # ADR 0015; must be at least pi-claude's, which it sp
   tokens_per_day: 500000000
 mcp_tools: []
 skills: [orchestrate]      # ADR 0032 step 5: start it with `/skill:orchestrate <owner>/<repo>` (README)
-grants:                    # ADR 0032: what it may do through agentctl --as (the broker)
+grants:                    # ADR 0032: what it may do through trellis --as (the broker)
   spawn: [pi-dev, pi-claude]
   spawn_max: 3             # live children at once
-  git: {agentplane: merge} # GitHub through the gateway (ADR 0032 step 4); repo names from GITHUB_REPOS (site.env)
-  notify: true             # agentctl notify to the operator (ADR 0029)
+  git: {trellis: merge} # GitHub through the gateway (ADR 0032 step 4); repo names from GITHUB_REPOS (site.env)
+  notify: true             # trellis notify to the operator (ADR 0029)

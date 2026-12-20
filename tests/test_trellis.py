@@ -1,4 +1,4 @@
-"""agentctl under stub docker/systemctl/sudo (ADR 0022): hardening flags, secrets, names, lifecycle, reload."""
+"""trellis under stub docker/systemctl/sudo (ADR 0022): hardening flags, secrets, names, lifecycle, reload."""
 import base64
 import hashlib
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from support import REPO, SITE_ENV, STUB_PATH, STUBS, AgentctlEnv, run_pty
+from support import REPO, SITE_ENV, STUB_PATH, STUBS, TrellisEnv, run_pty
 
 HARDENING = [["--runtime=runsc"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"]]
 LIMITS = ("--user", "--memory", "--pids-limit")
@@ -33,11 +33,11 @@ def opt(argv, name):
 
 
 def parse_sudoers():
-    """The commands host/sudoers.d/agentplane lets agentplane run as root: (exact argv strings, regexes)."""
-    text = (REPO / "host" / "sudoers.d" / "agentplane").read_text().replace("\\\n", " ")
+    """The commands host/sudoers.d/trellis lets trellis run as root: (exact argv strings, regexes)."""
+    text = (REPO / "host" / "sudoers.d" / "trellis").read_text().replace("\\\n", " ")
     exact, regexes = set(), []
     for line in text.splitlines():
-        if not line.startswith("agentplane ALL=(root) NOPASSWD:"):
+        if not line.startswith("trellis ALL=(root) NOPASSWD:"):
             continue
         for cmd in line.split("NOPASSWD:", 1)[1].split(","):
             cmd = " ".join(cmd.split())
@@ -49,9 +49,9 @@ def parse_sudoers():
     return exact, regexes
 
 
-class AgentctlCase(unittest.TestCase):
+class TrellisCase(unittest.TestCase):
     def setUp(self):
-        self.ap = AgentctlEnv()
+        self.ap = TrellisEnv()
         self.addCleanup(self.ap.cleanup)
         self.sudoers = parse_sudoers()
 
@@ -70,7 +70,7 @@ class AgentctlCase(unittest.TestCase):
             joined = "\0".join(c.argv)
             for s in secrets:
                 self.assertNotIn(s, joined, f"a secret value appears in the argv of {c.prog} (call {c.seq})")
-            # ADR 0034: no container gets a Claude token from agentctl, by any name, not even the placeholder
+            # ADR 0034: no container gets a Claude token from trellis, by any name, not even the placeholder
             # (the pi image sets that); the gateway reads the real one from its mount
             self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", c.env, c)
             self.assertNotIn("sk-ant-oat01-", joined + "\0".join(c.env.values()), c)
@@ -97,7 +97,7 @@ class AgentctlCase(unittest.TestCase):
                     self.assertTrue(opt(c.argv, flag), f"{flag} missing from {c}")
 
     def assert_nothing_forbidden(self, argv, c):
-        """No socket, privilege, capability, device or namespace that agentctl never passes. `--x=y` is read
+        """No socket, privilege, capability, device or namespace that trellis never passes. `--x=y` is read
         as `--x y`, as docker reads it."""
         self.assertNotIn("docker.sock", "\0".join(argv), c)
         argv = [part for a in argv for part in (a.split("=", 1) if a.startswith("--") else [a])]
@@ -118,7 +118,7 @@ class AgentctlCase(unittest.TestCase):
         """Only the gateway's containers get anything from the secrets directory, the Claude token included
         (ADR 0034), so no other container may name a path under it, in any form (-v, --volume=, --mount
         source=...)."""
-        if any(a.startswith("agentplane/gateway:") for a in argv):
+        if any(a.startswith("trellis/gateway:") for a in argv):
             return
         secrets_dir = str(self.ap.etc / "secrets")
         for a in argv:
@@ -131,7 +131,7 @@ class AgentctlCase(unittest.TestCase):
         exact, regexes = self.sudoers
         ok = cmd in exact or any(cmd.startswith(prog + " ") and rx.fullmatch(cmd[len(prog) + 1:])
                                  for prog, rx in regexes)
-        self.assertTrue(ok, f"sudo command not allowed by host/sudoers.d/agentplane: {cmd}")
+        self.assertTrue(ok, f"sudo command not allowed by host/sudoers.d/trellis: {cmd}")
 
     # ------------------------------------------------------------ helpers
     def up(self):
@@ -142,8 +142,8 @@ class AgentctlCase(unittest.TestCase):
         return self.ap.run(*args, check=True)
 
     def creates(self, name, since=0):
-        # The gateway's container is created as ap-gateway-next, then renamed (review F6).
-        want = "ap-gateway-next" if name == "ap-gateway" else name
+        # The gateway's container is created as tr-gateway-next, then renamed (review F6).
+        want = "tr-gateway-next" if name == "tr-gateway" else name
         return [c for c in self.ap.docker("create", since) if opt(c.argv, "--name") == [want]]
 
     def gateway_keys(self):
@@ -169,9 +169,9 @@ class AgentctlCase(unittest.TestCase):
         self.fail("couldn't take the lock")
 
 
-class Invariants(AgentctlCase):
+class Invariants(TrellisCase):
     def tearDown(self):
-        pass   # no agentctl call is made here
+        pass   # no trellis call is made here
 
     def test_equals_form_is_caught(self):
         for a in ("--privileged=true", "--cap-add=SYS_ADMIN", "--network=host", "--net=host", "--pid=host",
@@ -188,18 +188,18 @@ class Invariants(AgentctlCase):
         for a in (["-v", f"{s}/claude/operator.oauth_token:/t:ro"], [f"--volume={s}:/s"],
                   ["--mount", f"type=bind,source={s}/opencode_go_api_key,target=/k"], [f"--mount=type=bind,src={s},dst=/s"]):
             with self.subTest(a), self.assertRaises(AssertionError):
-                self.assert_no_secret_mounts(["create", *a, "agentplane/pi:1-abc"], a)
-        self.assert_no_secret_mounts(["create", "-v", f"{s}/opencode_go_api_key:/k:ro", "agentplane/gateway:1-abc"], "gw")
+                self.assert_no_secret_mounts(["create", *a, "trellis/pi:1-abc"], a)
+        self.assert_no_secret_mounts(["create", "-v", f"{s}/opencode_go_api_key:/k:ro", "trellis/gateway:1-abc"], "gw")
 
 
-class Up(AgentctlCase):
+class Up(TrellisCase):
     def test_up_creates_hardened_infra(self):
         self.up()
-        gw, dns = self.creates("ap-gateway"), self.creates("ap-dns")
+        gw, dns = self.creates("tr-gateway"), self.creates("tr-dns")
         self.assertEqual((len(gw), len(dns)), (1, 1))
-        self.assertEqual([c.args for c in self.ap.docker("rename")], [["rename", "ap-gateway-next", "ap-gateway"]])
-        self.assertEqual(self.ap.containers().get("ap-gateway"), "true")
-        self.assertNotIn("ap-gateway-next", self.ap.containers())
+        self.assertEqual([c.args for c in self.ap.docker("rename")], [["rename", "tr-gateway-next", "tr-gateway"]])
+        self.assertEqual(self.ap.containers().get("tr-gateway"), "true")
+        self.assertNotIn("tr-gateway-next", self.ap.containers())
         g = gw[0]
         self.assertEqual(opt(g.argv, "--memory"), ["256m"])
         self.assertEqual(opt(g.argv, "--pids-limit"), ["256"])
@@ -214,7 +214,7 @@ class Up(AgentctlCase):
         claude = f"{self.ap.etc}/secrets/claude/operator.oauth_token:/run/secrets/claude_oauth_token:ro"
         self.assertEqual([m for m in mounts if "claude" in m], [claude])
         self.assertEqual(self.claude_auth_file(), "/run/secrets/claude_oauth_token")
-        self.assertEqual(self.ap.units(), {"agentplane-gateway.service", "agentplane-resolver.service"})
+        self.assertEqual(self.ap.units(), {"trellis-gateway.service", "trellis-resolver.service"})
         self.assertEqual(self.gateway_keys(), {})
         # the validation run used the rendered file
         self.assertTrue([c for c in self.ap.docker("run") if "--validate-only" in c.argv])
@@ -223,7 +223,7 @@ class Up(AgentctlCase):
         # Optional (ADR 0034): the gateway starts, with no token mounted and none named in its config.
         (self.ap.etc / "secrets" / "claude" / "operator.oauth_token").unlink()
         self.up()
-        gw, = self.creates("ap-gateway")
+        gw, = self.creates("tr-gateway")
         self.assertFalse([m for m in opt(gw.argv, "-v") if "claude" in m])
         self.assertIsNone(self.claude_auth_file())
         validate, = [c for c in self.ap.docker("run") if "--validate-only" in c.argv]
@@ -241,9 +241,9 @@ class Up(AgentctlCase):
         m = self.ap.mark()
         p = self.ap.run("reload", check=False)
         self.assertIn("the running gateway has no Claude token", p.stderr)
-        self.assertIn("agentctl up gateway", p.stderr)
+        self.assertIn("trellis up gateway", p.stderr)
         self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(), before)
-        self.assertFalse([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "ap-gateway"]])
+        self.assertFalse([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "tr-gateway"]])
         self.ap.flag("gw-no-claude-token", False)   # what up gateway does: a container with the mount
         self.ap.run("up", "gateway", check=True)
         self.assertEqual(self.claude_auth_file(), "/run/secrets/claude_oauth_token")
@@ -253,45 +253,45 @@ class Up(AgentctlCase):
         (self.ap.etc / "secrets" / "telegram_bot_token").write_text("")
         p = self.ap.run("up", "gateway", check=False)
         self.assertIn("missing in", p.stderr)
-        self.assertEqual(self.creates("ap-gateway"), [])
+        self.assertEqual(self.creates("tr-gateway"), [])
 
     def test_up_refuses_invalid_gateway_config(self):
         self.ap.flag("fail-validate")
         p = self.ap.run("up", "gateway", check=False)
         self.assertIn("failed validation", p.stderr)
-        self.assertEqual(self.creates("ap-gateway"), [])
+        self.assertEqual(self.creates("tr-gateway"), [])
 
     def test_up_gateway_failed_create_keeps_running_gateway(self):
         # Review F6: the new container is created before the old one is touched.
         self.up()
-        self.ap.flag("fail-create-ap-gateway-next")
+        self.ap.flag("fail-create-tr-gateway-next")
         m = self.ap.mark()
         p = self.ap.run("up", "gateway", check=False)
         self.assertIn("the running gateway is unchanged", p.stderr)
-        self.assertEqual(self.ap.containers().get("ap-gateway"), "true")
-        self.assertIn("agentplane-gateway.service", self.ap.units())
+        self.assertEqual(self.ap.containers().get("tr-gateway"), "true")
+        self.assertIn("trellis-gateway.service", self.ap.units())
         self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo"])     # the unit wasn't touched
-        self.assertFalse([c for c in self.ap.docker("rm", m) if "ap-gateway" in c.args])
+        self.assertFalse([c for c in self.ap.docker("rm", m) if "tr-gateway" in c.args])
 
     def test_up_gateway_failure_after_stop_restarts_a_gateway(self):
         # The swap fails at the start: the trap starts the container that exists (the new one) again.
         self.up()
-        self.ap.flag("fail-enable-once-agentplane-gateway.service")
+        self.ap.flag("fail-enable-once-trellis-gateway.service")
         p = self.ap.run("up", "gateway", check=False)
         self.assertIn("up gateway failed while replacing", p.stderr)
         self.assertIn("started the gateway container that exists again", p.stderr)
-        self.assertIn("agentplane-gateway.service", self.ap.units())
-        self.assertIn("ap-gateway", self.ap.containers())
+        self.assertIn("trellis-gateway.service", self.ap.units())
+        self.assertIn("tr-gateway", self.ap.containers())
         # the rename fails: the old container is gone and the new one can't take its name
         self.ap.flag("fail-rename")
         p = self.ap.run("up", "gateway", check=False)
         self.assertIn("the gateway is DOWN and its unit may be disabled", p.stderr)
-        self.assertNotIn("agentplane-gateway.service", self.ap.units())
+        self.assertNotIn("trellis-gateway.service", self.ap.units())
         self.ap.flag("fail-rename", False)
         self.ap.run("up", "gateway", check=True)                       # a rerun recovers
-        self.assertEqual(self.ap.containers().get("ap-gateway"), "true")
-        self.assertNotIn("ap-gateway-next", self.ap.containers())
-        self.assertIn("agentplane-gateway.service", self.ap.units())
+        self.assertEqual(self.ap.containers().get("tr-gateway"), "true")
+        self.assertNotIn("tr-gateway-next", self.ap.containers())
+        self.assertIn("trellis-gateway.service", self.ap.units())
 
     def test_down(self):
         self.up()
@@ -300,7 +300,7 @@ class Up(AgentctlCase):
         self.assertEqual(self.ap.containers(), {})
 
 
-class Spawn(AgentctlCase):
+class Spawn(TrellisCase):
     def setUp(self):
         super().setUp()
         self.up()
@@ -315,11 +315,11 @@ class Spawn(AgentctlCase):
         self.assertEqual(opt(c.argv, "--memory"), [mem])
         self.assertEqual(opt(c.argv, "--memory-swap"), [mem])
         self.assertEqual(opt(c.argv, "--pids-limit"), [pids])
-        self.assertIn("agentplane.role=agent", opt(c.argv, "--label"))
-        self.assertIn(f"agentplane.profile={profile}", opt(c.argv, "--label"))
+        self.assertIn("trellis.role=agent", opt(c.argv, "--label"))
+        self.assertIn(f"trellis.profile={profile}", opt(c.argv, "--label"))
         net = yaml.safe_load((REPO / "profiles" / f"{profile}.yaml").read_text())["network"]
-        self.assertEqual(opt(c.argv, "--network"), [f"ap-{net}"])
-        unit = f"agentplane-{'pi' if kind == 'pi' else 'agent'}@{name}.service"
+        self.assertEqual(opt(c.argv, "--network"), [f"tr-{net}"])
+        unit = f"trellis-{'pi' if kind == 'pi' else 'agent'}@{name}.service"
         self.assertIn(unit, self.ap.units())
         d = self.ap.agents / name
         tok = (d / "token").read_text().strip()
@@ -332,7 +332,7 @@ class Spawn(AgentctlCase):
             # ADR 0032: pi's MCP config, rendered and mounted read-only like models.json, always
             self.assertIn(f"{d}/mcp.json:{STATE}/mcp.json:ro", opt(c.argv, "-v"))
             servers = json.loads((d / "mcp.json").read_text())["mcpServers"]
-            self.assertEqual(servers.get("agentplane", {}).get("headers"),
+            self.assertEqual(servers.get("trellis", {}).get("headers"),
                              {"Authorization": f"Bearer {tok}"} if servers else None)
         self.assertEqual((d / "profile").read_text().strip(), profile)
         self.assertEqual((d / "kind").read_text().strip(), kind)
@@ -348,21 +348,21 @@ class Spawn(AgentctlCase):
         self.spawn("pi-claude", "claudy")
         c = self.check_agent("pi-claude", "claudy", "pi")
         self.assertIn("ANTHROPIC_CUSTOM_HEADERS", opt(c.argv, "-e"))
-        self.assertIn("AGENTPLANE_CLAUDE_MODEL=claude-opus-5-5", opt(c.argv, "-e"))
+        self.assertIn("TRELLIS_CLAUDE_MODEL=claude-opus-5-5", opt(c.argv, "-e"))
         self.assertIn("ANTHROPIC_BASE_URL=http://gateway:4000", opt(c.argv, "-e"))
-        self.assertIn("AGENTPLANE_SKILLS=grilling grill-me", opt(c.argv, "-e"))   # ADR 0033
-        # ADR 0034: no Claude token from agentctl (the image's placeholder stands); the gateway adds it
+        self.assertIn("TRELLIS_SKILLS=grilling grill-me", opt(c.argv, "-e"))   # ADR 0033
+        # ADR 0034: no Claude token from trellis (the image's placeholder stands); the gateway adds it
         self.assertFalse([e for e in opt(c.argv, "-e") if e.startswith("CLAUDE_CODE_OAUTH_TOKEN")])
         tok = (self.ap.agents / "claudy" / "token").read_text().strip()
-        self.assertEqual(c.env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-agentplane-token: {tok}"})
+        self.assertEqual(c.env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-trellis-token: {tok}"})
         self.assertEqual(self.gateway_keys()["claudy"]["allowedModels"], ["deepseek-v4.1-flash", "claude-*"])
 
     def test_spawn_pi_lead_gets_the_broker(self):
         self.spawn("pi-lead", "lead")
         self.check_agent("pi-lead", "lead", "pi")
         servers = json.loads((self.ap.agents / "lead" / "mcp.json").read_text())["mcpServers"]
-        self.assertEqual(list(servers), ["agentplane"])
-        self.assertEqual(servers["agentplane"]["url"], "http://gateway:3000/mcp")
+        self.assertEqual(list(servers), ["trellis"])
+        self.assertEqual(servers["trellis"]["url"], "http://gateway:3000/mcp")
 
     def test_spawn_zeroclaw(self):
         self.spawn("web", "assistant")
@@ -376,7 +376,7 @@ class Spawn(AgentctlCase):
         self.assertEqual(json.loads((self.ap.agents / "pi-web" / "mcp.json").read_text()), {"mcpServers": {}})
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", opt(c.argv, "-e"))
         self.assertEqual(c.env, {})
-        self.assertIn("AGENTPLANE_SKILLS=", opt(c.argv, "-e"))                    # no skills in pi-web
+        self.assertIn("TRELLIS_SKILLS=", opt(c.argv, "-e"))                    # no skills in pi-web
 
     def test_spawn_refusals(self):
         self.spawn("pi-web", "one")
@@ -412,11 +412,11 @@ class Spawn(AgentctlCase):
                 self.assertFalse((self.ap.agents / "c").exists())
 
     def test_spawn_needs_gateway_and_resolver(self):
-        self.ap.set_container("ap-gateway", running=False)
+        self.ap.set_container("tr-gateway", running=False)
         p = self.ap.run("spawn", "pi-sealed", "a", check=False)
         self.assertIn("gateway isn't running", p.stderr)
-        self.ap.set_container("ap-gateway", running=True)
-        self.ap.set_container("ap-dns", running=False)
+        self.ap.set_container("tr-gateway", running=True)
+        self.ap.set_container("tr-dns", running=False)
         p = self.ap.run("spawn", "pi-web", "b", check=False)
         self.assertIn("resolver isn't running", p.stderr)
         self.assertEqual(self.creates("pi-a") + self.creates("pi-b"), [])
@@ -427,7 +427,7 @@ class Spawn(AgentctlCase):
         m = self.ap.mark()
         p = self.ap.run("spawn", "pi-web", "x", check=False)
         self.assertIn("doesn't know deepseek-v4.1-flash", p.stderr)
-        self.assertIn("failed part-way; clean up with: agentctl destroy x", p.stderr)
+        self.assertIn("failed part-way; clean up with: trellis destroy x", p.stderr)
         self.assertNotIn("x", self.gateway_keys())
         self.assertEqual(self.ap.docker("create", m), [])
         self.assertFalse((self.ap.agents / "x" / "token").exists())
@@ -441,7 +441,7 @@ class Spawn(AgentctlCase):
         self.ap.flag("no-reload")
         p = self.ap.run("spawn", "pi-web", "y", check=False)
         self.assertIn("didn't reload its config", p.stderr)
-        self.assertIn("clean up with: agentctl destroy y. Its gateway key may be registered; destroy revokes it.",
+        self.assertIn("clean up with: trellis destroy y. Its gateway key may be registered; destroy revokes it.",
                       p.stderr)
         self.assertTrue((self.ap.agents / "y" / "token").exists())
         self.ap.flag("no-reload", False)
@@ -449,7 +449,7 @@ class Spawn(AgentctlCase):
         self.assertNotIn("y", self.gateway_keys())
 
 
-class Recreate(AgentctlCase):
+class Recreate(TrellisCase):
     def setUp(self):
         super().setUp()
         self.up()
@@ -463,10 +463,10 @@ class Recreate(AgentctlCase):
         self.assertEqual((self.ap.agents / "cc" / "token").read_text(), tok)
         cs = self.creates("pi-cc", m)
         self.assertEqual(len(cs), 1)
-        self.assertEqual(cs[0].env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-agentplane-token: {tok.strip()}"})
+        self.assertEqual(cs[0].env, {"ANTHROPIC_CUSTOM_HEADERS": f"x-trellis-token: {tok.strip()}"})
         self.assertEqual(opt(cs[0].argv, "--memory"), ["2g"])
         # the gateway config didn't change, so it wasn't re-applied
-        self.assertFalse([c for c in self.ap.docker("exec", m) if "ap-gateway" in c.argv])
+        self.assertFalse([c for c in self.ap.docker("exec", m) if "tr-gateway" in c.argv])
         self.assertEqual(sorted(p.name for p in (self.ap.agents / "cc").glob("*.new")), [])
 
     def test_new_claude_token_needs_only_up_gateway(self):
@@ -476,11 +476,11 @@ class Recreate(AgentctlCase):
         self.ap.set_claude_token(self.ap.claude)
         m = self.ap.mark()
         self.ap.run("up", "gateway", check=True)
-        gw, = self.creates("ap-gateway", m)
+        gw, = self.creates("tr-gateway", m)
         self.assertIn(f"{self.ap.etc}/secrets/claude/operator.oauth_token:/run/secrets/claude_oauth_token:ro",
                       opt(gw.argv, "-v"))
         self.assertEqual(self.creates("pi-cc", m), [])
-        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo" and "agentplane-pi@cc.service" in c.argv])
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo" and "trellis-pi@cc.service" in c.argv])
 
     def test_recreate_renders_mcp_json_from_the_profile(self):
         # A grant added to the profile gives the agent the broker's tools at the next recreate; the check
@@ -492,14 +492,14 @@ class Recreate(AgentctlCase):
         prof.write_text(prof.read_text() + "grants: {notify: true}\n")
         m = self.ap.mark()
         self.ap.run("recreate", "pw", check=True)
-        checks = [c for c in self.ap.docker("run", m) if "agentplane-pi" in c.argv]
+        checks = [c for c in self.ap.docker("run", m) if "trellis-pi" in c.argv]
         self.assertTrue(checks)
         for c in checks:
             self.assertIn(f"{d}/mcp.json.new:{STATE}/mcp.json:ro", opt(c.argv, "-v"))
         c, = self.creates("pi-pw", m)
         self.assertIn(f"{d}/mcp.json:{STATE}/mcp.json:ro", opt(c.argv, "-v"))
         tok = (d / "token").read_text().strip()
-        self.assertEqual(json.loads((d / "mcp.json").read_text())["mcpServers"]["agentplane"]["headers"],
+        self.assertEqual(json.loads((d / "mcp.json").read_text())["mcpServers"]["trellis"]["headers"],
                          {"Authorization": f"Bearer {tok}"})
         self.assertEqual(list(d.glob("*.new")), [])
 
@@ -510,7 +510,7 @@ class Recreate(AgentctlCase):
         m = self.ap.mark()
         p = self.ap.run("recreate", "pw", check=True)
         self.assertIn("gateway config re-applied", p.stdout)
-        self.assertTrue([c for c in self.ap.docker("exec", m) if "ap-gateway" in c.argv])
+        self.assertTrue([c for c in self.ap.docker("exec", m) if "tr-gateway" in c.argv])
         self.assertEqual(self.gateway_keys()["pw"]["budgets"][0]["limit"]["amount"], 7)
 
     def test_bad_profile_leaves_agent_running(self):
@@ -526,7 +526,7 @@ class Recreate(AgentctlCase):
         self.assertFalse([c for c in later if c.args[:1] in (["rm"], ["create"])], later)
         self.assertEqual((self.ap.agents / "zz" / "config.toml").read_text(), before)
         self.assertEqual(list((self.ap.agents / "zz").glob("*.new")), [])
-        self.assertIn("agentplane-agent@zz.service", self.ap.units())
+        self.assertIn("trellis-agent@zz.service", self.ap.units())
 
     def test_recreate_refusals(self):
         self.ap.run("spawn", "web", "zz", check=True)
@@ -557,14 +557,14 @@ class Recreate(AgentctlCase):
         self.assertEqual((self.ap.agents / "old" / "kind").read_text(), "pi\n")
 
 
-class Destroy(AgentctlCase):
+class Destroy(TrellisCase):
     def setUp(self):
         super().setUp()
         self.up()
 
     def test_destroy(self):
-        for profile, name, cname, unit in (("pi-claude", "a1", "pi-a1", "agentplane-pi@a1.service"),
-                                           ("web", "a2", "zc-a2", "agentplane-agent@a2.service")):
+        for profile, name, cname, unit in (("pi-claude", "a1", "pi-a1", "trellis-pi@a1.service"),
+                                           ("web", "a2", "zc-a2", "trellis-agent@a2.service")):
             with self.subTest(profile=profile):
                 self.ap.run("spawn", profile, name, check=True)
                 p = self.ap.run("destroy", name, check=True)
@@ -624,12 +624,12 @@ class Destroy(AgentctlCase):
         (self.ap.agents / "zz" / "profile").write_text("pi-web\n")
         self.ap.run("destroy", "zz", check=True)
         self.assertNotIn("zc-zz", self.ap.containers())
-        self.assertNotIn("agentplane-agent@zz.service", self.ap.units())
+        self.assertNotIn("trellis-agent@zz.service", self.ap.units())
         self.assertFalse((self.ap.agents / "zz").exists())
 
     def test_destroy_an_agent_spawned_before_kinds_were_recorded(self):
-        for profile, name, cname, unit in (("pi-web", "op", "pi-op", "agentplane-pi@op.service"),
-                                           ("web", "oz", "zc-oz", "agentplane-agent@oz.service")):
+        for profile, name, cname, unit in (("pi-web", "op", "pi-op", "trellis-pi@op.service"),
+                                           ("web", "oz", "zc-oz", "trellis-agent@oz.service")):
             with self.subTest(profile=profile):
                 self.ap.run("spawn", profile, name, check=True)
                 (self.ap.agents / name / "kind").unlink()
@@ -644,8 +644,8 @@ class Destroy(AgentctlCase):
                 self.assertIn(msg, self.ap.run(*args, check=False).stderr)
 
 
-class GatewayLock(AgentctlCase):
-    """Review F8: every command that renders or applies the gateway config holds $AP_HOME/gateway.lock;
+class GatewayLock(TrellisCase):
+    """Review F8: every command that renders or applies the gateway config holds $TR_HOME/gateway.lock;
     kill-all never waits for it."""
 
     def setUp(self):
@@ -659,11 +659,11 @@ class GatewayLock(AgentctlCase):
                      ("up", "gateway")):
             with self.subTest(args=args):
                 holder = self.hold_lock(self.lock, 60)
-                p = subprocess.Popen([str(self.ap.opt / "bin" / "agentctl"), *args], env=self.ap.env(),
+                p = subprocess.Popen([str(self.ap.opt / "bin" / "trellis"), *args], env=self.ap.env(),
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True)
-                first = p.stdout.readline()     # agentctl blocks on the lock right after saying so
-                self.assertIn("waiting for another agentctl command to finish with the gateway config", first)
+                first = p.stdout.readline()     # trellis blocks on the lock right after saying so
+                self.assertIn("waiting for another trellis command to finish with the gateway config", first)
                 time.sleep(0.3)
                 self.assertIsNone(p.poll())     # still waiting while the lock is held
                 holder.kill()
@@ -685,7 +685,7 @@ class GatewayLock(AgentctlCase):
         for running in (True, False):
             with self.subTest(gateway_running=running):
                 (self.ap.home / "killed").unlink(missing_ok=True)
-                self.ap.set_container("ap-gateway", running=running)
+                self.ap.set_container("tr-gateway", running=running)
                 (self.ap.gw_dir / "config.yaml").write_text("old\n")
                 self.ap.flag("validate-sets-kill")
                 p = self.ap.run("reload", check=False)
@@ -695,9 +695,9 @@ class GatewayLock(AgentctlCase):
                                  (REPO / "gateway" / "deny-all.yaml").read_text())
 
 
-class AgentLock(AgentctlCase):
+class AgentLock(TrellisCase):
     """spawn, recreate and destroy hold the agent's own lock ($AGENTS_DIR/.<name>.lock), and refuse at once
-    while another agentctl holds it; other agents and kill-all don't wait for it."""
+    while another trellis holds it; other agents and kill-all don't wait for it."""
 
     def setUp(self):
         super().setUp()
@@ -715,13 +715,13 @@ class AgentLock(AgentctlCase):
                 m = self.ap.mark()
                 p = self.ap.run(*args, check=False)
                 holder.kill()
-                self.assertIn(f"another agentctl command (spawn, recreate or destroy) is working on agent {args[-1]}",
+                self.assertIn(f"another trellis command (spawn, recreate or destroy) is working on agent {args[-1]}",
                               p.stderr)
                 later = self.ap.calls(m)
                 self.assertFalse([c for c in later if c.prog == "sudo" or c.args[:1] in (["create"], ["rm"], ["exec"])],
                                  later)
         self.assertEqual((self.ap.agents / "lk" / "token").read_text(), tok)
-        self.assertIn("agentplane-pi@lk.service", self.ap.units())
+        self.assertIn("trellis-pi@lk.service", self.ap.units())
         self.assertFalse((self.ap.agents / "new").exists())
 
     def test_other_agents_and_kill_all_go_ahead(self):
@@ -732,19 +732,19 @@ class AgentLock(AgentctlCase):
         self.ap.run("kill-all", check=True)                          # never waits (ADR 0023)
         self.assertIsNone(holder.poll())    # back while the lock is still held
         self.assertEqual(self.ap.containers().get("pi-lk"), "false")
-        self.assertNotIn("agentplane-pi@lk.service", self.ap.units())
+        self.assertNotIn("trellis-pi@lk.service", self.ap.units())
 
 
-class ExitHandlers(AgentctlCase):
-    """bin/agentctl's one EXIT trap runs every command's failure handler and removes its temporary files."""
+class ExitHandlers(TrellisCase):
+    """bin/trellis's one EXIT trap runs every command's failure handler and removes its temporary files."""
 
     def test_one_exit_trap(self):
         # A command's own `trap ... EXIT` would replace on_exit, and every other handler with it.
-        traps = [(f.name, line.strip()) for f in [REPO / "bin" / "agentctl", *sorted((REPO / "lib" / "agentctl").glob("*.sh"))]
+        traps = [(f.name, line.strip()) for f in [REPO / "bin" / "trellis", *sorted((REPO / "lib" / "trellis").glob("*.sh"))]
                  for line in f.read_text().splitlines() if re.match(r"\s*trap\b", line)]
-        self.assertEqual(traps, [("agentctl", "trap on_exit EXIT"),
+        self.assertEqual(traps, [("trellis", "trap on_exit EXIT"),
                                  ("bundle.sh", "trap cleanup EXIT")],   # inside the container's fixed script
-                         "add the handler to on_exit in bin/agentctl instead")
+                         "add the handler to on_exit in bin/trellis instead")
 
     def test_recreate_failure_after_the_stop(self):
         self.up()
@@ -757,7 +757,7 @@ class ExitHandlers(AgentctlCase):
     def test_resume_failure_after_up_gateway_failure(self):
         self.up()
         self.ap.run("kill-all", check=True)
-        self.ap.flag("fail-enable-once-agentplane-gateway.service")
+        self.ap.flag("fail-enable-once-trellis-gateway.service")
         p = self.ap.run("resume", check=False)
         up = p.stderr.find("started the gateway container that exists again")
         resume = p.stderr.find("the kill switch is lifted, but the gateway didn't start")
@@ -766,21 +766,21 @@ class ExitHandlers(AgentctlCase):
     def test_no_temporary_files_left(self):
         self.up()
         self.spawn("pi-web", "tf")
-        tmp = Path(tempfile.mkdtemp(prefix="ap-agentctl-tmpdir-"))
+        tmp = Path(tempfile.mkdtemp(prefix="tr-trellis-tmpdir-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         for args, stdin in ((("ps",), None), (("notify",), b"hello"), (("kill-all",), None)):
             with self.subTest(args=args):
-                p = subprocess.run([str(self.ap.opt / "bin" / "agentctl"), *args], input=stdin or b"",
+                p = subprocess.run([str(self.ap.opt / "bin" / "trellis"), *args], input=stdin or b"",
                                    env=self.ap.env(TMPDIR=str(tmp)), capture_output=True, timeout=60)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(list(tmp.iterdir()), [])
 
 
-class ImageTags(AgentctlCase):
+class ImageTags(TrellisCase):
     def test_base_image_digest_is_in_the_tags(self):
         # Review F5: a new BASE_IMAGE builds new gateway, resolver and ZeroClaw images.
         def tags():
-            return {a for c in self.ap.docker("image") for a in c.args if a.startswith("agentplane/")}
+            return {a for c in self.ap.docker("image") for a in c.args if a.startswith("trellis/")}
         self.up()
         self.ap.run("spawn", "web", "zt", check=True)
         before = tags()
@@ -792,12 +792,12 @@ class ImageTags(AgentctlCase):
         m = self.ap.mark()
         self.up()
         self.ap.run("recreate", "zt", check=True)
-        after = {a for c in self.ap.docker("image", m) for a in c.args if a.startswith("agentplane/")}
+        after = {a for c in self.ap.docker("image", m) for a in c.args if a.startswith("trellis/")}
         self.assertEqual(len(after), 3)
         self.assertFalse(before & after, (before, after))
 
     def test_lazy_tags_match_the_old_eager_scheme_for_each_image(self):
-        # The tags agentctl computes lazily at use are byte-for-byte the old eager calculation (ADR 0014,
+        # The tags trellis computes lazily at use are byte-for-byte the old eager calculation (ADR 0014,
         # 0021): sha256 of each file's sha256sum line in LC_ALL=C order plus each build arg line, first 12 hex.
         versions = dict(line.split("=", 1) for line in (self.ap.opt / "versions.env").read_text().splitlines()
                         if "=" in line and not line.startswith("#"))
@@ -825,15 +825,15 @@ class ImageTags(AgentctlCase):
                 digest.update(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {rel}\n".encode())
             for key in arg_keys:
                 digest.update(f"{key}={versions[key]}\n".encode())
-            expected.add(f"agentplane/{name}:{versions[version_key]}-{digest.hexdigest()[:12]}")
+            expected.add(f"trellis/{name}:{versions[version_key]}-{digest.hexdigest()[:12]}")
         self.up()
         self.ap.run("spawn", "pi-web", "ztp", check=True)
         self.ap.run("spawn", "web", "ztz", check=True)
-        used = {a for c in self.ap.docker("image") for a in c.args if a.startswith("agentplane/")}
+        used = {a for c in self.ap.docker("image") for a in c.args if a.startswith("trellis/")}
         self.assertEqual(used, expected)
 
 
-class Names(AgentctlCase):
+class Names(TrellisCase):
     # Every command validates names with the same check; a few kinds of bad name per command is enough
     # (render.py's tests and NAME_RE cover the pattern). An empty name means "the default" (spawn: the
     # profile's name; up/down: both), so it isn't here.
@@ -876,7 +876,7 @@ class Names(AgentctlCase):
             with self.subTest(args=args):
                 p = self.ap.run(*args, check=False)
                 self.assertEqual(p.returncode, 2)
-                self.assertIn("usage: agentctl", p.stderr)
+                self.assertIn("usage: trellis", p.stderr)
         for args in (("ps", "x"), ("reload", "x"), ("diag",), ("logs",), ("push",), ("run", "a", "--bogus"),
                      ("kill-all", "now"), ("resume", "x"), ("bundle-in", "a"), ("bundle-out", "a", "b", "c"),
                      ("up", "zz"), ("down", "zz")):
@@ -886,20 +886,20 @@ class Names(AgentctlCase):
         self.assertEqual(self.ap.run("--help", check=True).stdout.split()[0], "usage:")
 
     def test_readme_and_usage_list_every_command(self):
-        # bin/agentctl's dispatch is what exists; README's layout table and the usage text must say the same.
-        text = (REPO / "bin" / "agentctl").read_text()
+        # bin/trellis's dispatch is what exists; README's layout table and the usage text must say the same.
+        text = (REPO / "bin" / "trellis").read_text()
         dispatch = sorted(c for alts in re.findall(r'(?m)^ +([a-z|-]+)\) +cmd_\w+ "\$@" ;;$', text)
                           for c in alts.split("|"))
         self.assertIn("kill-all", dispatch)
-        row = [line for line in (REPO / "README.md").read_text().splitlines() if line.startswith("| `bin/agentctl` |")]
-        self.assertEqual(len(row), 1, "README.md: no single `bin/agentctl` row in the layout table")
+        row = [line for line in (REPO / "README.md").read_text().splitlines() if line.startswith("| `bin/trellis` |")]
+        self.assertEqual(len(row), 1, "README.md: no single `bin/trellis` row in the layout table")
         self.assertEqual(sorted(re.findall(r"`([a-z-]+)`", row[0].split("stack:", 1)[1])), dispatch, "README.md")
         usage = self.ap.run("--help", check=True).stdout
-        self.assertEqual(sorted(re.findall(r"(?m)^  ([a-z][a-z-]*)", usage)), dispatch, "agentctl --help")
+        self.assertEqual(sorted(re.findall(r"(?m)^  ([a-z][a-z-]*)", usage)), dispatch, "trellis --help")
 
-    def test_only_agentplane(self):
+    def test_only_trellis(self):
         p = self.ap.run("status", user="operator", check=False)
-        self.assertIn("run as agentplane", p.stderr)
+        self.assertIn("run as trellis", p.stderr)
         self.assertEqual(self.ap.calls(), [])
 
 
@@ -907,12 +907,12 @@ class Names(AgentctlCase):
 for _key, _cmd in Names.NAME_CMDS.items():
     setattr(Names, f"test_invalid_names_{_key}", lambda self, c=_cmd: self.check_invalid_names(c))
 
-class Workspace(AgentctlCase):
+class Workspace(TrellisCase):
     def setUp(self):
         super().setUp()
         self.up()
         self.ap.run("spawn", "pi-web", "ws", check=True)
-        self.ctl = str(self.ap.opt / "bin" / "agentctl")
+        self.ctl = str(self.ap.opt / "bin" / "trellis")
 
     def test_push_pull_run_refuse_a_terminal(self):
         for args, stdin_tty, stdout_tty, msg in ((["push", "ws"], True, False, "give the archive on stdin"),
@@ -947,7 +947,7 @@ class Workspace(AgentctlCase):
     @staticmethod
     def bundle_script(var):
         return subprocess.run(["bash", "-c", f'source "$1"; printf %s "${var}"', "bash",
-                               str(REPO / "lib" / "agentctl" / "bundle.sh")],
+                               str(REPO / "lib" / "trellis" / "bundle.sh")],
                               capture_output=True, text=True, check=True).stdout
 
     def test_push_pull_fixed_args(self):
@@ -963,7 +963,7 @@ class Workspace(AgentctlCase):
         m = self.ap.mark()
         self.ap.run("run", "ws", "--json", stdin=b"do a thing", check=True)
         self.assertEqual(self.ap.docker("exec", m)[-1].args,
-                         ["exec", "-i", "pi-ws", "agentplane-pi", "--mode", "json"])
+                         ["exec", "-i", "pi-ws", "trellis-pi", "--mode", "json"])
         self.ap.run("spawn", "web", "zc", check=True)
         self.assertIn("only for pi agents", self.ap.run("run", "zc", stdin=b"x", check=False).stderr)
         self.assertIn("needs a terminal", self.ap.run("attach", "ws", check=False).stderr)
@@ -971,14 +971,14 @@ class Workspace(AgentctlCase):
     def test_run_in_repo(self):
         # --in <repo>: pi starts in /workspace/<repo> (ADR 0026); the name is checked like any other, and the
         # directory must exist in the container
-        for args in (("--in", "agentplane"), ("--json", "--in", "agentplane"), ("--in", "agentplane", "--json")):
+        for args in (("--in", "trellis"), ("--json", "--in", "trellis"), ("--in", "trellis", "--json")):
             with self.subTest(args=args):
                 m = self.ap.mark()
                 self.ap.run("run", "ws", *args, stdin=b"do a thing", check=True)
                 check, run = self.ap.docker("exec", m)
-                self.assertEqual(check.args, ["exec", "pi-ws", "test", "-d", "/workspace/agentplane"])
+                self.assertEqual(check.args, ["exec", "pi-ws", "test", "-d", "/workspace/trellis"])
                 mode = ["--mode", "json"] if "--json" in args else ["--print"]
-                self.assertEqual(run.args, ["exec", "-i", "-w", "/workspace/agentplane", "pi-ws", "agentplane-pi",
+                self.assertEqual(run.args, ["exec", "-i", "-w", "/workspace/trellis", "pi-ws", "trellis-pi",
                                             *mode])
         for args, msg in ((("--in",), "usage"), (("--in", "../etc"), "invalid name"),
                           (("--in", "Repo"), "invalid name"), (("--in", "a b"), "invalid name"),
@@ -1009,7 +1009,7 @@ class Workspace(AgentctlCase):
         self.ap.run("status", check=True)
 
 
-class Status(AgentctlCase):
+class Status(TrellisCase):
     """status --json: the machine-readable contract the broker relies on (ADR 0028, 0032)."""
 
     def setUp(self):
@@ -1040,8 +1040,8 @@ class Status(AgentctlCase):
         self.assertEqual((agents["zz"]["kind"], agents["zz"]["state"]), ("zeroclaw", "stopped"))
         self.assertEqual((agents["half"]["complete"], agents["half"]["profile"], agents["half"]["state"]),
                          (False, None, "absent"))
-        # the name rule agentctl enforces, as scripts read it: the same as bin/agentctl's own
-        bash_re = re.search(r"^NAME_RE='(.*)'$", (REPO / "lib" / "agentctl" / "common.sh").read_text(), re.M)
+        # the name rule trellis enforces, as scripts read it: the same as bin/trellis's own
+        bash_re = re.search(r"^NAME_RE='(.*)'$", (REPO / "lib" / "trellis" / "common.sh").read_text(), re.M)
         self.assertEqual(s["name_pattern"], bash_re.group(1))
         # read-only: nothing created, started or stopped
         m = self.ap.mark()
@@ -1067,7 +1067,7 @@ class Status(AgentctlCase):
         self.assertFalse(self.ap.run("status", "--json", check=True).stdout.startswith("***"))
         for args in (("--json", "x"), ("--bogus",), ("x",)):
             with self.subTest(args=args):
-                self.assertIn("usage: agentctl status [--json]", self.ap.run("status", *args, check=False).stderr)
+                self.assertIn("usage: trellis status [--json]", self.ap.run("status", *args, check=False).stderr)
         self.ap.flag("ps-fails")
         self.assertIn("docker can't be asked", self.ap.run("status", "--json", check=False).stderr)
 
@@ -1080,8 +1080,8 @@ T_BOSS = T_PROFILE + 'grants: {spawn: [t-mid, pi-web], spawn_max: 3, control: ["
 T_MID = T_PROFILE + "grants: {spawn: [pi-web], spawn_max: 2}\n"
 
 
-class PolicyCase(AgentctlCase):
-    """agentctl --as <agent> (ADR 0032): the broker's calls on an agent's behalf, checked against its grants
+class PolicyCase(TrellisCase):
+    """trellis --as <agent> (ADR 0032): the broker's calls on an agent's behalf, checked against its grants
     and what it owns."""
 
     def setUp(self):
@@ -1100,11 +1100,11 @@ class PolicyCase(AgentctlCase):
         return p.stdout.strip()
 
     def refused(self, *args, match, stdin=b"x"):
-        """agentctl ARGS is a policy refusal: exit 3, `agentctl: refused:`, and nothing done."""
+        """trellis ARGS is a policy refusal: exit 3, `trellis: refused:`, and nothing done."""
         m = self.ap.mark()
         p = self.ap.run(*args, stdin=stdin)
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
-        self.assertTrue(p.stderr.startswith("agentctl: refused: "), p.stderr)
+        self.assertTrue(p.stderr.startswith("trellis: refused: "), p.stderr)
         self.assertIn(match, p.stderr)
         self.assertEqual(p.stdout, "")
         self.assertFalse([c for c in self.ap.calls(m)
@@ -1128,16 +1128,16 @@ class AsAgent(PolicyCase):
         self.assertEqual(p.stdout, "lead-impl\n")
         self.assertIn("agent lead-impl up", p.stderr)
         self.assertIn("lead-impl", self.gateway_keys())
-        self.assertIn("agentplane-pi@lead-impl.service", self.ap.units())
+        self.assertIn("trellis-pi@lead-impl.service", self.ap.units())
         agents = {a["name"]: a for a in self.status()["agents"]}
         self.assertEqual((agents["lead-impl"]["owner"], agents["lead-impl"]["profile"]), ("lead", "pi-dev"))
         self.assertEqual(agents["lead"]["owner"], "operator")
         self.assertEqual(agents["lead"]["grants"], {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
-                                                    "git": {"agentplane": "merge"}, "notify": True})
+                                                    "git": {"trellis": "merge"}, "notify": True})
         # what it owns, it controls
         m = self.ap.mark()
         self.ap.run("--as", "lead", "run", "lead-impl", stdin=b"do it", check=True)
-        self.assertEqual(self.ap.docker("exec", m)[-1].args, ["exec", "-i", "pi-lead-impl", "agentplane-pi", "--print"])
+        self.assertEqual(self.ap.docker("exec", m)[-1].args, ["exec", "-i", "pi-lead-impl", "trellis-pi", "--print"])
         self.ap.run("--as", "lead", "destroy", "lead-impl", check=True)
         self.assertFalse((self.ap.agents / "lead-impl").exists())
         self.assertNotIn("lead-impl", self.gateway_keys())
@@ -1279,9 +1279,9 @@ class AsAgent(PolicyCase):
             with self.subTest(args=args):
                 p = self.ap.run(*args)
                 self.assertEqual(p.returncode, 2)
-                self.assertIn("usage: agentctl [--as <agent>]", p.stderr)
+                self.assertIn("usage: trellis [--as <agent>]", p.stderr)
         p = self.ap.run("--as", "lead", "spawn", "pi-dev")
-        self.assertIn("usage: agentctl --as <agent> spawn <profile> <suffix>", p.stderr)
+        self.assertIn("usage: trellis --as <agent> spawn <profile> <suffix>", p.stderr)
         self.assertFalse([c for c in self.ap.calls(m) if c.prog in ("docker", "sudo")])
 
 
@@ -1307,7 +1307,7 @@ class Ownership(PolicyCase):
         self.assertEqual(len(self.status()["agents"]), 5)
         p = self.ap.run("--as", "boss", "status")
         self.assertEqual(p.returncode, 1)
-        self.assertIn("usage: agentctl --as <agent> status --json", p.stderr)
+        self.assertIn("usage: trellis --as <agent> status --json", p.stderr)
         for caller in ("boss", "boss-m"):
             with self.subTest(caller=caller):
                 m = self.ap.mark()
@@ -1325,7 +1325,7 @@ class Ownership(PolicyCase):
         p = self.ap.run("destroy", "boss", check=True)     # the operator's destroy cascades too
         self.assertIn("destroying boss and what it owns, children first: boss-m-w boss-m boss-w2 boss", p.stdout)
         stopped = [c.args[-1] for c in self.ap.calls(m) if c.prog == "sudo" and "disable" in c.args]
-        self.assertEqual(stopped, [f"agentplane-pi@{n}.service" for n in ("boss-m-w", "boss-m", "boss-w2", "boss")])
+        self.assertEqual(stopped, [f"trellis-pi@{n}.service" for n in ("boss-m-w", "boss-m", "boss-w2", "boss")])
         for n in self.TREE:
             self.assertFalse((self.ap.agents / n).exists(), n)
             self.assertNotIn(n, self.gateway_keys())
@@ -1350,7 +1350,7 @@ class Ownership(PolicyCase):
 
 
 
-class Reload(AgentctlCase):
+class Reload(TrellisCase):
     def setUp(self):
         super().setUp()
         self.up()
@@ -1360,7 +1360,7 @@ class Reload(AgentctlCase):
         p = self.ap.run("reload", check=True)
         self.assertIn("reloaded", p.stdout)
         self.assertNotIn("config: section changed", p.stdout)
-        self.assertTrue([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "ap-gateway"]])
+        self.assertTrue([c for c in self.ap.docker("exec", m) if c.args[:3] == ["exec", "-i", "tr-gateway"]])
 
     def test_reload_with_more_log_after_the_reload_line(self):
         # grep -q would exit at the match, and docker logs' SIGPIPE would fail the pipeline under pipefail.
@@ -1381,7 +1381,7 @@ class Reload(AgentctlCase):
         self.assertNotIn("config: section changed", p.stdout)
 
     def test_reload_gateway_down(self):
-        self.ap.set_container("ap-gateway", running=False)
+        self.ap.set_container("tr-gateway", running=False)
         (self.ap.gw_dir / "config.yaml").unlink()
         m = self.ap.mark()
         p = self.ap.run("reload", check=True)
@@ -1404,11 +1404,11 @@ class Reload(AgentctlCase):
 
 
 class StubLog(unittest.TestCase):
-    """The stubs' call log, which the checks after every agentctl test read. agentctl runs stubs in parallel
+    """The stubs' call log, which the checks after every trellis test read. trellis runs stubs in parallel
     (kill-all's `sudo systemctl disable`), so concurrent calls must each get a record of their own."""
 
     def test_concurrent_calls_are_all_recorded(self):
-        ap = AgentctlEnv()
+        ap = TrellisEnv()
         self.addCleanup(ap.cleanup)
         # different lengths: an overwritten record would keep the tail of the longer one
         want = [["sudo", "-n", "true", "x" * (i + 1)] for i in range(40)]
@@ -1419,8 +1419,8 @@ class StubLog(unittest.TestCase):
         self.assertCountEqual([c.argv for c in calls], want)
 
 
-class Notify(AgentctlCase):
-    """agentctl notify (ADR 0029): the message goes on stdin to a fixed command in the gateway's container."""
+class Notify(TrellisCase):
+    """trellis notify (ADR 0029): the message goes on stdin to a fixed command in the gateway's container."""
 
     def setUp(self):
         super().setUp()
@@ -1438,16 +1438,16 @@ class Notify(AgentctlCase):
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
         self.assertEqual(cfg["gateways"]["notify"]["apiKey"]["keys"][0]["key"], key)
         m = self.ap.mark()
-        p = self.ap.run("notify", stdin="issue ap-1: merged\n\x1b]0;title\x07abc..def\n".encode(), check=True)
+        p = self.ap.run("notify", stdin="issue tr-1: merged\n\x1b]0;title\x07abc..def\n".encode(), check=True)
         self.assertIn("notified", p.stdout)
-        self.assertEqual(self.sent(), (key, {"chat_id": 123456789, "text": "issue ap-1: merged\n]0;titleabc..def"}))
+        self.assertEqual(self.sent(), (key, {"chat_id": 123456789, "text": "issue tr-1: merged\n]0;titleabc..def"}))
         execs = self.ap.docker("exec", m)
         self.assertEqual(len(execs), 1)
         e = execs[0].args
-        self.assertEqual(e[:5], ["exec", "-i", "ap-gateway", "sh", "-c"])
+        self.assertEqual(e[:5], ["exec", "-i", "tr-gateway", "sh", "-c"])
         self.assertEqual(len(e), 6)
         self.assertIn("http://127.0.0.1:4101/sendMessage", e[5])
-        self.assertNotIn("issue ap-1", e[5])
+        self.assertNotIn("issue tr-1", e[5])
         # the bot token is never read for this: no docker call carries it, by value or by name
         for c in self.ap.calls(m):
             self.assertNotIn("TELEGRAM_BOT_TOKEN", c.env)
@@ -1464,17 +1464,17 @@ class Notify(AgentctlCase):
                 self.assertIn("nothing sent", p.stderr)
                 self.assertEqual(self.ap.docker("exec", m), [])
         p = self.ap.run("notify", "extra", stdin=b"hi", check=False)
-        self.assertIn("usage: agentctl notify < message", p.stderr)
+        self.assertIn("usage: trellis notify < message", p.stderr)
         self.ap.flag("notify-fails")
         p = self.ap.run("notify", stdin=b"hi", check=False)
         self.assertIn("sending failed", p.stderr)
         self.ap.flag("notify-fails", False)
-        self.ap.set_container("ap-gateway", running=False)
+        self.ap.set_container("tr-gateway", running=False)
         p = self.ap.run("notify", stdin=b"hi", check=False)
         self.assertIn("the gateway isn't running", p.stderr)
 
     def test_refuses_a_terminal(self):
-        rc, _, err = run_pty([str(self.ap.opt / "bin" / "agentctl"), "notify"], self.ap.env(), stdout_tty=False)
+        rc, _, err = run_pty([str(self.ap.opt / "bin" / "trellis"), "notify"], self.ap.env(), stdout_tty=False)
         self.assertEqual(rc, 1)
         self.assertIn("give the message on stdin", err)
 
@@ -1493,7 +1493,7 @@ class Notify(AgentctlCase):
 GH_TOKEN = "ghs_" + "T0k-x.y" * 55  # an installation token, as GitHub would answer
 
 
-class GitHub(AgentctlCase):
+class GitHub(TrellisCase):
     """ADR 0032 step 4: the gateway's certificate, what an agent with a git grant gets, and github-token."""
 
     def site(self, **values):
@@ -1542,11 +1542,11 @@ class GitHub(AgentctlCase):
         plain, = self.creates("pi-plain")
         tok = (self.ap.agents / "lead" / "token").read_text().strip()
         self.assertEqual([m for m in opt(lead.argv, "-v") if "gateway-ca" in m],
-                         [f"{self.ap.gw_dir}/tls/ca:/etc/agentplane/gateway-ca:ro"])
+                         [f"{self.ap.gw_dir}/tls/ca:/etc/trellis/gateway-ca:ro"])
         env = opt(lead.argv, "-e")
         for want in ("GH_HOST=gateway:4200", "GH_ENTERPRISE_TOKEN", "GIT_CONFIG_COUNT=3",
-                     "SSL_CERT_DIR=/etc/agentplane/gateway-ca:/etc/ssl/certs",
-                     "NODE_EXTRA_CA_CERTS=/etc/agentplane/gateway-ca/gateway-ca.pem",
+                     "SSL_CERT_DIR=/etc/trellis/gateway-ca:/etc/ssl/certs",
+                     "NODE_EXTRA_CA_CERTS=/etc/trellis/gateway-ca/gateway-ca.pem",
                      "GIT_CONFIG_KEY_0=url.https://gateway:4200/.insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/",
                      "GIT_CONFIG_KEY_2=http.https://gateway:4200/.extraHeader", "GIT_CONFIG_VALUE_2"):
             self.assertIn(want, env)
@@ -1567,26 +1567,26 @@ class GitHub(AgentctlCase):
 
     def test_unmapped_repo_refuses_spawn(self):
         self.up()
-        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="agentplane=acme/agentplane"',
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="trellis=acme/trellis"',
                                                                'GITHUB_REPOS="other=acme/other"')
         (self.ap.etc / "site.env").write_text(text)
         m = self.ap.mark()
         p = self.ap.run("spawn", "pi-lead", "lead", check=False)
-        self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertIn("grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(self.creates("pi-lead", m), [])
 
-    def unmap_agentplane(self):
-        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="agentplane=acme/agentplane"',
+    def unmap_trellis(self):
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="trellis=acme/trellis"',
                                                                'GITHUB_REPOS="other=acme/other"')
         (self.ap.etc / "site.env").write_text(text)
 
     def test_unmapped_repo_refuses_recreate(self):
         self.up()
         self.spawn("pi-lead", "lead")
-        self.unmap_agentplane()
+        self.unmap_trellis()
         m = self.ap.mark()
         p = self.ap.run("recreate", "lead", check=False)
-        self.assertIn("grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertIn("grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(self.creates("pi-lead", m), [])
 
     def test_unmapped_repo_does_not_block_other_agents(self):
@@ -1595,10 +1595,10 @@ class GitHub(AgentctlCase):
         self.up()
         self.spawn("pi-lead", "lead")
         self.spawn("pi-web", "plain")
-        self.unmap_agentplane()
+        self.unmap_trellis()
         p = self.ap.run("destroy", "plain", check=True)
         self.assertIn("gateway key for plain revoked", p.stdout)
-        self.assertIn("agent lead's profile pi-lead grants git on agentplane, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertIn("agent lead's profile pi-lead grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(sorted(self.gateway_keys()), ["lead"])
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
         self.assertEqual(cfg["gateways"]["github"]["apiKey"]["keys"], [])
@@ -1613,7 +1613,7 @@ class GitHub(AgentctlCase):
         before = (self.ap.gw_dir / "config.yaml").read_text()
         p = self.ap.run("reload", check=False)
         self.assertIn("predates its GitHub listener", p.stderr)
-        self.assertIn("agentctl up gateway", p.stderr)
+        self.assertIn("trellis up gateway", p.stderr)
         self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(), before)
 
     def test_github_token(self):
@@ -1628,7 +1628,7 @@ class GitHub(AgentctlCase):
         self.assertEqual(curl.args[-1], "https://api.github.com/app/installations/678/access_tokens")
         self.assertIn("--fail-with-body", curl.args)
         body = json.loads(opt(curl.args, "--data-binary")[0])
-        self.assertEqual(body, {"repositories": ["agentplane"], "permissions": {
+        self.assertEqual(body, {"repositories": ["trellis"], "permissions": {
             "contents": "write", "pull_requests": "write", "metadata": "read"}})
         # the JWT reached curl on stdin, never its arguments: RS256, the App as issuer, under 10 minutes
         cfg = (self.ap.state / "curl.stdin").read_text()
@@ -1647,7 +1647,7 @@ class GitHub(AgentctlCase):
         self.assertEqual((self.ap.state / "github.stdin").read_text(),
                          f"{GH_TOKEN}\n{base64.b64encode(f'x-access-token:{GH_TOKEN}'.encode()).decode()}\n")
         ex, = self.ap.docker("exec", m)
-        self.assertEqual(ex.args[:5], ["exec", "-i", "ap-gateway", "sh", "-c"])
+        self.assertEqual(ex.args[:5], ["exec", "-i", "tr-gateway", "sh", "-c"])
         self.assertIn("/tmp/github/api_token", ex.args[5])
         for c in self.ap.calls():
             self.assertNotIn(GH_TOKEN, "\0".join(c.argv) + "\0".join(c.env.values()))
@@ -1671,7 +1671,7 @@ class GitHub(AgentctlCase):
         self.assertIn("github-token failed", p.stderr)
         self.assertFalse((self.ap.state / "github.stdin").exists())
         key, body = (self.ap.state / "notify.stdin").read_bytes().split(b"\n", 1)
-        self.assertIn("agentctl github-token failed", json.loads(body)["text"])
+        self.assertIn("trellis github-token failed", json.loads(body)["text"])
         # a writing failure in the gateway: refused, notified
         self.ap.flag("curl-http-error", False)
         (self.ap.state / "curl-answer").write_text(json.dumps({"token": GH_TOKEN}))
@@ -1694,7 +1694,7 @@ class GitHub(AgentctlCase):
         p = self.ap.run("github-token", check=False)
         self.assertIn("can't read the GitHub App's key", p.stderr)
         p = self.ap.run("github-token", "x", check=False)
-        self.assertIn("usage: agentctl github-token", p.stderr)
+        self.assertIn("usage: trellis github-token", p.stderr)
 
     def test_github_token_kill_switch(self):
         self.site(GITHUB_APP_ID="12345", GITHUB_INSTALLATION_ID="678")
@@ -1707,7 +1707,7 @@ class GitHub(AgentctlCase):
         self.assertEqual(self.ap.calls(m), [])
 
 
-class KillAll(AgentctlCase):
+class KillAll(TrellisCase):
     """kill-all and resume (ADR 0023)."""
 
     def setUp(self):
@@ -1721,18 +1721,18 @@ class KillAll(AgentctlCase):
         return {n for n, r in self.ap.containers().items() if r == "true"}
 
     def test_kill_all_and_resume(self):
-        self.assertEqual(self.running(), {"ap-gateway", "ap-dns", "pi-pw", "zc-zz"})
+        self.assertEqual(self.running(), {"tr-gateway", "tr-dns", "pi-pw", "zc-zz"})
         p = self.ap.run("kill-all", check=True)
         self.assertIn("KILLED", p.stdout)
         marker = self.marker.read_text().splitlines()
         self.assertRegex(marker[0], r"^killed_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(sorted(marker[1:]), ["stopped=pw", "stopped=zz"])
-        self.assertEqual(self.running(), {"ap-dns"})          # every agent and the gateway, not the resolver
-        self.assertEqual(self.ap.units(), {"agentplane-resolver.service"})
+        self.assertEqual(self.running(), {"tr-dns"})          # every agent and the gateway, not the resolver
+        self.assertEqual(self.ap.units(), {"trellis-resolver.service"})
         self.assertEqual((self.ap.gw_dir / "config.yaml").read_text(),
                          (REPO / "gateway" / "deny-all.yaml").read_text())
         kills = [c.args for c in self.ap.docker("kill")]
-        self.assertEqual(sorted(kills[0][1:]), ["ap-gateway", "pi-pw", "zc-zz"])
+        self.assertEqual(sorted(kills[0][1:]), ["pi-pw", "tr-gateway", "zc-zz"])
 
         # while killed
         for args, what in ((("spawn", "pi-web", "new"), "spawn"), (("recreate", "pw"), "recreate"),
@@ -1740,8 +1740,8 @@ class KillAll(AgentctlCase):
             with self.subTest(args=args):
                 m = self.ap.mark()
                 p = self.ap.run(*args, check=False)
-                self.assertIn(f"the kill switch is set (agentctl kill-all, since", p.stderr)
-                self.assertIn(f"{what} refused until: agentctl resume", p.stderr)
+                self.assertIn(f"the kill switch is set (trellis kill-all, since", p.stderr)
+                self.assertIn(f"{what} refused until: trellis resume", p.stderr)
                 self.assertFalse(self.ap.docker("create", m))
                 self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo"])
         self.ap.run("up", "resolver", check=True)              # the resolver isn't part of the kill
@@ -1760,10 +1760,10 @@ class KillAll(AgentctlCase):
         m = self.ap.mark()
         p = self.ap.run("resume", check=True)
         self.assertFalse(self.marker.exists())
-        self.assertIn("agentctl recreate pw", p.stdout)
-        self.assertIn("agentctl recreate zz", p.stdout)
-        self.assertEqual(len(self.creates("ap-gateway", m)), 1)
-        self.assertEqual(self.running(), {"ap-gateway", "ap-dns"})
+        self.assertIn("trellis recreate pw", p.stdout)
+        self.assertIn("trellis recreate zz", p.stdout)
+        self.assertEqual(len(self.creates("tr-gateway", m)), 1)
+        self.assertEqual(self.running(), {"tr-gateway", "tr-dns"})
         self.assertEqual(sorted(self.gateway_keys()), ["pw", "zz"])
         self.assertFalse(self.ap.run("status", check=True).stdout.startswith("***"))
         self.ap.run("recreate", "pw", check=True)
@@ -1801,18 +1801,18 @@ class KillAll(AgentctlCase):
         self.assertEqual(p.returncode, 1)
         self.assertIn("listing containers (is docker up?)", p.stderr)
         # the units are still stopped, found from the agent directories
-        self.assertEqual(self.ap.units(), {"agentplane-resolver.service"})
+        self.assertEqual(self.ap.units(), {"trellis-resolver.service"})
 
     def test_kill_switch_set_during_spawn_or_recreate(self):
         # kill-all lands after the container is created: its unit is never started
         self.ap.flag("kill-on-create")
-        for args, unit, what in ((("spawn", "pi-web", "late"), "agentplane-pi@late.service", "starting late"),
-                                 (("recreate", "zz"), "agentplane-agent@zz.service", "starting zz")):
+        for args, unit, what in ((("spawn", "pi-web", "late"), "trellis-pi@late.service", "starting late"),
+                                 (("recreate", "zz"), "trellis-agent@zz.service", "starting zz")):
             with self.subTest(args=args):
                 if self.marker.exists():
                     self.marker.unlink()
                 p = self.ap.run(*args, check=False)
-                self.assertIn(f"{what} refused until: agentctl resume", p.stderr)
+                self.assertIn(f"{what} refused until: trellis resume", p.stderr)
                 self.assertNotIn(unit, self.ap.units())
 
 
@@ -1821,7 +1821,7 @@ class BundleScripts(unittest.TestCase):
     a scratch directory standing in for /workspace (ADR 0020)."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-bundle-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-bundle-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.ws = self.tmp / "workspace"
         self.ws.mkdir()
@@ -1915,7 +1915,7 @@ class BundleScripts(unittest.TestCase):
 
 
 class ConfigSection(unittest.TestCase):
-    """config_section, called directly from lib/agentctl/gateway.sh."""
+    """config_section, called directly from lib/trellis/gateway.sh."""
 
     def section(self, text):
         import tempfile
@@ -1923,7 +1923,7 @@ class ConfigSection(unittest.TestCase):
             f.write(text)
             f.flush()
             p = subprocess.run(["bash", "-c", 'source "$1"; config_section "$2"', "bash",
-                                str(REPO / "lib" / "agentctl" / "gateway.sh"), f.name],
+                                str(REPO / "lib" / "trellis" / "gateway.sh"), f.name],
                                capture_output=True, text=True, check=True, env={"PATH": STUB_PATH})
         return p.stdout
 
@@ -1936,7 +1936,7 @@ class ConfigSection(unittest.TestCase):
 
     def test_missing_file(self):
         p = subprocess.run(["bash", "-c", 'source "$1"; config_section /nonexistent; echo rc=$?', "bash",
-                            str(REPO / "lib" / "agentctl" / "gateway.sh")], capture_output=True, text=True)
+                            str(REPO / "lib" / "trellis" / "gateway.sh")], capture_output=True, text=True)
         self.assertEqual(p.stdout, "rc=0\n")
 
 
