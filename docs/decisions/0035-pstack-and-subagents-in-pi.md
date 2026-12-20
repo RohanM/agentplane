@@ -47,7 +47,8 @@ Read or measured 2026-12-19:
   many at once as `AGENTPLANE_SUBAGENTS`.
 - **A profile key `subagents`** (1 to 10; default 4 for pi, none for zeroclaw) sets that number. It isn't a
   power in ADR 0032's sense: subagents share the agent's memory, pids, network, gateway key and budget, which
-  are. The two Claude profiles use 2, since each Claude subagent also runs a Claude Code process.
+  are. The Claude profiles use 4 too, though each Claude subagent also runs a Claude Code process: 4 of
+  those may not fit in 2g (see Memory).
 
 ## Consequences
 - No new privilege: a subagent is the agent itself in another process. Its model calls use the agent's key
