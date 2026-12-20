@@ -126,6 +126,11 @@ pi-claude-bridge.
 - **Not yet on the host.** To try it: rebuild the image (`agentctl recreate` on a pi-dev agent), attach,
   run `/skill:grill-me`, and check pi's startup output for skill warnings.
 
+## Built (2026-12-20): deslop
+- `images/pi/skills/deslop`, copied unchanged but for the `license` field from cursor-team-kit at the
+  commit pstack is pinned to. pstack's `poteto-mode` runs `/deslop` before each commit, and
+  `pstack-pi.md` maps it to this skill. `pi-dev` and `pi-claude` list it.
+
 ## Consequences
 - **Claude agents share the library.** Claude-enabled agents get the same skills through the bridge, so
   we keep one library, not one for pi and one for Claude Code.

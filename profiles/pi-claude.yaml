@@ -22,3 +22,4 @@ mcp_tools: []
 skills:                    # ADR 0033: from images/pi/skills/; grill-me runs only as /skill:grill-me
   - grilling
   - grill-me
+  - deslop                 # pstack's poteto-mode runs it before each commit (images/pi/pstack-pi.md)
