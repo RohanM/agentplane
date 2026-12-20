@@ -190,6 +190,10 @@ impl Store {
         let task = fetch_task(&mut *tx, id).await?;
         let kind = cmd.kind();
         let claim = matches!(cmd, TaskCommand::Claim { .. });
+        let answer = match &cmd {
+            TaskCommand::Answer { answer } => Some(String::from(answer.clone())),
+            _ => None,
+        };
         let state = apply_task(&task.state, cmd)?;
         if claim && !is_ready(&mut *tx, id).await? {
             return Err(StoreError::NotReady(id));
@@ -200,6 +204,9 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         record(&mut tx, actor, ItemRef::Task(id), kind, &state).await?;
+        if let Some(body) = answer {
+            insert_comment(&mut tx, actor, ItemRef::Task(id), body).await?;
+        }
         tx.commit().await?;
         Ok(Task { state, ..task })
     }
@@ -217,24 +224,7 @@ impl Store {
         if !exists(&mut *tx, item).await? {
             return Err(StoreError::NotFound(item));
         }
-        let at = Timestamp::now();
-        let id = sqlx::query_scalar(
-            "INSERT INTO comments (item, actor, body, at) VALUES (?, ?, ?, ?) RETURNING id",
-        )
-        .bind(item.to_string())
-        .bind(actor.to_string())
-        .bind(&body)
-        .bind(at.to_string())
-        .fetch_one(&mut *tx)
-        .await?;
-        let comment = Comment {
-            id,
-            item,
-            actor: actor.clone(),
-            body,
-            at,
-        };
-        record(&mut tx, actor, item, "Commented", &comment).await?;
+        let comment = insert_comment(&mut tx, actor, item, body).await?;
         tx.commit().await?;
         Ok(comment)
     }
@@ -293,6 +283,33 @@ async fn is_ready(db: impl SqliteExecutor<'_>, id: TaskId) -> Result<bool> {
             .fetch_one(db)
             .await?,
     )
+}
+
+async fn insert_comment(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    item: ItemRef,
+    body: String,
+) -> Result<Comment> {
+    let at = Timestamp::now();
+    let id = sqlx::query_scalar(
+        "INSERT INTO comments (item, actor, body, at) VALUES (?, ?, ?, ?) RETURNING id",
+    )
+    .bind(item.to_string())
+    .bind(actor.to_string())
+    .bind(&body)
+    .bind(at.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
+    let comment = Comment {
+        id,
+        item,
+        actor: actor.clone(),
+        body,
+        at,
+    };
+    record(conn, actor, item, "Commented", &comment).await?;
+    Ok(comment)
 }
 
 async fn record(

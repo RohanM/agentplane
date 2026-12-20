@@ -120,6 +120,32 @@ fn is_valid_name(s: &str) -> bool {
 #[serde(transparent)]
 pub struct RunId(pub String);
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct NonBlank(String);
+
+impl TryFrom<String> for NonBlank {
+    type Error = BlankText;
+
+    fn try_from(s: String) -> Result<Self, BlankText> {
+        if s.trim().is_empty() {
+            Err(BlankText)
+        } else {
+            Ok(NonBlank(s))
+        }
+    }
+}
+
+impl From<NonBlank> for String {
+    fn from(text: NonBlank) -> String {
+        text.0
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("text must not be empty or blank")]
+pub struct BlankText;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Goal {
     pub id: GoalId,
@@ -192,7 +218,7 @@ pub enum TaskCommand {
     Accept,
     Claim { agent: AgentName, run: RunId },
     Ask { on: Party, question: String },
-    Answer,
+    Answer { answer: NonBlank },
     SubmitForReview { branch: String, pr: Option<String> },
     Finish { outcome: String },
     Fail { reason: String },
@@ -346,7 +372,7 @@ impl TaskCommand {
             TaskCommand::Accept => "Accept",
             TaskCommand::Claim { .. } => "Claim",
             TaskCommand::Ask { .. } => "Ask",
-            TaskCommand::Answer => "Answer",
+            TaskCommand::Answer { .. } => "Answer",
             TaskCommand::SubmitForReview { .. } => "SubmitForReview",
             TaskCommand::Finish { .. } => "Finish",
             TaskCommand::Fail { .. } => "Fail",
@@ -382,7 +408,7 @@ pub fn apply_task(state: &TaskState, cmd: TaskCommand) -> Result<TaskState, Tran
         (S::Proposed, C::Accept) => Ok(S::Open),
         (S::Open, C::Claim { agent, run }) => Ok(S::Running { agent, run }),
         (S::Running { .. }, C::Ask { on, question }) => Ok(S::Waiting { on, question }),
-        (S::Waiting { .. }, C::Answer) => Ok(S::Open),
+        (S::Waiting { .. }, C::Answer { .. }) => Ok(S::Open),
         (S::Running { .. }, C::SubmitForReview { branch, pr }) => Ok(S::Review { branch, pr }),
         (S::Running { .. } | S::Review { .. }, C::Finish { outcome }) => Ok(S::Done { outcome }),
         (S::Running { .. }, C::Fail { reason }) => Ok(S::Failed { reason }),
@@ -447,6 +473,12 @@ mod tests {
         }
     }
 
+    fn answer() -> TaskCommand {
+        TaskCommand::Answer {
+            answer: NonBlank::try_from("tendril".to_owned()).unwrap(),
+        }
+    }
+
     fn review() -> TaskState {
         TaskState::Review {
             branch: "fix".into(),
@@ -493,7 +525,7 @@ mod tests {
             (S::Proposed, C::Accept, S::Open),
             (S::Open, claim(), running()),
             (running(), ask(), waiting()),
-            (waiting(), C::Answer, S::Open),
+            (waiting(), answer(), S::Open),
             (running(), submit(), review()),
             (running(), finish(), done()),
             (review(), finish(), done()),
@@ -519,7 +551,7 @@ mod tests {
             (S::Open, C::Accept, "Open", "Accept"),
             (S::Open, finish(), "Open", "Finish"),
             (running(), claim(), "Running", "Claim"),
-            (running(), C::Answer, "Running", "Answer"),
+            (running(), answer(), "Running", "Answer"),
             (waiting(), claim(), "Waiting", "Claim"),
             (review(), fail(), "Review", "Fail"),
             (review(), submit(), "Review", "SubmitForReview"),

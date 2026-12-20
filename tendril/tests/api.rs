@@ -323,6 +323,49 @@ async fn comments_are_listed_on_their_item_and_change_no_state() {
 }
 
 #[tokio::test]
+async fn an_answer_reopens_the_task_and_is_saved_as_a_comment() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({})).await;
+    app.command(&task, claim("sprout-1")).await;
+    let ask = json!({ "kind": "Ask", "on": "Operator", "question": "Which repo?" });
+    assert_eq!(app.command(&task, ask).await, StatusCode::OK);
+    let seq = app.last_seq().await;
+
+    for bad in [
+        json!({ "kind": "Answer" }),
+        json!({ "kind": "Answer", "answer": "" }),
+        json!({ "kind": "Answer", "answer": " \n\t" }),
+    ] {
+        assert_eq!(app.command(&task, bad).await, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(app.task_state(&task).await, "Waiting");
+
+    let answer = json!({ "kind": "Answer", "answer": "Use tendril." });
+    assert_eq!(app.command(&task, answer).await, StatusCode::OK);
+
+    let (_, detail) = app.get(&format!("/api/tasks/{task}")).await;
+    assert_eq!(detail["state"]["kind"], "Open");
+    let comments = detail["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["body"], "Use tendril.");
+    assert_eq!(comments[0]["actor"], "operator");
+    let kinds: Vec<_> = app
+        .events_after(seq)
+        .await
+        .iter()
+        .map(|e| (e["item"].as_str().unwrap().to_owned(), e["kind"].clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (task.clone(), json!("Answer")),
+            (task.clone(), json!("Commented"))
+        ]
+    );
+}
+
+#[tokio::test]
 async fn goal_commands_move_the_goal_through_its_states() {
     let app = App::new().await;
     let goal = app.create_goal().await;
