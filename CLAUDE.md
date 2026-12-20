@@ -17,7 +17,7 @@ Before 2026-12-20 this project was called agentplane and its command agentctl; A
 ## Working here
 
 - Claude runs as the unprivileged user, which is not in the `docker` group. Privileged steps are run by the human (`! sudo …`), or through `sudo -u trellis trellis`.
-- Inside an trellis sandbox (an agent container, with no docker or sudo at all), also read `docs/sandbox-dev.md`: how to run the checks there and hand work back.
+- Inside a trellis sandbox (an agent container, with no docker or sudo at all), also read `docs/sandbox-dev.md`: how to run the checks there and hand work back.
 - Shell: bash with `set -euo pipefail`. Run `shellcheck` on scripts before committing.
 - Run `tests/run.sh` before committing and before merging to `main` (shellcheck, unit tests, trellis under stubs; ADR 0022).
 - Unverified assumptions are marked `TODO`, with what would verify them.

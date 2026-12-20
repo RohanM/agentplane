@@ -1,4 +1,4 @@
-# Working on trellis from inside an trellis sandbox
+# Working on trellis from inside a trellis sandbox
 
 For agents (pi, or Claude through pi-claude-bridge) that develop this repo from a pi container (ADR 0021).
 `CLAUDE.md` still applies in full: its invariants and conventions are the rules. This file only adds what

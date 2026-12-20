@@ -63,7 +63,7 @@ below).
 | `lib/trellis/` | trellis's code by area (common, gateway, resolver, agents, lifecycle, workspace, bundle, killswitch, commands, notify, policy, github), sourced from the installed copy. `shellcheck -x bin/trellis` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`trellis bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
 | `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for the gateway (ADR 0017, 0034). |
-| `bin/broker.py` | The broker (ADR 0032): a host service offering agents lifecycle MCP tools through the gateway, each call an `trellis --as <agent>` call. |
+| `bin/broker.py` | The broker (ADR 0032): a host service offering agents lifecycle MCP tools through the gateway, each call a `trellis --as <agent>` call. |
 | `host/` | systemd units, sudoers drop-in, firewall rules. |
 | `gateway/` | agentgateway config template. |
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
