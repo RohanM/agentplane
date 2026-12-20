@@ -52,7 +52,7 @@ enum GoalOutcome { Achieved, Abandoned }
 
 struct Task {
 	id: TaskId,
-	goal: Option<GoalId>,     // None for a task the operator files by hand
+	goal: GoalId,             // every task has one. One-off work goes under a goal such as "Inbox".
 	title: String,
 	brief: String,            // the sprout's prompt. Written by the gardener or the operator.
 	profile: ProfileName,     // which kind of sprout
@@ -81,6 +81,8 @@ enum Actor { Operator, Agent(AgentName), Tendril }
 ```
 
 The `TaskState` enum puts each fact in one place. A running task always has an agent. A task in review always has a branch. No second boolean has to agree with a status string.
+
+Every task belongs to a goal (operator, 2026-12-20). A gardener is the only owner Tendril starts sprouts for, so Tendril never needs to act as the operator in Trellis. Closing a goal leaves its unfinished tasks as they are. They stop being ready, and the gardener or the operator cancels them. A closed goal accepts no new tasks.
 
 Two kinds of text are kept apart, as ADR 0025 in Trellis did with notes and comments. `charter`, `journal`, and `brief` go into prompts, and only the operator or the owning gardener may write them. Comments, reports, and questions are data. An agent reads them, but Tendril never splices them into another agent's prompt as instructions.
 
@@ -128,12 +130,14 @@ agents ── gateway :3000 ──┘  MCP tools: tasks, comments, journal (call
 
 Tendril is a host service under its own system user, like the Trellis broker. It reaches Trellis in two ways.
 
-1. **Tendril drives agents through the `trellis` command**, always with `--as <agent>`. When a gardener's task goes to a sprout, Tendril runs `trellis --as <gardener> spawn <profile> <name>`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. A task the operator files by hand runs as an owner agent, such as `tendril-root`, whose `spawn` grant lists the profiles those tasks may use. Tendril never gets the operator's full `trellis` access, which would make it root-equivalent.
+1. **Tendril drives agents through the `trellis` command**, always with `--as <agent>`. When a gardener's task goes to a sprout, Tendril runs `trellis --as <gardener> spawn <profile> <name>`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. Every task belongs to a goal, so every sprout has a gardener to act as. Tendril never gets the operator's full `trellis` access, which would make it root-equivalent through the `docker` group.
 2. **Agents reach Tendril through the gateway**, as a second MCP target next to the broker. The gateway sets the caller's name in a header, as it already does for the broker. Tendril trusts no other identity. A gardener may edit only its own goal's tasks. A sprout may comment on its task, ask a question, or propose a task.
 
 ### The two loops
 
 **The dispatcher** runs ready tasks. For each one it spawns a sprout with the task's profile, sends the repo in, runs it with the brief on stdin, and records the result. A sprout with a git grant pushes a branch, so the task moves to `Review`. A sprout without one finishes with `Done` or `Failed` and its report as a comment. Then the dispatcher destroys the sprout. Each step is keyed by task and run, so a restart in the middle resumes or cleans up and does not start a second sprout.
+
+A sprout that needs input asks a question, which moves its task to `Waiting`, and then exits. The operator or the gardener answers. Tendril saves the answer as a comment and moves the task back to `Open`, and a new sprout picks it up. That sprout's prompt is the brief, then the question and the answer. The answer goes in as instructions, because only the operator or the gardener can write one. The question goes in quoted and labelled as text from the previous sprout, because a sprout wrote it.
 
 **The wake scheduler** runs gardeners. These events wake a goal's gardener:
 
@@ -214,4 +218,3 @@ Each phase ends in a check you can run.
 
 The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. `docs/trellis-handover.md` is the brief for the Trellis agent.
 
-- **Decide** whether hand-filed tasks run as an owner agent such as `tendril-root`. The handover proposes it.

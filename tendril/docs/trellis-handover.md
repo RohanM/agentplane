@@ -44,7 +44,7 @@ Build:
 - A sudoers rule for the Tendril system user, modelled on the `trellis-broker` rule in `host/sudoers.d/trellis`. It allows `/usr/local/sbin/trellis ^--as <name> (...)$` for `spawn`, `run`, `status --json`, `destroy`, `bundle-in`, and `bundle-out`, plus the new flags from changes 3 and 4.
 - Install the rule only when the site names a Tendril user, for example `TENDRIL_USER`. Tendril's own install creates its user and service. Trellis owns only the sudoers rule and the firewall opening.
 
-Open decision for the operator. The operator can also file a task by hand, with no gardener behind it. The broker rule allows `--as <agent>` only, so Tendril cannot act as the operator. Giving Tendril's user full `trellis` would make Tendril root-equivalent through the `docker` group. The proposal is an owner agent instead, such as `tendril-root`, whose profile's `spawn` grant lists the profiles that hand-filed tasks may use. It owns those sprouts and never needs to run. Check whether `--as` works for an agent that has no running container, and say what Trellis needs for that.
+Tendril never acts as the operator. Every Tendril task belongs to a goal, so every sprout has a gardener as its owner (operator, 2026-12-20). Tendril's user therefore needs `--as <agent>` alone, like the broker. Do not give it full `trellis`, which would make it root-equivalent through the `docker` group.
 
 Check: as the Tendril user, `sudo -u trellis trellis --as <gardener> spawn <profile> <name>` succeeds for a profile in the gardener's `spawn` grant, and fails for one outside it. Any subcommand not in the list is refused by sudo.
 
