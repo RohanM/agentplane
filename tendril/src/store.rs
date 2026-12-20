@@ -25,6 +25,8 @@ pub enum StoreError {
     Transition(#[from] TransitionError),
     #[error("{0} has a blocker that is not Done")]
     NotReady(TaskId),
+    #[error("{0} is closed and takes no new tasks")]
+    GoalClosed(GoalId),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -128,12 +130,16 @@ impl Store {
 
     pub async fn create_task(&self, actor: &Actor, new: NewTask) -> Result<Task> {
         let mut tx = self.begin().await?;
-        let tasks = new.blocked_by.iter().chain(&new.discovered_from);
-        let references =
-            std::iter::once(ItemRef::Goal(new.goal)).chain(tasks.map(|&id| ItemRef::Task(id)));
-        for item in references {
-            if !exists(&mut *tx, item).await? {
-                return Err(StoreError::UnknownReference(item));
+        let goal = match fetch_goal(&mut *tx, new.goal).await {
+            Err(StoreError::NotFound(item)) => Err(StoreError::UnknownReference(item)),
+            found => found,
+        }?;
+        if let GoalState::Closed { .. } = goal.state {
+            return Err(StoreError::GoalClosed(goal.id));
+        }
+        for &id in new.blocked_by.iter().chain(&new.discovered_from) {
+            if !exists(&mut *tx, ItemRef::Task(id)).await? {
+                return Err(StoreError::UnknownReference(ItemRef::Task(id)));
             }
         }
         let state = if new.proposed {

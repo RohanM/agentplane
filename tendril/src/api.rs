@@ -43,7 +43,9 @@ impl IntoResponse for ApiError {
                 StatusCode::BAD_REQUEST
             }
             ApiError::Store(S::NotFound(_)) => StatusCode::NOT_FOUND,
-            ApiError::Store(S::Transition(_) | S::NotReady(_)) => StatusCode::CONFLICT,
+            ApiError::Store(S::Transition(_) | S::NotReady(_) | S::GoalClosed(_)) => {
+                StatusCode::CONFLICT
+            }
             ApiError::Store(S::Db(_) | S::Migrate(_)) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let message = if status.is_server_error() {

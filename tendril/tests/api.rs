@@ -174,6 +174,36 @@ async fn tasks_are_ready_only_while_their_goal_is_active() {
 }
 
 #[tokio::test]
+async fn a_closed_goal_takes_no_new_tasks_and_a_paused_goal_does() {
+    let app = App::new().await;
+    let closed = app.create_goal().await;
+    let kept = app.create_task(&closed, json!({})).await;
+    app.post(
+        &format!("/api/goals/{closed}/commands"),
+        json!({ "kind": "Close", "outcome": "Achieved" }),
+    )
+    .await;
+    let seq = app.last_seq().await;
+
+    let (status, body) = app.post("/api/tasks", task_body(&closed)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(app.events_after(seq).await, Vec::<Value>::new());
+    let (_, detail) = app.get(&format!("/api/goals/{closed}")).await;
+    assert_eq!(ids(&detail["tasks"]), [kept.as_str()]);
+    assert_eq!(app.task_state(&kept).await, "Open");
+
+    let paused = app.create_goal().await;
+    app.post(
+        &format!("/api/goals/{paused}/commands"),
+        json!({ "kind": "Pause" }),
+    )
+    .await;
+    let task = app.create_task(&paused, json!({})).await;
+    assert_eq!(app.task_state(&task).await, "Open");
+    assert_eq!(app.ready().await, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn only_one_of_two_concurrent_claims_wins() {
     let app = App::new().await;
     let goal = app.create_goal().await;
