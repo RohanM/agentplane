@@ -58,8 +58,9 @@ purpose) and `docs/plans/`. `CLAUDE.md` gets one line: "Before 2026-12-20 this p
 agentplane and its command agentctl; ADRs before 0038 use those names." Everything else is rewritten.
 
 ### Credit
-README credits Nate Berkopec's *agent plane* near the top, linking `github.com/speedshop/agent-plane`
-(which `SECURITY.md` already credits), and says the project was called agentplane until 2026-12-20.
+README credits Nate Berkopec's *agent plane* near the top, linking his blog post
+(`speedshop.co/blog/cybersecurity-and-ai/`) and `github.com/speedshop/agent-plane` (which `SECURITY.md`
+already credits), and says the project was called agentplane until 2026-12-20.
 
 ### Compatibility
 None. No alias, no fallback, no dual-label matching, and no migration script. `uninstall.sh` and

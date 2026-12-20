@@ -8,8 +8,9 @@ credentials, enforces per-agent allowlists and budgets, and logs every call. Tha
 runs as the unmodified Claude Code CLI on the operator's subscription: a Claude-enabled agent holds only a
 placeholder, and the gateway adds the operator's subscription token on its Anthropic route (ADR 0009, 0034).
 
-Inspired by Nate Berkopec's [*agent plane*](https://github.com/speedshop/agent-plane): trellis began as an
-implementation of that idea, and was called agentplane until 2026-12-20 (ADR 0038).
+Inspired by Nate Berkopec's *agent plane* ([the blog post](https://www.speedshop.co/blog/cybersecurity-and-ai/),
+[the repo](https://github.com/speedshop/agent-plane)): trellis began as an implementation of that idea, and
+was called agentplane until 2026-12-20 (ADR 0038).
 
 > Status: **running**; what has run on the host is [below](#on-the-host). Roadmap: `docs/architecture.md` §5.
 > Unverified items are marked `TODO`.
