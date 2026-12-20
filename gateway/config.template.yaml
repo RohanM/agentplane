@@ -1,5 +1,5 @@
 # agentgateway config template (v1.8.1; syntax verified in Phase 0 against mocks).
-# agentctl renders it to /var/lib/agentplane/gateway/config.yaml (writable: the gateway may rewrite its config).
+# trellis renders it to /var/lib/trellis/gateway/config.yaml (writable: the gateway may rewrite its config).
 #
 # Secrets never appear in the rendered file:
 #   - provider keys: read from files  -> {file: /run/secrets/<name>}   (hot-reloads on change)
@@ -7,16 +7,16 @@
 #   - Telegram token: env var          -> $TELEGRAM_BOT_TOKEN           (needs a restart to change)
 #   - session key: env var SESSION_KEY (if unset, the gateway appends a generated key to this file)
 #   - the GitHub App's installation token: files in /tmp/github, a tmpfs inside the container, written there by
-#     `agentctl github-token` through docker exec (ADR 0032 step 4); reloaded on change
+#     `trellis github-token` through docker exec (ADR 0032 step 4); reloaded on change
 # Only the secret files the gateway needs are mounted, one by one, read-only at /run/secrets/<name>. The env
-# vars pass through agentctl's own environment (`docker -e NAME`), never a command line; Docker does keep
+# vars pass through trellis's own environment (`docker -e NAME`), never a command line; Docker does keep
 # them in the container's config (`docker inspect`, review F10, ADR 0027).
 #
-# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by agentctl with YAML flow lists,
+# @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by trellis with YAML flow lists,
 # built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
 # every MCP tool (ADR 0024), then an allow rule for the broker's tools. @BROKER_URL@: the broker, on the host's
-# ap-mcp address (ADR 0032). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
-# @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: agentctl's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
+# tr-mcp address (ADR 0032). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
+# @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: trellis's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
 # @CLAUDE_AUTH@: the claude-* route's auth (ADR 0034), or null when the gateway has no Claude token.
 # @GITHUB_KEYS@ and @GITHUB_RULES@: the GitHub listener's keys and allow rules, from profiles' grants.git and the
 # site's GITHUB_REPOS (ADR 0032 step 4).
@@ -52,9 +52,9 @@ llm:
       # custom header (ANTHROPIC_CUSTOM_HEADERS). ZeroClaw's OpenAI-style provider sends Authorization: Bearer.
       # VERIFIED against mocks 2026-12-09: this policy leaves Authorization untouched; missing/wrong token -> 401.
       location:
-        expression: '"x-agentplane-token" in request.headers ? request.headers["x-agentplane-token"] : request.headers["authorization"].stripPrefix("Bearer ")'
+        expression: '"x-trellis-token" in request.headers ? request.headers["x-trellis-token"] : request.headers["authorization"].stripPrefix("Bearer ")'
       keys: @AGENT_LLM_KEYS@                  # rendered as a flow list: [] or [{...}, ...]
-      # example entry (one per agent; written by agentctl spawn, Phase 4):
+      # example entry (one per agent; written by trellis spawn, Phase 4):
       # - key: "<agent token>"                 # TODO: switch to keyHash: sha256:<hex> (documented, untested)
       #   metadata: {name: assistant, user: assistant}
       #   allowedModels: ["kimi-k3", "claude-*"]  # the profile's Go model(s); claude-* only if claude_code
@@ -69,12 +69,12 @@ llm:
       # catalog's Claude prices should count against the USD budget (ADR 0015).
   models:
   # Claude (ADR 0009, 0034): Claude Code in the agent sends a placeholder token; the gateway replaces
-  # Authorization with the operator's subscription token, read from the file agentctl mounts. The OAuth
+  # Authorization with the operator's subscription token, read from the file trellis mounts. The OAuth
   # anthropic-beta value and the rest pass through, and the agent's gateway token is stripped. Only keys
   # allowed claude-* get here (403 for others), and render.py allows it to none when there's no token file
   # (auth: null). VERIFIED 2026-12-19 natively (v1.8.1, mock upstream, Claude Code 2.1.353 with the
   # placeholder): exactly one Authorization reaches the upstream, with the file's value; anthropic-beta and
-  # anthropic-version unchanged; x-agentplane-token removed; /v1/messages and /v1/messages/count_tokens;
+  # anthropic-version unchanged; x-trellis-token removed; /v1/messages and /v1/messages/count_tokens;
   # per-agent usage logged, neither token. A config naming a missing file fails --validate-only, and a hot
   # reload of one is refused (the old config stays).
   # The rule: only Claude Code's own user agent (claude-cli/<version> (external, ...)). Spoofable; it marks
@@ -85,14 +85,14 @@ llm:
     params:
       baseUrl: "https://api.anthropic.com/v1"       # must end in /v1
     requestHeaders:
-      remove: [x-agentplane-token]
+      remove: [x-trellis-token]
     authorization:
       rules: ['"user-agent" in request.headers && request.headers["user-agent"].startsWith("claude-cli/")']
     auth: @CLAUDE_AUTH@
   # OpenCode Go: ZeroClaw's main model (ADR 0009; docs/architecture.md Phase 0 item 4).
   # Chat completions: https://opencode.ai/inference/go/openai/v1/chat/completions (Bearer key).
   # Go requires, on every chat request:
-  #   - User-Agent naming our product (not a generic SDK/HTTP-library name), e.g. "agentplane/0.1"
+  #   - User-Agent naming our product (not a generic SDK/HTTP-library name), e.g. "trellis/0.1"
   #   - x-opencode-session: ses_<id>, stable per conversation (routing/cache).
   # The User-Agent is always set to ours. A client's own x-opencode-session is kept: pi sends one per
   # conversation (ADR 0011). ZeroClaw sends none and has no conversation id, so it gets one per agent.
@@ -106,9 +106,9 @@ llm:
       apiKey: {file: /run/secrets/opencode_go_api_key}
       baseUrl: "https://opencode.ai/inference/go/openai/v1"
     requestHeaders:
-      set: {user-agent: "agentplane/0.1"}
+      set: {user-agent: "trellis/0.1"}
     requestTransformation:
-      set: {x-opencode-session: '"x-opencode-session" in request.headers ? request.headers["x-opencode-session"] : "ses_agentplane_" + apiKey.user'}
+      set: {x-opencode-session: '"x-opencode-session" in request.headers ? request.headers["x-opencode-session"] : "ses_trellis_" + apiKey.user'}
 
 # ---------------------------------------------------------------- MCP :3000
 mcp:
@@ -127,14 +127,14 @@ mcp:
       # (render.py refuses mcp_tools until MCP backends exist). VERIFIED 2026-12-14 (v1.8.1, one stdio test
       # target): [] lists and calls the tool; ["false"] lists none and refuses the call; that rule form
       # allows only agent x. TODO: check mcp.tool.name with several targets (prefixed tool names).
-      # After it, 'mcp.tool.target == "broker"': every agent sees the broker's tools, and agentctl decides what
+      # After it, 'mcp.tool.target == "broker"': every agent sees the broker's tools, and trellis decides what
       # each call may do (ADR 0032).
       rules: @MCP_RULES@
   # The broker (ADR 0032, bin/broker.py): agents' lifecycle tools, a host service on the host's address on the
-  # ap-mcp bridge (the first address of NET_MCP_SUBNET, port 3100), which the firewall opens to that bridge
-  # alone. The gateway sets x-agentplane-agent to the agent its key names, replacing any value the client
+  # tr-mcp bridge (the first address of NET_MCP_SUBNET, port 3100), which the firewall opens to that bridge
+  # alone. The gateway sets x-trellis-agent to the agent its key names, replacing any value the client
   # sent, and removes the agent's token; the broker trusts that header alone. So nothing but the gateway may
-  # be attached to ap-mcp: fetch/search backends (planned there) need a network of their own, or the broker a
+  # be attached to tr-mcp: fetch/search backends (planned there) need a network of their own, or the broker a
   # backend key first. requestTimeout: the default is 10s, and spawn and destroy can take minutes.
   # VERIFIED 2026-12-19 natively (v1.8.1; tests/test_gateway_validate.py BrokerRoute): the header on every
   # request, forged ones replaced; no Unix-socket backends in v1.8.1 (unix: hosts fail validation).
@@ -144,7 +144,7 @@ mcp:
     policies:
       transformations:
         request:
-          set: {x-agentplane-agent: 'apiKey.user'}
+          set: {x-trellis-agent: 'apiKey.user'}
       http: {requestTimeout: 900s}
 
 # ---------------------------------------------------------------- Telegram :4100 (ADR 0007, 0024)
@@ -162,24 +162,24 @@ gateways:
       mode: strict
       location: {header: {name: authorization, prefix: "Basic "}}
       keys: @AGENT_TELEGRAM_KEYS@                # [] or [{key: base64(name:token), metadata: {user: name}}, ...]
-  # agentctl notify (ADR 0029): a short plain-text message to the operator's own chat, sent by agentctl
-  # from inside this container (`docker exec ap-gateway curl http://127.0.0.1:4101/...`). Not reachable from
-  # agents: the firewall lets them reach only 3000, 4000, 4100 and 4200 here, and the key is agentctl's alone
-  # (/var/lib/agentplane/gateway/notify_key, never in an agent's config). The route below takes only
+  # trellis notify (ADR 0029): a short plain-text message to the operator's own chat, sent by trellis
+  # from inside this container (`docker exec tr-gateway curl http://127.0.0.1:4101/...`). Not reachable from
+  # agents: the firewall lets them reach only 3000, 4000, 4100 and 4200 here, and the key is trellis's alone
+  # (/var/lib/trellis/gateway/notify_key, never in an agent's config). The route below takes only
   # sendMessage, to the site's TELEGRAM_USER_ID, with no other field (no parse_mode, buttons or forwards).
   notify:
     port: 4101
     apiKey:
       mode: strict
-      location: {header: {name: x-agentplane-notify}}
-      keys: @NOTIFY_KEYS@                        # [{key: <agentctl's notify key>, metadata: {user: agentctl-notify}}]
+      location: {header: {name: x-trellis-notify}}
+      keys: @NOTIFY_KEYS@                        # [{key: <trellis's notify key>, metadata: {user: trellis-notify}}]
   # GitHub (ADR 0032 step 4; docs/plans/github-stand-in-tokens.md, stages 1 and 2). To agents this looks like a
   # GitHub Enterprise host, gateway:4200, over TLS: git smart HTTP at /<owner>/<repo>[.git]/... goes on to
   # github.com, REST at /api/v3/... to api.github.com (routes github-git and github-api below). The certificate
-  # is agentctl's (/data/tls, made at up gateway), from a CA name-constrained to DNS:gateway whose key it
+  # is trellis's (/data/tls, made at up gateway), from a CA name-constrained to DNS:gateway whose key it
   # never stores; agents with a git grant trust that CA.
   # Only agents with a git grant hold a key: their gateway token, which gh sends as `token <t>` (GH_ENTERPRISE_
-  # TOKEN) and git as Basic base64(x-access-token:<t>) (an extraHeader agentctl gives them); @GITHUB_KEYS@ has
+  # TOKEN) and git as Basic base64(x-access-token:<t>) (an extraHeader trellis gives them); @GITHUB_KEYS@ has
   # both forms. Others get 401. The rules (render.py GITHUB_ACCESS) allow each agent the requests its level
   # allows on its granted repos: read (fetch, GET on the repo, user, rate_limit, meta), push (also push, and
   # create or update pull requests and comments), merge (also PUT .../pulls/<n>/merge). Anything else, GraphQL
@@ -253,7 +253,7 @@ routes:
 # TODO: multipart uploads (sendPhoto etc.) are untested; check with a ZeroClaw agent sending a file. The TLS route
 # works (verified 2026-12-13, docs/architecture.md §5 item 13).
 # GitHub (ADR 0032 step 4): the agent's credential is replaced by the App's installation token, read from files
-# agentctl github-token writes inside this container (watched: a new token takes effect without a reload).
+# trellis github-token writes inside this container (watched: a new token takes effect without a reload).
 # Until the first one they're empty (images/gateway/gateway-start), and GitHub answers 401.
 - name: github-git
   gateways: [github]

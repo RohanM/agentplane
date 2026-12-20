@@ -1,10 +1,10 @@
-# pstack in pi (agentplane)
+# pstack in pi (trellis)
 
-pstack skills use Cursor names. In an agentplane pi agent, read this file once per session, then map each
-Cursor name in a skill with the tables below. `<pstack>` is `/opt/agentplane/pstack`, which holds `skills/`,
+pstack skills use Cursor names. In an trellis pi agent, read this file once per session, then map each
+Cursor name in a skill with the tables below. `<pstack>` is `/opt/trellis/pstack`, which holds `skills/`,
 `docs/`, `agents/` and `README.md` (read-only). If a Cursor field has no row, drop it and say so.
 
-You run in a sandbox: one container, no Cursor, no IDE, often headless (`agentctl run`, nobody watching).
+You run in a sandbox: one container, no Cursor, no IDE, often headless (`trellis run`, nobody watching).
 Work autonomously. When a skill says to ask the user, decide yourself, say what you decided, and go on.
 
 ## Tools
@@ -15,7 +15,7 @@ Work autonomously. When a skill says to ask the user, decide yourself, say what 
 | `AskQuestion` | Absent. Ask in plain text only when someone is attached; otherwise decide and say so. |
 | Open a todolist, or copy steps into the todolist tool | The `todo` tool. |
 | Run another pstack skill (`/name` or "the **name** skill") | `read` `<pstack>/skills/<name>/SKILL.md` and follow it. When you tell the user to type it, write `/skill:<name>`. |
-| `/deslop` from `cursor-team-kit` | `read` `/opt/agentplane/skills/deslop/SKILL.md` and follow it. Every pi image has it. |
+| `/deslop` from `cursor-team-kit` | `read` `/opt/trellis/skills/deslop/SKILL.md` and follow it. Every pi image has it. |
 | `Grep`, `Glob`, `ReadFile`, `Shell` | `bash` with `rg` and `fd` (both installed), `read`, `bash`. |
 | `StrReplace`, `Write` | `edit`, `write`. |
 | MCP tools named in a skill | Only the servers your profile configures (`pi mcp list`). Others are absent: skip the step with the line below. |

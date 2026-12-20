@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # claude-token: mint the operator's Claude Code token and store it for the gateway (ADR 0017, 0034).
 # Run by the human, as yourself: `claude setup-token` signs in through your browser, and storing the token
-# takes sudo. Not part of agentctl, which runs as agentplane and can't do either.
+# takes sudo. Not part of trellis, which runs as trellis and can't do either.
 #
 #   bin/claude-token           run `claude setup-token`, capture the token it prints, store it
 #   bin/claude-token --stdin   store a token minted elsewhere (paste it, then Enter)
 #
 # The token never appears in a command line (it's piped into sudo tee). What `claude setup-token` prints is
 # recorded in a private temporary directory, removed on exit. The gateway reads the token when its container
-# is created, so it keeps the old one until `agentctl up gateway`. Agents never hold it (ADR 0034).
+# is created, so it keeps the old one until `trellis up gateway`. Agents never hold it (ADR 0034).
 set -euo pipefail
 
-DEST=/etc/agentplane/secrets/claude/operator.oauth_token
+DEST=/etc/trellis/secrets/claude/operator.oauth_token
 TOKEN_RE='sk-ant-oat01-[A-Za-z0-9_-]{20,300}'
 
 die() { echo "claude-token: $*" >&2; exit 1; }
@@ -54,9 +54,9 @@ esac
 [[ "$token" =~ ^${TOKEN_RE}$ ]] || die "that doesn't look like a setup-token token (sk-ant-oat01-…); nothing stored"
 
 say "storing it in $DEST (sudo)"
-sudo install -d -m 0750 -o root -g agentplane "$(dirname "$DEST")"
-sudo install -m 0640 -o root -g agentplane /dev/null "$DEST.new"
+sudo install -d -m 0750 -o root -g trellis "$(dirname "$DEST")"
+sudo install -m 0640 -o root -g trellis /dev/null "$DEST.new"
 printf '%s' "$token" | sudo tee "$DEST.new" >/dev/null
 sudo mv -f "$DEST.new" "$DEST"
 say "stored (…${token: -4}) on $(date -u +%F). A setup-token lasts a year from when it was minted."
-say "the gateway uses it once restarted (agents keep running; calls in flight fail): sudo -u agentplane agentctl up gateway"
+say "the gateway uses it once restarted (agents keep running; calls in flight fail): sudo -u trellis trellis up gateway"

@@ -1,6 +1,6 @@
-# blocky resolver image (ADR 0004). Built by `agentctl up resolver` with build args from versions.env:
+# blocky resolver image (ADR 0004). Built by `trellis up resolver` with build args from versions.env:
 #   docker build --build-arg BASE_IMAGE --build-arg BLOCKY_VERSION --build-arg BLOCKY_ASSET \
-#                --build-arg BLOCKY_SHA256 -t agentplane/resolver:<ver> .
+#                --build-arg BLOCKY_SHA256 -t trellis/resolver:<ver> .
 ARG BASE_IMAGE   # from versions.env, pinned by digest; no default, so a build without it fails
 FROM ${BASE_IMAGE} AS fetch
 ARG BLOCKY_VERSION

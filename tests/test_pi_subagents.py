@@ -1,5 +1,5 @@
 """Every pi agent's standard set on the real pi: pstack's skills, the todo tool, and pi's subagent extension as
-images/pi/subagent.patch changes it, all started through images/pi/agentplane-pi.
+images/pi/subagent.patch changes it, all started through images/pi/trellis-pi.
 
 tests/run.sh installs the pinned Node and pi (versions.env, images/pi/package-lock.json) and passes them in
 PI_TEST_NODE_BIN and PI_TEST_MODULES; without them these tests skip. The model is a scripted stub of OpenCode
@@ -92,7 +92,7 @@ def serve(model):
 class StandardSet(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = Path(tempfile.mkdtemp(prefix="ap-pi-"))
+        cls.tmp = Path(tempfile.mkdtemp(prefix="tr-pi-"))
         # The image's layout: pi's examples with the patch applied as the Dockerfile applies it.
         cls.mods = cls.tmp / "modules"
         ext = cls.mods / EXTENSIONS
@@ -103,8 +103,8 @@ class StandardSet(unittest.TestCase):
                        check=True)
         cls.bin = cls.tmp / "bin"
         cls.bin.mkdir()
-        shim = cls.bin / "agentplane-pi"          # the repo's copy isn't executable (the Dockerfile sets 0755)
-        shim.write_text(f'#!/bin/sh\nexec bash {REPO / "images/pi/agentplane-pi"} "$@"\n')
+        shim = cls.bin / "trellis-pi"          # the repo's copy isn't executable (the Dockerfile sets 0755)
+        shim.write_text(f'#!/bin/sh\nexec bash {REPO / "images/pi/trellis-pi"} "$@"\n')
         shim.chmod(0o755)
         (cls.bin / "pi").symlink_to(Path(MODULES) / ".bin/pi")
 
@@ -122,11 +122,11 @@ class StandardSet(unittest.TestCase):
             "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "0" * 64}}}))
         env = {"PATH": f"{self.bin}:{NODE_BIN}:/usr/bin:/bin", "HOME": str(agent / "home"),
                "PI_CODING_AGENT_DIR": str(agent), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1",
-               "AGENTPLANE_MODEL": "deepseek-v4.1-flash", "AGENTPLANE_SKILLS": "",
-               "AGENTPLANE_SUBAGENTS": str(subagents), "AGENTPLANE_SUBAGENTS_DIR": str(REPO / "images/pi/subagents"),
-               "AGENTPLANE_PSTACK_DIR": str(REPO / "images/pi/pstack"), "AGENTPLANE_PI_MODULES": str(self.mods)}
+               "TRELLIS_MODEL": "deepseek-v4.1-flash", "TRELLIS_SKILLS": "",
+               "TRELLIS_SUBAGENTS": str(subagents), "TRELLIS_SUBAGENTS_DIR": str(REPO / "images/pi/subagents"),
+               "TRELLIS_PSTACK_DIR": str(REPO / "images/pi/pstack"), "TRELLIS_PI_MODULES": str(self.mods)}
         # In -p mode pi reads piped stdin as the prompt and waits for its end: closed unless given.
-        args = ["agentplane-pi", "-p", "--no-session"] + ([prompt] if prompt else [])
+        args = ["trellis-pi", "-p", "--no-session"] + ([prompt] if prompt else [])
         r = subprocess.run(args, env=env, cwd=agent, input=stdin, stdin=None if stdin else subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
@@ -156,7 +156,7 @@ class StandardSet(unittest.TestCase):
         self.assertEqual(model.max_in_flight, 2)
         # Each subagent got the general-purpose agent's prompt from images/pi/subagents.
         for c in children:
-            self.assertIn("You are a subagent of an agentplane pi agent", c["system"])
+            self.assertIn("You are a subagent of an trellis pi agent", c["system"])
 
     def test_parallel_subagents_up_to_the_profile(self):
         _, model = self.run_pi("start", tasks=3, subagents=3)
@@ -175,7 +175,7 @@ class StandardSet(unittest.TestCase):
         self.assertNotIn("<name>unslop</name>", first["system"])
 
     def test_a_task_on_stdin_runs_a_skill(self):
-        # agentctl run pipes the task to agentplane-pi --print. pi expands /skill:<name> only when the
+        # trellis run pipes the task to trellis-pi --print. pi expands /skill:<name> only when the
         # name is followed by a space: "/skill:unslop\n..." would reach the model as typed.
         _, model = self.run_pi(None, stdin="/skill:unslop Work on this issue.\n\n# Issue\n\nTighten it.\n")
         first = model.calls[0]["user"]

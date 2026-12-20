@@ -2,7 +2,7 @@
 # Sourced by the test stubs. stub_log NAME ARGS...: record one call as NUL-separated argv in
 # $STUB_STATE/calls/NNNN.argv (in call order), with the secret-bearing variables the caller passed by
 # name in NNNN.env. Never runs anything.
-# Stubs run in parallel (agentctl kill-all backgrounds its `sudo systemctl disable` calls), so each call
+# Stubs run in parallel (trellis kill-all backgrounds its `sudo systemctl disable` calls), so each call
 # claims its number by creating NNNN.argv exclusively (noclobber: O_EXCL), trying the numbers after the
 # hint in $STUB_STATE/seq until one is free. Numbers stay 1, 2, 3... without gaps or duplicates: each
 # claim is the first free number after one already taken, and a stale or torn hint only costs retries.

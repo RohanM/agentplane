@@ -1,8 +1,8 @@
 """The orchestrate skill's scripts (images/pi/skills/orchestrate/scripts, ADR 0032 step 5), against stand-ins:
-verdict on its own; wait-job against the real broker (bin/broker.py, a stub agentctl); land against a local bare
-repo standing in for github.com (git's own config sends the push there, as agentctl's does to the gateway) and a
+verdict on its own; wait-job against the real broker (bin/broker.py, a stub trellis); land against a local bare
+repo standing in for github.com (git's own config sends the push there, as trellis's does to the gateway) and a
 fake `gh` that answers the REST calls it makes. test_gateway_validate.py (GitHubRoute.test_land) runs land through
-the gateway's GitHub route instead, with the pinned gh and agentctl's environment (ADR 0032 step 4). The skill's
+the gateway's GitHub route instead, with the pinned gh and trellis's environment (ADR 0032 step 4). The skill's
 prose is checked on the host (ADR 0032, step 5)."""
 import json
 import os
@@ -32,7 +32,7 @@ def note_block(text, nonce=NONCE):
 
 class Verdict(unittest.TestCase):
     def setUp(self):
-        self.tmp = data_mkdtemp("ap-verdict-")
+        self.tmp = data_mkdtemp("tr-verdict-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def verdict(self, text, nonce=NONCE):
@@ -78,16 +78,16 @@ class Verdict(unittest.TestCase):
 
 
 class WaitJob(test_broker.BrokerCase):
-    """wait-job against the broker served by BrokerCase (stub agentctl), with an mcp.json pointing at it."""
+    """wait-job against the broker served by BrokerCase (stub trellis), with an mcp.json pointing at it."""
 
     def setUp(self):
         super().setUp()
         self.agent_dir = self.data / "pi-agent"
         self.agent_dir.mkdir()
-        # The gateway sets x-agentplane-agent from the key; with the broker served directly, mcp.json sends it.
-        (self.agent_dir / "mcp.json").write_text(json.dumps({"mcpServers": {"agentplane": {
+        # The gateway sets x-trellis-agent from the key; with the broker served directly, mcp.json sends it.
+        (self.agent_dir / "mcp.json").write_text(json.dumps({"mcpServers": {"trellis": {
             "url": f"http://127.0.0.1:{self.port}/mcp", "exposure": "direct", "timeout": 900,
-            "headers": {"Authorization": "Bearer " + "a" * 64, "x-agentplane-agent": "lead"}}}}))
+            "headers": {"Authorization": "Bearer " + "a" * 64, "x-trellis-agent": "lead"}}}}))
 
     def wait_job(self, job, *opts, env_dir=None):
         env = {"PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": str(env_dir or self.agent_dir)}
@@ -136,13 +136,13 @@ class WaitJob(test_broker.BrokerCase):
         self.assertIn(f"no job {job} of yours", out["error"])
         self.assertFalse((self.data / "job.out").exists())
 
-    def test_needs_the_agentplane_server(self):
+    def test_needs_the_trellis_server(self):
         empty = self.data / "empty"
         empty.mkdir()
         (empty / "mcp.json").write_text('{"mcpServers": {}}\n')
         rc, _, err = self.wait_job("0" * 12, env_dir=empty)
         self.assertEqual(rc, 1)
-        self.assertIn("no agentplane server", err)
+        self.assertIn("no trellis server", err)
         rc, _, _ = self.wait_job("not-a-job")
         self.assertEqual(rc, 2)
 
@@ -222,7 +222,7 @@ class Land(unittest.TestCase):
     BRANCH = "agents/lead/fix-the-thing"
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-land-"))           # fake gh is run from here
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-land-"))           # fake gh is run from here
         self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / "bin").mkdir()
         gh = self.tmp / "bin" / "gh"
@@ -233,7 +233,7 @@ class Land(unittest.TestCase):
         self.env = {"PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin", "HOME": str(self.tmp), "FAKE_GH": str(self.tmp),
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
-                    # As agentctl's git config does for the gateway (ADR 0032 step 4): github.com goes elsewhere.
+                    # As trellis's git config does for the gateway (ADR 0032 step 4): github.com goes elsewhere.
                     "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.remote}.insteadOf",
                     "GIT_CONFIG_VALUE_0": f"https://github.com/{self.REPO_NAME}"}
         self.git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.tmp)

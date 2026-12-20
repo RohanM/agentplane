@@ -16,8 +16,8 @@ if [[ "$1" == -nG ]]; then echo "$FAKE_GROUPS"; fi
 
 class InstallBroker(unittest.TestCase):
     def setUp(self):
-        self.bin = Path(tempfile.mkdtemp(prefix="ap-install-bin-"))
-        self.data = data_mkdtemp("ap-install-")
+        self.bin = Path(tempfile.mkdtemp(prefix="tr-install-bin-"))
+        self.data = data_mkdtemp("tr-install-")
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.bin), str(self.data)])
         (self.bin / "id").write_text(FAKE_ID)
         (self.bin / "id").chmod(0o755)
@@ -32,16 +32,16 @@ class InstallBroker(unittest.TestCase):
                               env=env, capture_output=True, text=True, timeout=30)
 
     def test_existing_user_in_its_own_group_only(self):
-        # Every install after the first, and --check: the user exists, in its own group agentplane-broker
-        for groups in ("agentplane-broker", "agentplane-broker docker-users agentplanes"):
+        # Every install after the first, and --check: the user exists, in its own group trellis-broker
+        for groups in ("trellis-broker", "trellis-broker docker-users trelliss"):
             with self.subTest(groups=groups):
                 p = self.install_broker(groups)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertIn("ok: user exists", p.stdout)
-                self.assertIn("would: systemctl enable --now agentplane-broker.service", p.stdout)
+                self.assertIn("would: systemctl enable --now trellis-broker.service", p.stdout)
 
-    def test_refuses_the_docker_or_agentplane_group(self):
-        for groups in ("agentplane-broker docker", "agentplane-broker agentplane", "agentplane"):
+    def test_refuses_the_docker_or_trellis_group(self):
+        for groups in ("trellis-broker docker", "trellis-broker trellis", "trellis"):
             with self.subTest(groups=groups):
                 p = self.install_broker(groups)
                 self.assertEqual(p.returncode, 1)
@@ -59,7 +59,7 @@ class CheckConfig(unittest.TestCase):
     """check_config: every profile an agent uses must render, and name only repos GITHUB_REPOS maps (ADR 0032)."""
 
     def setUp(self):
-        self.data = data_mkdtemp("ap-install-")
+        self.data = data_mkdtemp("tr-install-")
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.data)])
         (self.data / "site").mkdir()
         (self.data / "home" / "agents").mkdir(parents=True)
@@ -71,8 +71,8 @@ class CheckConfig(unittest.TestCase):
 
     def check_config(self, repos):
         (self.data / "site" / "site.env").write_text(
-            SITE_ENV.replace('GITHUB_REPOS="agentplane=acme/agentplane"', f'GITHUB_REPOS="{repos}"'))
-        script = 'source "$1" --check --site "$2"; AP_HOME=$3; load_site; check_config'
+            SITE_ENV.replace('GITHUB_REPOS="trellis=acme/trellis"', f'GITHUB_REPOS="{repos}"'))
+        script = 'source "$1" --check --site "$2"; TR_HOME=$3; load_site; check_config'
         return subprocess.run(["bash", "-c", script, "_", str(REPO / "install.sh"), str(self.data / "site"),
                                str(self.data / "home")],
                               env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
@@ -83,10 +83,10 @@ class CheckConfig(unittest.TestCase):
         self.agent("lead", "pi-lead")
         p = self.check_config("other=acme/other")
         self.assertEqual(p.returncode, 1)
-        self.assertIn("profile pi-lead, used by an agent, grants git on agentplane, which isn't in GITHUB_REPOS",
+        self.assertIn("profile pi-lead, used by an agent, grants git on trellis, which isn't in GITHUB_REPOS",
                       p.stderr)
         self.assertEqual(self.check_config("").returncode, 1)
-        p = self.check_config("agentplane=acme/agentplane")
+        p = self.check_config("trellis=acme/trellis")
         self.assertEqual(p.returncode, 0, p.stderr)
 
 

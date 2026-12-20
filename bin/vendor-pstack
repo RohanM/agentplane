@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # vendor-pstack: copy pstack (Lauren Tan's skills, MIT) at a pinned commit of github.com/cursor/plugins into
-# images/pi/pstack/, which the pi image bakes in as /opt/agentplane/pstack (every pi agent's standard skills).
+# images/pi/pstack/, which the pi image bakes in as /opt/trellis/pstack (every pi agent's standard skills).
 #
 #   bin/vendor-pstack COMMIT    replace images/pi/pstack/ with pstack at COMMIT, and write its UPSTREAM.md
 #   bin/vendor-pstack --check   download the commit UPSTREAM.md names and fail if the copy differs from it
 #
 # The copy is upstream's files unchanged: skills/, docs/, agents/, README.md, LICENSE. Not copied: assets/
-# (README images), automations/ (Cursor Automations) and the Cursor plugin metadata. agentplane's additions
+# (README images), automations/ (Cursor Automations) and the Cursor plugin metadata. trellis's additions
 # live outside it (images/pi/pstack-pi.md, images/pi/subagents/), so a re-vendor never overwrites them.
 set -euo pipefail
 
@@ -59,7 +59,7 @@ case "${1:-}" in
 
 ## Local changes
 None: these are upstream's files. Not copied: assets/, automations/, .cursor-plugin/, plugin.json.
-agentplane's additions are outside this directory: images/pi/pstack-pi.md (the pi adapter, installed as
+trellis's additions are outside this directory: images/pi/pstack-pi.md (the pi adapter, installed as
 docs/harness/pi.md) and images/pi/subagents/ (the subagent tool's agents). Check: bin/vendor-pstack --check
 EOF
     rm -rf "$DEST"

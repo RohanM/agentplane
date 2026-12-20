@@ -1,13 +1,13 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). Shared helpers: names, site config, image tags, systemd units.
+# trellis library, sourced by bin/trellis (never run directly). Shared helpers: names, site config, image tags, systemd units.
 
 NAME_RE='^[a-z][a-z0-9-]{0,30}$'
 valid_name()    { [[ "$1" =~ $NAME_RE ]] || die "invalid name: $1"; }
-valid_profile() { valid_name "$1"; [[ -f "$AP_OPT/profiles/$1.yaml" ]] || die "no such profile: $1"; }
+valid_profile() { valid_name "$1"; [[ -f "$TR_OPT/profiles/$1.yaml" ]] || die "no such profile: $1"; }
 container_for() {
   case "$1" in
-    gateway)  echo ap-gateway ;;
-    resolver) echo ap-dns ;;
+    gateway)  echo tr-gateway ;;
+    resolver) echo tr-dns ;;
     *)        agent_container "$1" "$(agent_kind "$1")" ;;
   esac
 }
@@ -15,20 +15,20 @@ container_for() {
 
 
 load_site() {
-  [[ -r "$AP_ETC/site.env" ]] || die "$AP_ETC/site.env missing (run install.sh)"
+  [[ -r "$TR_ETC/site.env" ]] || die "$TR_ETC/site.env missing (run install.sh)"
   # shellcheck disable=SC1091
-  source "$AP_ETC/site.env"
+  source "$TR_ETC/site.env"
 }
 
-# Hardening shared by every container agentplane runs (agents add their own limits on top).
+# Hardening shared by every container trellis runs (agents add their own limits on top).
 BASE_FLAGS=(--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-privileges
-            --tmpfs /tmp --label agentplane=1)
+            --tmpfs /tmp --label trellis=1)
 # Limits for the one-shot helper containers (agent_chown, agent_wipe, the gateway's and resolver's config
 # validation): short-lived, but limited like everything else (ADR 0031). The size of the
 # gateway's own limits, which run the same binary; agent config checks use the agent's limits instead.
 # TODO: confirm on the host that a wipe of a large workspace and agentgateway --validate-only fit.
 HELPER_LIMITS=(--memory 256m --memory-swap 256m --pids-limit 256)
-# Infrastructure containers run as the agentplane user's own uid/gid: they can read the group-agentplane
+# Infrastructure containers run as the trellis user's own uid/gid: they can read the group-trellis
 # secret files they're given and write their own state and logs, and are never root.
 INFRA_USER="$(id -u):$(id -g)"
 
@@ -38,9 +38,9 @@ INFRA_USER="$(id -u):$(id -g)"
 # pin in versions.env that the image uses also builds a new one. With none, the hash is the same as before.
 image_tag() {
   local name=$1 version=$2 hash; shift 2
-  hash=$({ cd "$AP_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  hash=$({ cd "$TR_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
            if (( $# )); then printf '%s\n' "$@"; fi; } | sha256sum | cut -c1-12)
-  echo "agentplane/$name:$version-$hash"
+  echo "trellis/$name:$version-$hash"
 }
 # Build args of each image, hashed into its tag too: a new BASE_IMAGE digest builds new images (review F5).
 GW_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION"
@@ -66,16 +66,16 @@ dns_image_tag() { [[ -n "$DNS_IMAGE" ]] || DNS_IMAGE=$(image_tag resolver "$BLOC
 zc_image_tag()  { [[ -n "$ZC_IMAGE" ]]  || ZC_IMAGE=$(image_tag zeroclaw "$ZEROCLAW_VERSION" "${ZC_BUILD_ARGS[@]}"); }
 pi_image_tag()  { [[ -n "$PI_IMAGE" ]]  || PI_IMAGE=$(image_tag pi "$PI_VERSION" "${PI_BUILD_ARGS[@]}"); }
 
-# tmp_dir: create this command's temporary directory, $TMP_DIR, removed when agentctl exits (on_exit).
+# tmp_dir: create this command's temporary directory, $TMP_DIR, removed when trellis exits (on_exit).
 TMP_DIR=""
 tmp_dir() { [[ -n "$TMP_DIR" ]] || TMP_DIR=$(mktemp -d); }
 
-AGENTS_DIR=$AP_HOME/agents
-ZC_UID=10001            # the images' agent user (zc, pi); agents never run as agentplane's uid
+AGENTS_DIR=$TR_HOME/agents
+ZC_UID=10001            # the images' agent user (zc, pi); agents never run as trellis's uid
 HELPER_IMAGE=""         # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
 
 # render COMMAND ARGS...: profile parsing and config rendering (bin/render.py validates every value).
-render() { python3 -I "$AP_OPT/bin/render.py" "$@"; }
+render() { python3 -I "$TR_OPT/bin/render.py" "$@"; }
 
 # ensure_image TAG DIR BUILD_ARG=VALUE...: build images/DIR once per tag (versions are in the tag).
 ensure_image() {
@@ -84,17 +84,17 @@ ensure_image() {
   local args=()
   for a in "$@"; do args+=(--build-arg "$a"); done
   say "building $tag"
-  docker build -q "${args[@]}" -t "$tag" "$AP_OPT/images/$dir" >/dev/null
+  docker build -q "${args[@]}" -t "$tag" "$TR_OPT/images/$dir" >/dev/null
 }
 
-# The units only supervise containers agentctl has created; agentplane may run exactly these systemctl
-# commands as root (host/sudoers.d/agentplane). Units start after the firewall (ADR 0010).
-svc_enable()  { sudo -n /usr/bin/systemctl enable --now "agentplane-$1.service"; }
-svc_disable() { sudo -n /usr/bin/systemctl disable --now "agentplane-$1.service"; }
+# The units only supervise containers trellis has created; trellis may run exactly these systemctl
+# commands as root (host/sudoers.d/trellis). Units start after the firewall (ADR 0010).
+svc_enable()  { sudo -n /usr/bin/systemctl enable --now "trellis-$1.service"; }
+svc_disable() { sudo -n /usr/bin/systemctl disable --now "trellis-$1.service"; }
 # svc_stop UNIT: disable and stop the unit if it is enabled or running (its ExecStop stops the container).
 svc_stop() {
-  if systemctl is-enabled --quiet "agentplane-$1.service" 2>/dev/null \
-     || systemctl is-active --quiet "agentplane-$1.service" 2>/dev/null; then
+  if systemctl is-enabled --quiet "trellis-$1.service" 2>/dev/null \
+     || systemctl is-active --quiet "trellis-$1.service" 2>/dev/null; then
     svc_disable "$1"
   fi
 }

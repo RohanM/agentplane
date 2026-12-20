@@ -1,4 +1,4 @@
-# agentplane: architecture and roadmap
+# trellis: architecture and roadmap
 
 Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recorded in `decisions/`. Host: Ubuntu 24.04, 8 cores, ~8 GB usable RAM, KVM available.
 
@@ -10,32 +10,32 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
 - All **credentialed** traffic (LLM providers, MCP backends with keys) goes through one gateway (agentgateway). The gateway injects credentials, enforces allowlists, logs calls and counts tokens.
 - Each agent profile chooses its network mode. `web` allows guarded internet egress. `sealed` has no egress, and everything goes through the gateway (§3).
 - Keep the shape of the "infinite agent plane": agents are disposable OCI containers, each with its own identity (token), budget and tool allowlist. The isolation runtime can be swapped (runc → gVisor → Kata/Firecracker) without changing anything else.
-- The operator stays unprivileged. A dedicated `agentplane` user owns the stack, and the operator drives it through a narrow `agentctl` command.
+- The operator stays unprivileged. A dedicated `trellis` user owns the stack, and the operator drives it through a narrow `trellis` command.
 
 ## 2. Decisions so far
 
 | Topic | Decision |
 |---|---|
 | Isolation runtime | Docker + gVisor (`runsc`). Agent image kept runtime-agnostic. |
-| Docker access | Only the `agentplane` system user is in the `docker` group. The operator uses `sudo -u agentplane agentctl …`. |
+| Docker access | Only the `trellis` system user is in the `docker` group. The operator uses `sudo -u trellis trellis …`. |
 | Gateway | agentgateway (Rust, ~35–45 MB RSS) for both the LLM and MCP routes. LiteLLM only if budget caps turn out to need it. |
 | LLM providers | OpenCode Go (OpenAI-compatible, via the gateway) is ZeroClaw's main model. Claude only through the unmodified Claude Code CLI on the operator's subscription, passed through the gateway; no Anthropic API key (ADR 0009). |
 | Channel | Telegram (long polling, outbound only, so no ingress needed). |
 | Network mode | Per profile. The first assistant uses **`web`**: egress allowed, but private/LAN/host ranges are firewalled and DNS is logged. `sealed` is kept for sensitive agents. |
 | Telegram token | Held by the gateway, for every profile; agents use a dummy token (ADR 0007). |
 | Autonomy | Full, inside the sandbox: no approval prompts or in-agent allowlists. The sandbox, network mode and gateway are the guardrails (ADR 0011). |
-| Agent kinds | ZeroClaw (Telegram) and pi (tmux + one-shot tasks via `agentctl attach`/`run`), set by the profile's `kind` (ADR 0012). |
+| Agent kinds | ZeroClaw (Telegram) and pi (tmux + one-shot tasks via `trellis attach`/`run`), set by the profile's `kind` (ADR 0012). |
 | MCP transport | ZeroClaw `transport="http"` → agentgateway Streamable HTTP. (`sse` failed in the spike.) |
 | Budgets | agentgateway per-key budgets (hard 429, SQLite-persisted) for OpenCode Go: a daily USD budget priced from `gateway/model-catalog.json`, with a high token backstop (ADR 0015). Claude is bounded by the subscription's plan limits (ADR 0009). No LiteLLM (ADR 0003). |
 | DNS resolver | blocky, with a CSV query log and optional denylist (`web` only). |
-| Config rendering | agentctl renders every config. Secrets come from files/env, in the gateway only (ADR 0008). |
+| Config rendering | trellis renders every config. Secrets come from files/env, in the gateway only (ADR 0008). |
 
 ## 3. Architecture
 
 ```
- operator ──sudo -u agentplane──► agentctl ──► docker (as agentplane)
+ operator ──sudo -u trellis──► trellis ──► docker (as trellis)
 
-  ap-web (bridge, egress allowed)            ap-sealed (--internal, no route out)
+  tr-web (bridge, egress allowed)            tr-sealed (--internal, no route out)
  ┌──────────────────────────────────┐       ┌──────────────────────────────────┐
  │ zc-assistant  [profile: web]     │       │ zc-<x>  [network: sealed]        │
  │  • LLM  → gateway:4000           │       │  • LLM  → gateway:4000           │
@@ -43,16 +43,16 @@ Status: living document (originated as PLAN.md, 2026-12-08). Decisions are recor
  │  • web_fetch/search/http: direct │       │    (fetch/search via MCP)        │
  │  • Telegram → gateway:4100       │       │  • Telegram → gateway:4100       │
  │  • GitHub → gateway:4200 (TLS)   │       │  • GitHub → gateway:4200 (TLS)   │
- │  • DNS → ap-dns (logged)         │       │                                  │
+ │  • DNS → tr-dns (logged)         │       │                                  │
  └──────┬───────────────────────────┘       └─────────────┬────────────────────┘
         │  DOCKER-USER firewall: drop RFC1918,            │
         │  link-local, CGNAT, host, ULA (gateway +        │
         │  resolver are the only internal exceptions)     │
         ▼                                                 ▼
-    internet            gateway (agentgateway) ◄── secrets: /etc/agentplane/secrets
-                        on ap-web, ap-sealed, ap-mcp, ap-egress; no host ports
+    internet            gateway (agentgateway) ◄── secrets: /etc/trellis/secrets
+                        on tr-web, tr-sealed, tr-mcp, tr-egress; no host ports
                               │
-          Anthropic · OpenCode Go · Telegram · GitHub · the broker (host, via ap-mcp)
+          Anthropic · OpenCode Go · Telegram · GitHub · the broker (host, via tr-mcp)
 ```
 
 Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`, uid 10001, a memory and pids limit, and only its own `/workspace` + state volumes.
@@ -71,12 +71,12 @@ Every container in either mode uses `runsc`, a read-only rootfs, `cap-drop ALL`,
 - In both modes the gateway's ports are reachable only from the agent networks. It **publishes no host ports**, except metrics/admin bound to `127.0.0.1`.
 - **The `web` firewall is the security control, not ZeroClaw's own setting.** `allow_private_hosts=false` covers only ZeroClaw's HTTP tool, not shell `curl`.
 
-### Orchestration: in skills, outside agentplane's core (ADR 0028, 0032)
+### Orchestration: in skills, outside trellis's core (ADR 0028, 0032)
 
-agentplane runs sandboxed agents and knows nothing of issues or tasks. What agents work on is decided in
-skills that use agentplane's primitives (ADR 0032): the broker's lifecycle tools and the git grant. The
+trellis runs sandboxed agents and knows nothing of issues or tasks. What agents work on is decided in
+skills that use trellis's primitives (ADR 0032): the broker's lifecycle tools and the git grant. The
 first is `orchestrate` (`images/pi/skills/orchestrate`): the operator runs a `pi-lead` agent on an issue
-(`agentctl run lead < issue.md`, its first line `/skill:orchestrate <owner>/<repo>`; README "Agents
+(`trellis run lead < issue.md`, its first line `/skill:orchestrate <owner>/<repo>`; README "Agents
 working an issue"). It spawns an implementer and a Claude reviewer through the broker, and merges the
 reviewed commit through the git route. It replaced the operator-run `orchestration/` and its tracker
 (ADR 0026, 0030), removed by ADR 0037.
@@ -92,7 +92,7 @@ ZeroClaw defaults to the **full** tool catalog. Built-in network tools connect d
 | `git_operations` | **Keep (local only)** | No push until GitHub is added via the gateway. |
 | `ask_user`, `escalate_to_human` | **Keep** | Routed to Telegram. |
 | `cron_*`, `schedule` | **Keep, review later** | Lets the agent run unattended. Fine inside a sandbox, but watch budgets. |
-| `spawn_subagent`, `delegate` | **Keep for now** | These are in-process children with the *same* container and identity. Truly isolated spawning comes later via the gateway → `agentctl` (Phase 7). |
+| `spawn_subagent`, `delegate` | **Keep for now** | These are in-process children with the *same* container and identity. Truly isolated spawning comes later via the gateway → `trellis` (Phase 7). |
 | `web_fetch` | **web: keep** · sealed: replace | Sealed: MCP fetch server behind the gateway (e.g. the reference `mcp-server-fetch`). |
 | `web_search_tool` | **web: keep** · sealed: replace | Default provider is DuckDuckGo, which needs no key. If you want a keyed provider (Brave/Tavily), consider an MCP search server behind the gateway even in `web` mode so the key stays out of the agent. |
 | `http_request` | **web: keep** · sealed: disable | Credentialed APIs always go through gateway-fronted MCP tools, never `http_request` with a key. |
@@ -128,12 +128,12 @@ Still to verify in Phase 1 (needs Docker/gVisor):
     - `web`, blocked (all by DROP, i.e. timeout): other gateway ports, another agent on the bridge, the host via bridge IP and LAN IP, the LAN router on 443/53 (80 skipped: closed from the host too), 169.254.169.254 (no control possible), outside DNS over UDP/TCP 53, DoT 853.
     - `sealed`, reachable: stand-in gateway :4000. Blocked: other gateway ports, another agent, the host via bridge IP and LAN IP, the internet.
     - Agents get addresses from the dynamic range (`.129` onward); the bridge itself is `.128`, the first address of `--ip-range`. Harmless.
-    - Spoofed source (review H1): not really tested. gVisor refused to bind an address the container doesn't own (`IP_FREEBIND` → "Cannot assign requested address"), and raw sockets need `CAP_NET_RAW`, which agents don't have. Plain UDP from `ap-web` to `ap-egress` was blocked. The firewall no longer trusts source addresses either way.
+    - Spoofed source (review H1): not really tested. gVisor refused to bind an address the container doesn't own (`IP_FREEBIND` → "Cannot assign requested address"), and raw sockets need `CAP_NET_RAW`, which agents don't have. Plain UDP from `tr-web` to `tr-egress` was blocked. The firewall no longer trusts source addresses either way.
     - So `runsc` traffic does pass through host netfilter, including between containers on the same bridge.
-    - Docker restart (`--restart-docker`, second run: 23 passed, 0 failed, 1 skipped): all four jumps came back, ours still first in `DOCKER-USER`; internet still open and the host still blocked from `ap-web`.
-    - **Still to test:** a reboot (same unit, so expected to hold: after boot, `sudo iptables -S DOCKER-USER` should start with the two `AP-` jumps); DNS attribution in the resolver log (review H5, needs the real resolver); IPv6.
+    - Docker restart (`--restart-docker`, second run: 23 passed, 0 failed, 1 skipped): all four jumps came back, ours still first in `DOCKER-USER`; internet still open and the host still blocked from `tr-web`.
+    - **Still to test:** a reboot (same unit, so expected to hold: after boot, `sudo iptables -S DOCKER-USER` should start with the two `TR-` jumps); DNS attribution in the resolver log (review H5, needs the real resolver); IPv6.
     - **Docker's embedded DNS doesn't work under `runsc` (found 2026-12-13, first spawn):** inside the sandbox `127.0.0.11` is gVisor's own loopback, so every lookup failed, including `gateway`; by IP the gateway was reachable. Agents now get `gateway` in `/etc/hosts` and their own `resolv.conf` (web: the resolver directly, which also gives the DNS log the agent's own IP, review H5; sealed: none). Docker had also copied the host's tailnet search domain into the container; the agent's `resolv.conf` has none. The gateway (also `runsc`) hit the same problem on its first real outbound call (`getUpdates` -> "DNS resolution failed for api.telegram.org"); it now uses the resolver, then 1.1.1.1.
-    - **Config hot-reload doesn't work under `runsc` from the host:** gVisor only reports file changes made inside the sandbox, so the gateway never saw a config replaced on the host (the same swap reloads natively). agentctl now writes the validated config from inside the gateway container and checks the gateway log for the reload.
+    - **Config hot-reload doesn't work under `runsc` from the host:** gVisor only reports file changes made inside the sandbox, so the gateway never saw a config replaced on the host (the same swap reloads natively). trellis now writes the validated config from inside the gateway container and checks the gateway log for the reload.
 12. RAM per component (`docker stats`). **Infrastructure measured 2026-12-13, idle:** gateway 32 MiB (limit 256), resolver 30 MiB (limit 128). Agents still to measure.
 13. Real Telegram through the gateway: the TLS route, and multipart uploads. **TLS route verified 2026-12-13** with the first agent (getUpdates, setMyCommands, sendChatAction, setMessageReaction, sendMessage: all 200). Multipart uploads still untested.
 14. `sandbox_backend="none"` behaves as intended.
@@ -141,54 +141,54 @@ Still to verify in Phase 1 (needs Docker/gVisor):
 ### Phase 1: host preparation (built: `install.sh`)
 
 `sudo ./install.sh [--check] [--site DIR]`, run by the operator, idempotent (ADR 0002, 0006). It installs
-gVisor, pinned and held (ADR 0001, 0027); the `agentplane` system user, in the `docker` group (humans stay
-out of it); the directories; a root-owned copy of the repo's tracked files in `/opt/agentplane`; the sudoers
-drop-in (the operator runs `/usr/local/sbin/agentctl` as `agentplane`, never as root; `agentplane` may
-enable and disable only agentplane's units); the Docker networks with the site config's subnets (`ap-web`,
-`ap-sealed` and `ap-mcp` `--internal`, `ap-egress`); the agent-bridge firewall (`host/firewall/`, ADR
+gVisor, pinned and held (ADR 0001, 0027); the `trellis` system user, in the `docker` group (humans stay
+out of it); the directories; a root-owned copy of the repo's tracked files in `/opt/trellis`; the sudoers
+drop-in (the operator runs `/usr/local/sbin/trellis` as `trellis`, never as root; `trellis` may
+enable and disable only trellis's units); the Docker networks with the site config's subnets (`tr-web`,
+`tr-sealed` and `tr-mcp` `--internal`, `tr-egress`); the agent-bridge firewall (`host/firewall/`, ADR
 0024); and the systemd units (ADR 0010, 0016).
 
-- `/etc/agentplane/secrets/` (`root:agentplane`): for the gateway alone (mounted, or passed by environment,
+- `/etc/trellis/secrets/` (`root:trellis`): for the gateway alone (mounted, or passed by environment,
   ADR 0027), `claude/operator.oauth_token` included (mounted when it exists, ADR 0034).
-- `/var/lib/agentplane/agents/<name>/{workspace,state}`, owned by uid 10001; `/var/log/agentplane/`.
+- `/var/lib/trellis/agents/<name>/{workspace,state}`, owned by uid 10001; `/var/log/trellis/`.
 - Verified from `runsc` containers on both bridges: item 11 above. `sudo tests/smoke.sh` repeats the
   checks against the live install (ADR 0031).
 
 ### Phase 2: gateway and resolver (built, ADR 0010)
 
-`images/gateway`, `images/resolver`, `agentctl up/down [gateway|resolver]`. The gateway runs
-on ap-web, ap-sealed, ap-mcp and ap-egress, with no host ports and admin on the container's loopback only.
+`images/gateway`, `images/resolver`, `trellis up/down [gateway|resolver]`. The gateway runs
+on tr-web, tr-sealed, tr-mcp and tr-egress, with no host ports and admin on the container's loopback only.
 
 - Release binaries in minimal images, checksums from `versions.env`.
-- agentctl renders the config to `/var/lib/agentplane/gateway/config.yaml` and validates it before every
+- trellis renders the config to `/var/lib/trellis/gateway/config.yaml` and validates it before every
   start and reload (ADR 0008, 0016):
   - `:4000` LLM route: OpenCode Go (key injected) and Anthropic (pass-through of the operator's shared Claude
     Code token, no key; ADR 0009, 0017). Each agent authenticates with its own gateway token
-    (`x-agentplane-token` for Claude Code). Per-agent `allowedModels`, daily USD and token budgets (ADR
+    (`x-trellis-token` for Claude Code). Per-agent `allowedModels`, daily USD and token budgets (ADR
     0015). JSON access logs, token metrics.
   - `:3000` MCP: per-agent bearer token, tools denied unless the profile allows them (ADR 0024), tool
     arguments logged. One backend: the broker, agents' lifecycle tools (ADR 0032), a host service on the
-    host's `ap-mcp` address. `fetch` and `search` come with the first `sealed` agent that needs them, on a
-    network of their own (only the gateway may share `ap-mcp` with the broker).
+    host's `tr-mcp` address. `fetch` and `search` come with the first `sealed` agent that needs them, on a
+    network of their own (only the gateway may share `tr-mcp` with the broker).
   - `:4100` Telegram: the bot token stays in the gateway (ADR 0007); only an agent with the Telegram channel
     may use it, with its own key, and at most one such agent exists (ADR 0024).
-  - `:4101` notify: `agentctl notify` only, not reachable from agents (ADR 0029).
+  - `:4101` notify: `trellis notify` only, not reachable from agents (ADR 0029).
   - `:4200` GitHub, over TLS (ADR 0032 step 4): to agents with a git grant it looks like a GitHub Enterprise
     host. git smart HTTP goes on to github.com and REST (`/api/v3/`) to api.github.com, with the GitHub
-    App's installation token (`agentctl github-token`, every 30 minutes) in place of the agent's own token;
+    App's installation token (`trellis github-token`, every 30 minutes) in place of the agent's own token;
     each agent may make only the requests its grant's level allows on its granted repos (read, push,
-    merge). GraphQL is refused. The certificate comes from a CA agentctl makes, name-constrained to
+    merge). GraphQL is refused. The certificate comes from a CA trellis makes, name-constrained to
     `gateway`, whose key it never keeps.
-- Logs: JSON to stdout (`journalctl -u agentplane-gateway`, `agentctl logs gateway`). TODO: decide on a file
-  under `/var/log/agentplane` with logrotate, or journald retention.
-- The resolver (`ap-dns`, blocky) runs on ap-web at `AP_WEB_RESOLVER_IP`, query log in `/var/log/agentplane/dns/`.
-- Supervised by `agentplane-gateway.service` / `agentplane-resolver.service` (`User=agentplane`, `docker start -a`), which `agentctl up` enables.
+- Logs: JSON to stdout (`journalctl -u trellis-gateway`, `trellis logs gateway`). TODO: decide on a file
+  under `/var/log/trellis` with logrotate, or journald retention.
+- The resolver (`tr-dns`, blocky) runs on tr-web at `TR_WEB_RESOLVER_IP`, query log in `/var/log/trellis/dns/`.
+- Supervised by `trellis-gateway.service` / `trellis-resolver.service` (`User=trellis`, `docker start -a`), which `trellis up` enables.
 
 ### Phase 3: agents (built)
 
-`agentctl spawn <profile> [name]` and `destroy`, with `bin/render.py` rendering the agent's config and its
+`trellis spawn <profile> [name]` and `destroy`, with `bin/render.py` rendering the agent's config and its
 gateway keys. Two kinds, set by the profile's `kind` (ADR 0012): ZeroClaw (`images/zeroclaw`, the Telegram
-assistant) and pi (`images/pi`, coding agents, one-shot tasks with `agentctl run`). Claude Code runs only in
+assistant) and pi (`images/pi`, coding agents, one-shot tasks with `trellis run`). Claude Code runs only in
 pi agents, through pi-claude-bridge (`pi-claude`, ADR 0017); render.py refuses
 `claude_code.enabled` for ZeroClaw profiles. Profiles with `mcp_tools` need MCP backends, which don't exist
 yet.
@@ -197,24 +197,24 @@ yet.
   gateway's MCP endpoint, `[channels.telegram.home]` at `http://gateway:4100` (ADR 0007, 0024), full autonomy
   (ADR 0011), the tool selection from §4, sandbox `none`. Mounted read-only: ZeroClaw doesn't write it.
   ZeroClaw resets a malformed section to defaults with only a warning, so `spawn` fails on that warning.
-- Container flags: see `BASE_FLAGS` in `lib/agentctl/common.sh` and CLAUDE.md's invariants. `runsc`,
+- Container flags: see `BASE_FLAGS` in `lib/trellis/common.sh` and CLAUDE.md's invariants. `runsc`,
   read-only rootfs, `cap-drop ALL`, `no-new-privileges`, uid 10001, memory and pids limits from the profile,
   only the agent's own workspace and state mounted. DNS is a mounted `resolv.conf`, not `--dns` (item 11).
   No restart policy: a systemd unit per agent supervises the container (ADR 0010).
 
-### Phase 4: `agentctl` (built)
+### Phase 4: `trellis` (built)
 
-A bash script with its code in `lib/agentctl/` (ADR 0002). It accepts only fixed subcommands and validated
+A bash script with its code in `lib/trellis/` (ADR 0002). It accepts only fixed subcommands and validated
 names, never free-form Docker arguments. The commands are listed in README's layout table and in
-`agentctl`'s usage; the ADRs give each one's design. Profiles live in `/opt/agentplane/profiles/<name>.yaml`
+`trellis`'s usage; the ADRs give each one's design. Profiles live in `/opt/trellis/profiles/<name>.yaml`
 and set the kind, network mode, models, budget, tools, memory and pids limits, and channel.
 
 ### Phase 5: first agent live
 
-**First agent live 2026-12-13:** `agentctl spawn web assistant`; a Telegram message got a reply. Gateway log for one short exchange: two `deepseek-v4.1-flash` calls (3,069 and 11,372 input tokens, 2,432 from cache; 19 output), both attributed to `assistant`, ~1.2 s each. `tests/smoke.sh` (ADR 0031) automates most of the smoke tests below.
+**First agent live 2026-12-13:** `trellis spawn web assistant`; a Telegram message got a reply. Gateway log for one short exchange: two `deepseek-v4.1-flash` calls (3,069 and 11,372 input tokens, 2,432 from cache; 19 output), both attributed to `assistant`, ~1.2 s each. `tests/smoke.sh` (ADR 0031) automates most of the smoke tests below.
 
-1. Create the bot with BotFather and put the token in `/etc/agentplane/secrets/`.
-2. Run `agentctl spawn web assistant` and pair from Telegram (`/bind` code, or a pre-set numeric ID).
+1. Create the bot with BotFather and put the token in `/etc/trellis/secrets/`.
+2. Run `trellis spawn web assistant` and pair from Telegram (`/bind` code, or a pre-set numeric ID).
 3. Smoke tests (`web` profile):
    - chat
    - a shell command in the workspace (runs without an approval prompt, ADR 0011)
@@ -222,21 +222,21 @@ and set the kind, network mode, models, budget, tools, memory and pids limits, a
    - LAN, host and metadata access from the shell (should fail)
    - the lookups appear in the DNS log
    - a gateway call with a wrong token (should get 401)
-4. Check `agentctl ps` and the gateway logs.
+4. Check `trellis ps` and the gateway logs.
 
 ### Phase 6: operations
 
-- **Updates:** pin versions and digests. To update, bump the pin, read the release notes, rebuild, then `agentctl up gateway|resolver` or `agentctl recreate <agent>` (ADR 0019). (LiteLLM's March 2026 PyPI compromise is a reminder of why pinning matters.)
-- **Backups:** `/var/lib/agentplane/agents/*/workspace` and `state`, plus `/opt/agentplane` configs. Secrets are backed up separately, if at all.
-- **Key rotation:** provider keys are changed only in `/etc/agentplane/secrets`, followed by a gateway restart. Agent tokens rotate through `destroy`/`spawn`, or with a future `agentctl rotate`.
-- **Monitoring:** a daily `agentctl stats` summary sent to Telegram (via the gateway); alerts on 401/403 spikes, denied tool calls and container restarts/OOMs.
+- **Updates:** pin versions and digests. To update, bump the pin, read the release notes, rebuild, then `trellis up gateway|resolver` or `trellis recreate <agent>` (ADR 0019). (LiteLLM's March 2026 PyPI compromise is a reminder of why pinning matters.)
+- **Backups:** `/var/lib/trellis/agents/*/workspace` and `state`, plus `/opt/trellis` configs. Secrets are backed up separately, if at all.
+- **Key rotation:** provider keys are changed only in `/etc/trellis/secrets`, followed by a gateway restart. Agent tokens rotate through `destroy`/`spawn`, or with a future `trellis rotate`.
+- **Monitoring:** a daily `trellis stats` summary sent to Telegram (via the gateway); alerts on 401/403 spikes, denied tool calls and container restarts/OOMs.
 
-### Phase 7: later (agent-plane growth)
+### Phase 7: later (growth)
 
-- **Gateway-mediated spawning:** replaced by ADR 0032 (agentplane as plumbing: a broker, owners and named grants).
+- **Gateway-mediated spawning:** replaced by ADR 0032 (trellis as plumbing: a broker, owners and named grants).
 - **GitHub:** a GitHub MCP server behind the gateway with a fine-grained token or GitHub App, plus a repo allowlist.
 - **Stronger isolation:** Kata Containers or Firecracker as an alternative runtime for higher-risk profiles. Same image, different `--runtime`.
-- **Rootless Docker** for `agentplane`, if the AppArmor userns trade-off is acceptable.
+- **Rootless Docker** for `trellis`, if the AppArmor userns trade-off is acceptable.
 - Possibly a local model, if RAM allows (it probably doesn't on this box).
 
 ## 6. RAM budget (estimates; spike measured native RSS)
@@ -257,18 +257,18 @@ There is room for 10+ concurrent agents. The real limit will be what agents *run
 - **Prompt injection via fetched or searched content** is the main risk. Agents act without approvals (ADR 0011), so the mitigations are the sandbox, the network mode, no secrets in the agent, the gateway's allowlists and budgets, and the kill switch.
 - **Exfiltration of workspace or conversation data** in `web` mode, through any tool or shell. In `sealed` mode it's still possible through MCP fetch unless fetch is domain-allowlisted. Accepted for the general assistant. Keep sensitive data in `sealed` agents only.
 - **`web` mode: arbitrary downloads and code** (`pip install`, `curl | sh`) inside the sandbox. This is contained by gVisor, the read-only rootfs, resource limits and disposable containers.
-- **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `agentctl kill-all` kill switch.
+- **`web` mode: your IP's reputation** if the agent is steered into scanning or spamming. Mitigations: DNS logs, alerts, and the `trellis kill-all` kill switch.
 - **The firewall is the LAN boundary in `web` mode.** If Docker restarts and the rules aren't re-applied, the LAN is exposed. Phase 1 persists them, and a smoke test checks them. Units fail closed without them (ADR 0024).
 - **The gateway holds every secret**, the operator's Claude token included (ADR 0034). Keep its config minimal, pin it, give it no host ports, and run it as a non-root user in its container.
 - **A Claude-enabled agent can use the operator's subscription through the gateway** with any client that sends its gateway key and a `claude-cli/` user agent (ADR 0034), within its budget (ADR 0015) and until its key is revoked. It can't take the token away: it holds only a placeholder. How to revoke a token quickly is still unknown; until a rotation after the first host run, the token every Claude agent held before ADR 0034 stays valid.
 - **pi has no approvals or tool allowlist of its own**, and its extensions run with its full permissions (ADR 0012). Add only reviewed extensions, baked into the image.
 - **Subscription usage limits.** Plan limits assume ordinary, individual use. Several always-on Claude-enabled agents may hit them or draw enforcement.
-- **`agentplane` is effectively root** (docker group). Only systemd units and `agentctl` run as it.
+- **`trellis` is effectively root** (docker group). Only systemd units and `trellis` run as it.
 - **gVisor syscall compatibility:** some tools may misbehave under `runsc`. Fall back per profile to runc plus a tighter seccomp profile.
 
 ## 8. Open items
 
-Current plan: [self-hosting MVP](plans/self-hosting-mvp.md) (agents developing agentplane).
+Current plan: [self-hosting MVP](plans/self-hosting-mvp.md) (agents developing trellis).
 
 - [x] Phase 0 (see §5)
 - [ ] Phase 1 verifications (items 10–14)
@@ -285,5 +285,5 @@ Current plan: [self-hosting MVP](plans/self-hosting-mvp.md) (agents developing a
 - [ ] `sealed` fetch-domain policy (when the first sealed agent is needed)
 - [ ] Gateway agent keys as `keyHash` instead of plaintext
 - [ ] pi agents (ADR 0012): first agent live 2026-12-13 (attach, run and prompt caching verified). Image tags now change with `images/` contents (ADR 0014). Next: our own pi package (extensions, skills, subagents; after nateberkopec/agent-stuff); MCP via the gateway; Go models on non-OpenAI APIs
-- [ ] `agentctl recreate assistant` to pick up full autonomy (ADR 0011) with its state kept (ADR 0019)
+- [ ] `trellis recreate assistant` to pick up full autonomy (ADR 0011) with its state kept (ADR 0019)
 - [ ] Messaging between agents: deferred until the basics work (pi-messenger/pi-intercom need state shared between containers)

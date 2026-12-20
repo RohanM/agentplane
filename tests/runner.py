@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run the unittest suites in tests/test_*.py in parallel, one test per job (ADR 0022).
 
-  python3 tests/runner.py [-v] [-j N] [--strict] [PATTERN...]   PATTERN: substring of a test id, e.g. agentctl.Spawn
-    -j N       N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
+  python3 tests/runner.py [-v] [-j N] [--strict] [PATTERN...]   PATTERN: substring of a test id, e.g. trellis.Spawn
+    -j N       N tests at a time (default: TR_TEST_JOBS, else the number of CPUs, at most 8)
     --strict   a skipped test is a failure (CI: a missing binary or tool must not pass unseen)
 
 Prints one line per test class (its time is the sum of its tests'), then the failures in full. Exits 1 if anything failed or nothing ran.
@@ -85,13 +85,13 @@ def main(argv):
     verbose = "-v" in argv
     strict = "--strict" in argv
     argv = [a for a in argv if a not in ("-v", "--strict")]
-    jobs = os.environ.get("AP_TEST_JOBS", "")
+    jobs = os.environ.get("TR_TEST_JOBS", "")
     if "-j" in argv:
         i = argv.index("-j")
         jobs = argv[i + 1] if i + 1 < len(argv) else ""
         del argv[i:i + 2]
     if jobs and not (jobs.isdigit() and int(jobs) > 0):
-        print("runner: -j and AP_TEST_JOBS take a positive number")
+        print("runner: -j and TR_TEST_JOBS take a positive number")
         return 1
     patterns = argv
     tests = [(c, t) for c, t in test_ids() if not patterns or any(p in t for p in patterns)]

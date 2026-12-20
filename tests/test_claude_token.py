@@ -9,12 +9,12 @@ from pathlib import Path
 from support import REPO, STUB_PATH, claude_token, run_pty
 
 CT = str(REPO / "bin" / "claude-token")
-DEST = "/etc/agentplane/secrets/claude/operator.oauth_token"
+DEST = "/etc/trellis/secrets/claude/operator.oauth_token"
 
 
 class ClaudeToken(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-ct-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-ct-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.state = self.tmp / "stub"
         self.state.mkdir()
@@ -41,8 +41,8 @@ class ClaudeToken(unittest.TestCase):
         self.assertEqual(self.stored(), tok)
         sudo = self.calls("sudo")
         self.assertEqual([a[1:] for a in sudo], [
-            ["install", "-d", "-m", "0750", "-o", "root", "-g", "agentplane", os.path.dirname(DEST)],
-            ["install", "-m", "0640", "-o", "root", "-g", "agentplane", "/dev/null", DEST + ".new"],
+            ["install", "-d", "-m", "0750", "-o", "root", "-g", "trellis", os.path.dirname(DEST)],
+            ["install", "-m", "0640", "-o", "root", "-g", "trellis", "/dev/null", DEST + ".new"],
             ["tee", DEST + ".new"],
             ["mv", "-f", DEST + ".new", DEST]])
         for argv in self.calls():

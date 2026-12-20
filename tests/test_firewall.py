@@ -74,7 +74,7 @@ def site_env(**changes):
 
 class Firewall(unittest.TestCase):
     def setUp(self):
-        self.tmp = data_mkdtemp("ap-fw-")
+        self.tmp = data_mkdtemp("tr-fw-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / "bin").mkdir()
 
@@ -93,10 +93,10 @@ class Firewall(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         chains, jumps = parse(p.stdout)
         self.assertEqual({(parent, " ".join(m), ch) for parent, m, ch in jumps},
-                         {("DOCKER-USER", "-i br-ap-web", "AP-WEB-EGRESS"), ("INPUT", "-i br-ap-web", "AP-WEB-INPUT"),
-                          ("DOCKER-USER", "-i br-ap-sealed", "AP-SEALED-FWD"),
-                          ("INPUT", "-i br-ap-sealed", "AP-SEALED-INPUT"),
-                          ("INPUT", "-p tcp --dport 3100", "AP-BROKER-INPUT")})
+                         {("DOCKER-USER", "-i br-tr-web", "TR-WEB-EGRESS"), ("INPUT", "-i br-tr-web", "TR-WEB-INPUT"),
+                          ("DOCKER-USER", "-i br-tr-sealed", "TR-SEALED-FWD"),
+                          ("INPUT", "-i br-tr-sealed", "TR-SEALED-INPUT"),
+                          ("INPUT", "-p tcp --dport 3100", "TR-BROKER-INPUT")})
         self.assertEqual(len(jumps), 5)
 
         def v(parent, iface, *packet):
@@ -116,50 +116,50 @@ class Firewall(unittest.TestCase):
                     "172.30.10.200", "0.0.0.0", "224.0.0.1", "255.255.255.255"):
             for port in (80, 443):
                 with self.subTest(dst=dst, port=port):
-                    self.assertEqual(v("DOCKER-USER", "br-ap-web", dst, "tcp", port), "DROP")
+                    self.assertEqual(v("DOCKER-USER", "br-tr-web", dst, "tcp", port), "DROP")
 
     def test_web_internet_falls_through_to_docker(self):
         v = self.rules()
         for dst, port in (("1.1.1.1", 443), ("8.8.8.8", 80), ("140.82.112.3", 22)):
-            self.assertEqual(v("DOCKER-USER", "br-ap-web", dst, "tcp", port), "RETURN", dst)
+            self.assertEqual(v("DOCKER-USER", "br-tr-web", dst, "tcp", port), "RETURN", dst)
 
     def test_web_reaches_gateway_ports_and_resolver_dns_only(self):
         v = self.rules()
         for port in GW_PORTS:
-            self.assertEqual(v("DOCKER-USER", "br-ap-web", WEB_GW, "tcp", port), "ACCEPT", port)
+            self.assertEqual(v("DOCKER-USER", "br-tr-web", WEB_GW, "tcp", port), "ACCEPT", port)
         for proto in ("udp", "tcp"):
-            self.assertEqual(v("DOCKER-USER", "br-ap-web", WEB_DNS, proto, 53), "ACCEPT", proto)
+            self.assertEqual(v("DOCKER-USER", "br-tr-web", WEB_DNS, proto, 53), "ACCEPT", proto)
         for dst, proto, port in ((WEB_GW, "tcp", 22), (WEB_GW, "tcp", 4101), (WEB_GW, "udp", 53), (WEB_DNS, "tcp", 443),
                                  ("1.1.1.1", "udp", 53), ("1.1.1.1", "tcp", 53), ("1.1.1.1", "tcp", 853)):
             with self.subTest(dst=dst, proto=proto, port=port):
-                self.assertEqual(v("DOCKER-USER", "br-ap-web", dst, proto, port), "DROP")
+                self.assertEqual(v("DOCKER-USER", "br-tr-web", dst, proto, port), "DROP")
 
     def test_sealed_reaches_only_the_gateway(self):
         v = self.rules()
         for port in GW_PORTS:
-            self.assertEqual(v("DOCKER-USER", "br-ap-sealed", SEALED_GW, "tcp", port), "ACCEPT", port)
+            self.assertEqual(v("DOCKER-USER", "br-tr-sealed", SEALED_GW, "tcp", port), "ACCEPT", port)
         for dst, port in ((SEALED_GW, 22), ("172.30.20.3", 4000), ("172.30.20.200", 4000), ("1.1.1.1", 443),
                           ("169.254.169.254", 80)):
             with self.subTest(dst=dst, port=port):
-                self.assertEqual(v("DOCKER-USER", "br-ap-sealed", dst, "tcp", port), "DROP")
+                self.assertEqual(v("DOCKER-USER", "br-tr-sealed", dst, "tcp", port), "DROP")
 
     def test_host_is_closed_to_both_bridges(self):
         v = self.rules()
-        for br, host in (("br-ap-web", "172.30.10.1"), ("br-ap-sealed", "172.30.20.1")):
+        for br, host in (("br-tr-web", "172.30.10.1"), ("br-tr-sealed", "172.30.20.1")):
             for proto, port in (("tcp", 22), ("udp", 53), ("tcp", 4000)):
                 self.assertEqual(v("INPUT", br, host, proto, port), "DROP", (br, proto, port))
 
     def test_broker_port_is_the_gateway_networks_alone(self):
-        # ADR 0032: the broker trusts the gateway's header, so only br-ap-mcp (the gateway) may connect
+        # ADR 0032: the broker trusts the gateway's header, so only br-tr-mcp (the gateway) may connect
         v = self.rules()
-        self.assertEqual(v("INPUT", "br-ap-mcp", BROKER, "tcp", 3100), "ACCEPT")
-        for iface in ("lo", "br-ap-web", "br-ap-sealed", "br-ap-egress", "docker0", "eno1", "tailscale0"):
+        self.assertEqual(v("INPUT", "br-tr-mcp", BROKER, "tcp", 3100), "ACCEPT")
+        for iface in ("lo", "br-tr-web", "br-tr-sealed", "br-tr-egress", "docker0", "eno1", "tailscale0"):
             for dst in (BROKER, "127.0.0.1", "192.168.1.10"):
                 with self.subTest(iface=iface, dst=dst):
                     self.assertEqual(v("INPUT", iface, dst, "tcp", 3100), "DROP")
-        self.assertEqual(v("INPUT", "br-ap-mcp", "192.168.1.10", "tcp", 3100), "DROP")
+        self.assertEqual(v("INPUT", "br-tr-mcp", "192.168.1.10", "tcp", 3100), "DROP")
         self.assertEqual(v("INPUT", "eno1", "192.168.1.10", "tcp", 22), "RETURN")   # nothing else changes
-        self.assertEqual(v("INPUT", "br-ap-web", BROKER, "tcp", 22), "DROP")
+        self.assertEqual(v("INPUT", "br-tr-web", BROKER, "tcp", 22), "DROP")
 
     def test_broker_firewall_render_agree(self):
         # one address and port in three places: what the broker binds, the gateway's target, the open port
@@ -171,21 +171,21 @@ class Firewall(unittest.TestCase):
         self.assertIn(f"BROKER_PORT={port} ", Path(FW).read_text())
 
     def test_uninstall_removes_every_jump(self):
-        # uninstall.sh keeps its own copy of the list (it can't rely on /opt/agentplane still being there)
+        # uninstall.sh keeps its own copy of the list (it can't rely on /opt/trellis still being there)
         _, jumps = parse(self.dry_run(SITE_ENV).stdout)
         text = (REPO / "uninstall.sh").read_text()
-        listed = set(re.findall(r'"((?:DOCKER-USER|INPUT)\|[^"|]+\|AP-[A-Z-]+)"', text))
+        listed = set(re.findall(r'"((?:DOCKER-USER|INPUT)\|[^"|]+\|TR-[A-Z-]+)"', text))
         self.assertEqual(listed, {f"{parent}|{' '.join(m)}|{ch}" for parent, m, ch in jumps})
 
     def test_bad_site_env_is_refused(self):
         cases = {
             "NET_MCP_SUBNET": "172.30.30/24",
-            "AP_WEB_GATEWAY_IP": "172.30.99.2",           # outside its subnet
-            "AP_SEALED_GATEWAY_IP": "172.30.20.200",      # inside the dynamic range
+            "TR_WEB_GATEWAY_IP": "172.30.99.2",           # outside its subnet
+            "TR_SEALED_GATEWAY_IP": "172.30.20.200",      # inside the dynamic range
             "NET_WEB_SUBNET": "172.30.10.0/33",
             "NET_SEALED_SUBNET": "172.30.20/24",
             "NET_WEB_DYNAMIC_RANGE": "172.30.11.0/25",    # not inside the subnet
-            "AP_WEB_RESOLVER_IP": "172.30.10.02",         # leading zero
+            "TR_WEB_RESOLVER_IP": "172.30.10.02",         # leading zero
         }
         for k, bad in cases.items():
             with self.subTest(k):
@@ -193,12 +193,12 @@ class Firewall(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertEqual(p.stdout, "")
                 self.assertIn(k, p.stderr)
-        p = self.dry_run(site_env(AP_WEB_RESOLVER_IP=WEB_GW))
+        p = self.dry_run(site_env(TR_WEB_RESOLVER_IP=WEB_GW))
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("are equal", p.stderr)
-        p = self.dry_run(site_env(AP_SEALED_GATEWAY_IP=""))
+        p = self.dry_run(site_env(TR_SEALED_GATEWAY_IP=""))
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("AP_SEALED_GATEWAY_IP is not set", p.stderr)
+        self.assertIn("TR_SEALED_GATEWAY_IP is not set", p.stderr)
         p = self.dry_run()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("missing", p.stderr)

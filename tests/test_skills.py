@@ -1,4 +1,4 @@
-"""The pi skill library, images/pi/skills/ (ADR 0033), and how agentplane-pi passes skills to pi."""
+"""The pi skill library, images/pi/skills/ (ADR 0033), and how trellis-pi passes skills to pi."""
 import os
 import re
 import shutil
@@ -12,7 +12,7 @@ import yaml
 from support import PROFILES, REPO
 
 SKILLS = REPO / "images" / "pi" / "skills"
-AGENTPLANE_PI = REPO / "images" / "pi" / "agentplane-pi"
+TRELLIS_PI = REPO / "images" / "pi" / "trellis-pi"
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The Agent Skills spec's frontmatter fields (https://agentskills.io/specification; pi 1.10.0 docs/skills.md).
 SPEC_FIELDS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools",
@@ -150,15 +150,15 @@ class Pstack(unittest.TestCase):
         mapped = set(re.findall(r'agent: "([a-z-]+)"', adapter))
         self.assertEqual(mapped, set(names), "pstack-pi.md maps Cursor's subagent types to these agents")
         for upstream in ("poteto-agent", "comment-sicko"):     # thin pointers to upstream's own definitions
-            self.assertIn(f"/opt/agentplane/pstack/agents/{upstream}.md", names[upstream])
+            self.assertIn(f"/opt/trellis/pstack/agents/{upstream}.md", names[upstream])
             self.assertTrue((PSTACK / "agents" / f"{upstream}.md").is_file())
 
 
-class AgentplanePi(unittest.TestCase):
-    """images/pi/agentplane-pi with a stub pi that prints its arguments, one per line."""
+class TrellisPi(unittest.TestCase):
+    """images/pi/trellis-pi with a stub pi that prints its arguments, one per line."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-skills-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-skills-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         stub = self.tmp / "pi"
         stub.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
@@ -169,20 +169,20 @@ class AgentplanePi(unittest.TestCase):
     def standard(self, subagent=True):
         """Every pi agent's standard set: todo, subagent (not in a subagent), pstack and its adapter line."""
         return (["-e", f"{self.EX}/todo.ts"] + (["-e", f"{self.EX}/subagent/index.ts"] if subagent else [])
-                + ["--skill", "/opt/agentplane/pstack/skills", "--append-system-prompt",
-                   "pstack skills (/opt/agentplane/pstack/skills; run one with /skill:<name>) use Cursor's tool and "
-                   "path names. Before following one, read /opt/agentplane/pstack/docs/harness/pi.md, which maps "
+                + ["--skill", "/opt/trellis/pstack/skills", "--append-system-prompt",
+                   "pstack skills (/opt/trellis/pstack/skills; run one with /skill:<name>) use Cursor's tool and "
+                   "path names. Before following one, read /opt/trellis/pstack/docs/harness/pi.md, which maps "
                    "them to pi."])
 
     def run_pi(self, skills, *args, claude="", extra=None):
-        env = {"PATH": f"{self.tmp}:/usr/bin:/bin", "AGENTPLANE_MODEL": "glm-5.3",
-               "AGENTPLANE_SKILLS_DIR": str(SKILLS)}
+        env = {"PATH": f"{self.tmp}:/usr/bin:/bin", "TRELLIS_MODEL": "glm-5.3",
+               "TRELLIS_SKILLS_DIR": str(SKILLS)}
         if skills is not None:
-            env["AGENTPLANE_SKILLS"] = skills
+            env["TRELLIS_SKILLS"] = skills
         if claude:
-            env["AGENTPLANE_CLAUDE_MODEL"] = claude
+            env["TRELLIS_CLAUDE_MODEL"] = claude
         env.update(extra or {})
-        return subprocess.run(["bash", str(AGENTPLANE_PI), *args], env=env, capture_output=True, text=True)
+        return subprocess.run(["bash", str(TRELLIS_PI), *args], env=env, capture_output=True, text=True)
 
     def test_each_skill_becomes_a_skill_flag(self):
         r = self.run_pi("grilling grill-me", "--print")
@@ -201,7 +201,7 @@ class AgentplanePi(unittest.TestCase):
     def test_a_subagent_gets_no_subagent_tool(self):
         for claude in ("", "claude-opus-5-5"):
             with self.subTest(claude=claude):
-                r = self.run_pi("grilling", claude=claude, extra={"AGENTPLANE_SUBAGENT": "1"})
+                r = self.run_pi("grilling", claude=claude, extra={"TRELLIS_SUBAGENT": "1"})
                 self.assertEqual(r.returncode, 0, r.stderr)
                 out = r.stdout.splitlines()
                 self.assertNotIn(f"{self.EX}/subagent/index.ts", out)

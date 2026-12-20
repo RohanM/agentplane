@@ -32,17 +32,17 @@ GH_BIN = os.environ.get("GH_TEST_BIN", "")   # the pi image's gh (versions.env G
 CHAT_ID = "123456789"
 MCP_SUBNET = "172.30.30.0/24"
 CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
-PLACEHOLDER = "sk-ant-oat01-agentplane-placeholder-not-a-token"   # images/pi/Dockerfile
-GITHUB_REPOS = "agentplane=acme/agentplane tools=acme/tools"
+PLACEHOLDER = "sk-ant-oat01-trellis-placeholder-not-a-token"   # images/pi/Dockerfile
+GITHUB_REPOS = "trellis=acme/trellis tools=acme/tools"
 GITHUB_TOKEN = "ghs_" + "R-r.R" * 77           # the App's installation token, as the gateway reads it from its files
 
 
 def gateway_tls(gw_dir):
-    """The gateway's certificate and CA as agentctl makes them (lib/agentctl/github.sh ensure_gateway_tls), in
+    """The gateway's certificate and CA as trellis makes them (lib/trellis/github.sh ensure_gateway_tls), in
     gw_dir/tls; returns that path."""
     subprocess.run(["bash", "-c", 'set -euo pipefail; die() { echo "$*" >&2; exit 1; }; say() { :; }; '
                     f'GW_DIR={gw_dir}; SECRETS=/nonexistent; source "$1"; ensure_gateway_tls', "_",
-                    str(REPO / "lib" / "agentctl" / "github.sh")], check=True, timeout=60)
+                    str(REPO / "lib" / "trellis" / "github.sh")], check=True, timeout=60)
     return Path(gw_dir) / "tls"
 
 
@@ -63,7 +63,7 @@ class AgwCase(unittest.TestCase):
             raise AssertionError(f"{BIN}: sha256 doesn't match versions.env")
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ap-agw-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tr-agw-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.key = self.tmp / "opencode_go_api_key"
         self.key.write_text("fake-key\n")
@@ -129,7 +129,7 @@ class GatewayValidate(AgwCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_missing_token_file_is_refused(self):
-        # why render.py must say "no" when agentctl mounts nothing: the gateway refuses a missing file
+        # why render.py must say "no" when trellis mounts nothing: the gateway refuses a missing file
         self.claude.unlink()
         p = self.validate(self.rendered([("a", "pi-claude")]))
         self.assertNotEqual(p.returncode, 0)
@@ -233,7 +233,7 @@ class NotifyRoute(AgwCase):
         def post(body, key=self.notify_key, ctype="application/json", query=""):
             headers = {"content-type": ctype} if ctype else {}
             if key:
-                headers["x-agentplane-notify"] = key
+                headers["x-trellis-notify"] = key
             req = urllib.request.Request(url + query, data=body, headers=headers, method="POST")
             try:
                 with urllib.request.urlopen(req, timeout=5) as r:
@@ -250,12 +250,12 @@ class NotifyRoute(AgwCase):
         else:
             self.fail("the gateway didn't listen: " + (self.tmp / "agw.log").read_text())
         good = subprocess.run([sys.executable, "-I", str(REPO / "bin" / "render.py"), "notify-body", CHAT_ID],
-                              input="issue ap-1: merged \u00e9".encode(), capture_output=True, check=True).stdout
+                              input="issue tr-1: merged \u00e9".encode(), capture_output=True, check=True).stdout
         self.assertEqual(post(good), 200)
         path, headers, body = MockTelegram.seen[-1]
         self.assertEqual(path, "/bot999:REAL/sendMessage")
         self.assertEqual(json.loads(body), json.loads(good))
-        self.assertNotIn("x-agentplane-notify", {h.lower() for h in headers})
+        self.assertNotIn("x-trellis-notify", {h.lower() for h in headers})
         n = len(MockTelegram.seen)
         msg = lambda **kw: json.dumps({"chat_id": int(CHAT_ID), "text": "hi", **kw}).encode()
         for name, args, want in (
@@ -335,7 +335,7 @@ class ClaudeRoute(AgwCase):
         def post(key=None, **headers):
             h = {"content-type": "application/json", **claude_code, **headers}
             if key:
-                h["x-agentplane-token"] = keys[key]
+                h["x-trellis-token"] = keys[key]
             body = json.dumps({"model": "claude-opus-5-5", "max_tokens": 5,
                                "messages": [{"role": "user", "content": "ping"}]}).encode()
             req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", data=body, headers=h, method="POST")
@@ -359,7 +359,7 @@ class ClaudeRoute(AgwCase):
         self.assertEqual(headers.get_all("authorization"), [f"Bearer {CLAUDE_TOKEN}"])   # replaced, not added
         self.assertEqual(headers["anthropic-beta"], "oauth-2025-04-20")
         self.assertEqual(headers["anthropic-version"], "2023-06-01")
-        self.assertIsNone(headers["x-agentplane-token"])
+        self.assertIsNone(headers["x-trellis-token"])
         n = len(MockAnthropic.seen)
         for name, args, want in (
                 ("a key without claude-*", dict(key="go"), 403),
@@ -377,16 +377,16 @@ class ClaudeRoute(AgwCase):
 
 @unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
 class BrokerRoute(AgwCase):
-    """ADR 0032: the rendered MCP listener in front of the real broker (bin/broker.py, with a stub agentctl). Only
+    """ADR 0032: the rendered MCP listener in front of the real broker (bin/broker.py, with a stub trellis). Only
     the target's address and the ports change, so this exercises the real keys, rules, header and timeout."""
 
     def serve(self, agents):
-        """The broker (stub agentctl answering from responses.json) behind the rendered MCP listener of the pinned
+        """The broker (stub trellis answering from responses.json) behind the rendered MCP listener of the pinned
         gateway, for agents [(name, profile)]: (the gateway's port, the agents' keys, the gateway process)."""
-        import test_broker   # its stub agentctl and fresh-module loader; a module, so its tests don't run here
+        import test_broker   # its stub trellis and fresh-module loader; a module, so its tests don't run here
         cfg = yaml.safe_load(self.rendered(agents))
         keys = {k["metadata"]["user"]: k["key"] for k in cfg["mcp"]["policies"]["apiKey"]["keys"]}
-        stub = self.tmp / "agentctl"
+        stub = self.tmp / "trellis"
         stub.write_text(test_broker.STUB)
         stub.chmod(0o755)
         (self.tmp / "calls").mkdir()
@@ -394,7 +394,7 @@ class BrokerRoute(AgwCase):
                                                              "run": {"stdout": "the answer\n"}}))
         mod = test_broker.load_broker()
         server = mod.Server(("127.0.0.1", 0), mod.Broker(str(self.tmp / "broker.db"),
-                                                          agentctl=(str(stub), str(self.tmp)), log=lambda **f: None))
+                                                          trellis=(str(stub), str(self.tmp)), log=lambda **f: None))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -470,7 +470,7 @@ class BrokerRoute(AgwCase):
 
         self.assertFalse(call("status", {})[1]["result"]["isError"])
         # a client's own header is replaced by the gateway's, whatever its case or count
-        call("status", {}, key="bb", **{"x-agentplane-agent": "aa", "X-Agentplane-Agent": "operator"})
+        call("status", {}, key="bb", **{"x-trellis-agent": "aa", "X-Trellis-Agent": "operator"})
         job = json.loads(call("run", {"agent": "aa-impl", "input": "task text"})[1]["result"]["content"][0]["text"])
         for _ in range(100):
             r = json.loads(call("result", {"job": job["job"]})[1]["result"]["content"][0]["text"])
@@ -593,8 +593,8 @@ class MockGitHub(BaseHTTPRequestHandler):
 @unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
 class GitHubRoute(AgwCase):
     """ADR 0032 step 4: the rendered GitHub listener and routes, run natively against a mock GitHub, with the
-    certificate agentctl makes. The listener's port and the backends change (the mock, without TLS); the keys,
-    rules, rewrites and credential files are as rendered. Then real git, configured as agentctl configures an
+    certificate trellis makes. The listener's port and the backends change (the mock, without TLS); the keys,
+    rules, rewrites and credential files are as rendered. Then real git, configured as trellis configures an
     agent (github.sh GITHUB_AGENT_FLAGS)."""
 
     def setUp(self):
@@ -603,12 +603,12 @@ class GitHubRoute(AgwCase):
         shutil.copytree(PROFILES, profiles)
         base = yaml.safe_load((PROFILES / "pi-web.yaml").read_text())
         for level in ("read", "push"):
-            (profiles / f"g-{level}.yaml").write_text(yaml.safe_dump({**base, "grants": {"git": {"agentplane": level}}}))
-        # lead: pi-lead, merge on agentplane; none: no git grant
+            (profiles / f"g-{level}.yaml").write_text(yaml.safe_dump({**base, "grants": {"git": {"trellis": level}}}))
+        # lead: pi-lead, merge on trellis; none: no git grant
         cfg = yaml.safe_load(self.rendered([("r", "g-read"), ("p", "g-push"), ("lead", "pi-lead"), ("none", "pi-web")],
                                            profiles=profiles))
         self.root = self.tmp / "repos"
-        for repo in ("agentplane", "other", "agentplanex"):
+        for repo in ("trellis", "other", "trellisx"):
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / "acme" / f"{repo}.git")], check=True)
         seed = self.tmp / "seed"
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(seed)]
@@ -616,7 +616,7 @@ class GitHubRoute(AgwCase):
         (seed / "README").write_text("hello\n")
         subprocess.run(git + ["add", "README"], check=True)
         subprocess.run(git + ["commit", "-qm", "seed"], check=True)
-        for repo in ("agentplane", "other"):
+        for repo in ("trellis", "other"):
             subprocess.run(git + ["push", "-q", str(self.root / "acme" / f"{repo}.git"), "main"], check=True)
         MockGitHub.root, MockGitHub.seen = self.root, []
         mock = ThreadingHTTPServer(("127.0.0.1", 0), MockGitHub)
@@ -668,28 +668,28 @@ class GitHubRoute(AgwCase):
         return status
 
     def test_levels(self):
-        refs = "/acme/agentplane.git/info/refs?service=git-"
-        api = "/api/v3/repos/acme/agentplane"
+        refs = "/acme/trellis.git/info/refs?service=git-"
+        api = "/api/v3/repos/acme/trellis"
         cases = [
             # who, method, path, status
             (None, "GET", refs + "upload-pack", 401),
             ("none", "GET", refs + "upload-pack", 401),          # no git grant: no key here
             ("none", "GET", api, 401),
             ("r", "GET", refs + "upload-pack", 200),
-            ("r", "GET", "/acme/agentplane/info/refs?service=git-upload-pack", 200),
-            ("r", "GET", "/api/v3/repos/ACME/AgentPlane", 200),   # GitHub ignores case
+            ("r", "GET", "/acme/trellis/info/refs?service=git-upload-pack", 200),
+            ("r", "GET", "/api/v3/repos/ACME/Trellis", 200),   # GitHub ignores case
             ("r", "GET", refs + "receive-pack", 403),
             ("r", "GET", refs + "receive-pack&x=?service=git-upload-pack", 403),
-            ("r", "POST", "/acme/agentplane.git/git-receive-pack", 403),
+            ("r", "POST", "/acme/trellis.git/git-receive-pack", 403),
             ("r", "GET", "/acme/other.git/info/refs?service=git-upload-pack", 403),
-            ("r", "GET", "/acme/agentplanex.git/info/refs?service=git-upload-pack", 403),
+            ("r", "GET", "/acme/trellisx.git/info/refs?service=git-upload-pack", 403),
             ("r", "GET", api, 200),
             ("r", "GET", api + "/pulls?state=open", 200),
             ("r", "GET", "/api/v3/user", 200),
             ("r", "GET", "/api/v3/rate_limit", 200),
             ("r", "GET", "/api/v3/meta", 200),
             ("r", "GET", "/api/v3/repos/acme/other", 403),
-            ("r", "GET", "/api/v3/repos/acme/agentplanex", 403),
+            ("r", "GET", "/api/v3/repos/acme/trellisx", 403),
             ("r", "GET", api + "/../../acme/other", 403),        # dot segments, sent as they are
             ("r", "GET", api + "/%2e%2e/%2e%2e/acme/other", 403),
             ("r", "GET", api + "/..%2f..%2facme/other", 403),
@@ -736,8 +736,8 @@ class GitHubRoute(AgwCase):
                 else:
                     self.assertEqual((auth, host), ([basic], ["github.com"]))
                 self.assertFalse([v for _, v in headers if any(a in v for a in agent_values)])
-        self.assertIn(("GET", "/repos/acme/agentplane/pulls?state=open"), [(m, p) for m, p, _ in MockGitHub.seen])
-        # a new token takes effect without a restart (agentctl github-token)
+        self.assertIn(("GET", "/repos/acme/trellis/pulls?state=open"), [(m, p) for m, p, _ in MockGitHub.seen])
+        # a new token takes effect without a restart (trellis github-token)
         new = "ghs_" + "N-n.N" * 77
         (self.github / "api_token").write_text(new)
         for _ in range(50):
@@ -755,7 +755,7 @@ class GitHubRoute(AgwCase):
             self.assertFalse(secret in log, "a token in the gateway's log")
 
     def test_tls(self):
-        # The certificate agentctl makes: for `gateway` only, from a CA name-constrained to gateway whose key
+        # The certificate trellis makes: for `gateway` only, from a CA name-constrained to gateway whose key
         # isn't kept; agents trust the CA (an OpenSSL hash link, for SSL_CERT_DIR).
         ca = self.tls / "ca" / "gateway-ca.pem"
         ext = subprocess.run(["openssl", "x509", "-noout", "-ext", "nameConstraints,basicConstraints,keyUsage",
@@ -787,22 +787,22 @@ class GitHubRoute(AgwCase):
         self.assertEqual((self.tls / "gateway.crt").read_bytes(), before)
 
     def agent_env(self, agent):
-        """The environment agentctl gives an agent with a git grant (gh's and git's), pointed at this gateway."""
+        """The environment trellis gives an agent with a git grant (gh's and git's), pointed at this gateway."""
         out = subprocess.run(["bash", "-c", 'set -euo pipefail; die() { echo "$*" >&2; exit 1; }; GW_DIR=$1; '
                               'SECRETS=/nonexistent; source "$2"; github_agent_env "$3"; '
                               'printf "%s\\n" "${GITHUB_AGENT_FLAGS[@]}"; '
                               'printf "GH_ENTERPRISE_TOKEN=%s\\nGIT_CONFIG_VALUE_2=%s\\n" "$GH_ENTERPRISE_TOKEN" "$GIT_CONFIG_VALUE_2"',
-                              "_", str(self.tmp), str(REPO / "lib" / "agentctl" / "github.sh"),
+                              "_", str(self.tmp), str(REPO / "lib" / "trellis" / "github.sh"),
                               str(self.tmp / "agents" / agent / "token")], capture_output=True, text=True, check=True).stdout
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home"), "GIT_TERMINAL_PROMPT": "0",
                "GIT_CONFIG_NOSYSTEM": "1"}
         lines = out.splitlines()
         mounts = [lines[i + 1] for i, l in enumerate(lines) if l == "-v"]
-        self.assertEqual(mounts, [f"{self.tls}/ca:/etc/agentplane/gateway-ca:ro"])
+        self.assertEqual(mounts, [f"{self.tls}/ca:/etc/trellis/gateway-ca:ro"])
         for line in lines:
             k, eq, v = line.partition("=")
             if eq and re.fullmatch(r"[A-Z_0-9]+", k):
-                env[k] = (v.replace("/etc/agentplane/gateway-ca", str(self.tls / "ca"))
+                env[k] = (v.replace("/etc/trellis/gateway-ca", str(self.tls / "ca"))
                           .replace("gateway:4200", f"gateway:{self.port}"))
         self.assertEqual(env["GH_HOST"], f"gateway:{self.port}")
         self.assertEqual(env["GH_ENTERPRISE_TOKEN"], self.tokens[agent])
@@ -819,7 +819,7 @@ class GitHubRoute(AgwCase):
 
     def test_git(self):
         (self.tmp / "home").mkdir()
-        url = "https://github.com/acme/agentplane.git"
+        url = "https://github.com/acme/trellis.git"
         r, p = self.agent_git("r"), self.agent_git("p")
         c = r("clone", "-q", url, str(self.tmp / "r"))
         self.assertEqual(c.returncode, 0, c.stderr + self.log.read_text()[-2000:])
@@ -840,13 +840,13 @@ class GitHubRoute(AgwCase):
         p("-C", str(self.tmp / "p"), "commit", "-qm", "g", check=True)
         c = p("-C", str(self.tmp / "p"), "push", "-q", "origin", "HEAD:refs/heads/agents/p")
         self.assertEqual(c.returncode, 0, c.stderr)
-        heads = subprocess.run(["git", "-C", str(self.root / "acme" / "agentplane.git"), "for-each-ref",
+        heads = subprocess.run(["git", "-C", str(self.root / "acme" / "trellis.git"), "for-each-ref",
                                 "--format=%(refname)"], capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(sorted(heads), ["refs/heads/agents/p", "refs/heads/main"])
 
     @unittest.skipUnless(GH_BIN, "no gh binary (tests/run.sh fetches the pinned one; offline or --offline: skipped)")
     def test_land(self):
-        # ADR 0032 step 5's land script, as pi-lead runs it: real git and the pi image's gh, in agentctl's
+        # ADR 0032 step 5's land script, as pi-lead runs it: real git and the pi image's gh, in trellis's
         # environment, through this gateway (GitHub's REST side is the skill tests' stand-in). gh can't be
         # told `gateway` is this host, so both go through a CONNECT proxy that knows only that name.
         import test_orchestrate_skill
@@ -854,7 +854,7 @@ class GitHubRoute(AgwCase):
         fake.mkdir()
         (fake / "fake-gh").write_text(test_orchestrate_skill.FAKE_GH)
         (fake / "state.json").write_text(json.dumps({
-            "repo": "acme/agentplane", "default_branch": "main", "remote": str(self.root / "acme" / "agentplane.git"),
+            "repo": "acme/trellis", "default_branch": "main", "remote": str(self.root / "acme" / "trellis.git"),
             "pulls": [], "mergeable": ["blocked", "clean"]}))
         MockGitHub.fake_gh = fake
         self.addCleanup(setattr, MockGitHub, "fake_gh", None)
@@ -908,7 +908,7 @@ class GitHubRoute(AgwCase):
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         work = self.tmp / "work"
         git = lambda *a: subprocess.run(["git", *a], cwd=self.tmp, env=env, capture_output=True, text=True, timeout=60)
-        c = git("clone", "-q", "https://github.com/acme/agentplane", str(work))
+        c = git("clone", "-q", "https://github.com/acme/trellis", str(work))
         self.assertEqual(c.returncode, 0, c.stderr + self.log.read_text()[-2000:])
         git("-C", str(work), "commit", "-q", "--allow-empty", "-m", "the change")
         sha = git("-C", str(work), "rev-parse", "HEAD").stdout.strip()
@@ -916,18 +916,18 @@ class GitHubRoute(AgwCase):
         (self.tmp / "body").write_text("    the issue\n")
         branch = "agents/lead/fix-the-thing"
         p = subprocess.run([str(REPO / "images" / "pi" / "skills" / "orchestrate" / "scripts" / "land"), "merge",
-                            "acme/agentplane", branch, sha, str(self.tmp / "title"), str(self.tmp / "body"),
+                            "acme/trellis", branch, sha, str(self.tmp / "title"), str(self.tmp / "body"),
                             "--every", "0", "--max", "30"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr + self.log.read_text()[-3000:])
         self.assertEqual(json.loads(p.stdout)["outcome"], "merged")
-        head = subprocess.run(["git", "-C", str(self.root / "acme" / "agentplane.git"), "rev-parse", branch],
+        head = subprocess.run(["git", "-C", str(self.root / "acme" / "trellis.git"), "rev-parse", branch],
                               capture_output=True, text=True).stdout.strip()
         self.assertEqual(head, sha)
         calls = [json.loads(l) for l in (fake / "calls.jsonl").read_text().splitlines()]
         self.assertEqual([(c["method"], c["path"].split("?")[0]) for c in calls], [
-            ("GET", "repos/acme/agentplane/pulls"), ("GET", "repos/acme/agentplane"),
-            ("POST", "repos/acme/agentplane/pulls"), ("GET", "repos/acme/agentplane/pulls/1"),
-            ("GET", "repos/acme/agentplane/pulls/1"), ("PUT", "repos/acme/agentplane/pulls/1/merge")])
+            ("GET", "repos/acme/trellis/pulls"), ("GET", "repos/acme/trellis"),
+            ("POST", "repos/acme/trellis/pulls"), ("GET", "repos/acme/trellis/pulls/1"),
+            ("GET", "repos/acme/trellis/pulls/1"), ("PUT", "repos/acme/trellis/pulls/1/merge")])
         self.assertEqual(calls[-1]["body"], {"sha": sha})
         # every request reached "GitHub" with the gateway's credential, none with the agent's
         rest = [h for m, path, h in MockGitHub.seen if path.startswith("/repos/")]

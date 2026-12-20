@@ -1,7 +1,7 @@
 # Profile: general assistant with guarded internet egress.
 # ZeroClaw config template: profiles/templates/web.config.toml. The template, not this file, sets the agent's
 # tools and its full autonomy (ADR 0011: no approval prompts; the sandbox and gateway are the guardrails).
-network: web               # ap-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+network: web               # tr-web: egress allowed; LAN/host/metadata firewalled; DNS logged
 memory: 1g
 pids: 256
 models:                    # OpenCode Go via the gateway (ADR 0009)

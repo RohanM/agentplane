@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test stub for curl: logs its argv (and its stdin, which agentctl github-token sends a config on, to
+# Test stub for curl: logs its argv (and its stdin, which trellis github-token sends a config on, to
 # $STUB_STATE/curl.stdin) and fails like a host with no network (exit 7), so a test notices any download
 # attempt. With the file $STUB_STATE/curl-answer, it prints that file instead, and exits 0 (or 22, as
 # --fail-with-body does for an HTTP error, with the flag curl-http-error).

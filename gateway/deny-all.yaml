@@ -1,4 +1,4 @@
-# agentgateway config while the kill switch is set (agentctl kill-all, ADR 0023). Installed as-is, never
+# agentgateway config while the kill switch is set (trellis kill-all, ADR 0023). Installed as-is, never
 # rendered: no agent keys, no secrets, no environment variables, no Python needed.
 # No llm, mcp, gateways or routes: nothing listens on :4000, :3000 or :4100, so every agent request is
 # refused at TCP. Only the admin (localhost) and readiness ports stay up.

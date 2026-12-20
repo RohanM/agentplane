@@ -1,13 +1,13 @@
 # shellcheck shell=bash
-# agentctl library, sourced by bin/agentctl (never run directly). Agent helpers shared by the agent commands: kinds, images, mounts, docker flags, profiles.
+# trellis library, sourced by bin/trellis (never run directly). Agent helpers shared by the agent commands: kinds, images, mounts, docker flags, profiles.
 
 # ---------------------------------------------------------------- agents
 # Two kinds of agent, set by the profile's `kind` (ADR 0012): zeroclaw (container zc-<name>, unit
-# agentplane-agent@<name>) and pi (container pi-<name>, unit agentplane-pi@<name>).
+# trellis-agent@<name>) and pi (container pi-<name>, unit trellis-pi@<name>).
 # $AGENTS_DIR/<name>/
-#   profile       the profile name                          agentplane
-#   kind          zeroclaw or pi, recorded at spawn         agentplane; the profile's kind may change later
-#   token         the agent's gateway token, 0600           agentplane; present = registered at the gateway
+#   profile       the profile name                          trellis
+#   kind          zeroclaw or pi, recorded at spawn         trellis; the profile's kind may change later
+#   token         the agent's gateway token, 0600           trellis; present = registered at the gateway
 #   config.toml   zeroclaw: rendered config, 0644           mounted read-only over state/config.toml
 #   models.json   pi: rendered models.json, 0644            mounted read-only over state/models.json
 #   mcp.json      pi: rendered mcp.json, 0644               mounted read-only over state/mcp.json (ADR 0032:
@@ -28,7 +28,7 @@ agent_kind() {
   [[ -r "$AGENTS_DIR/$1/kind" ]] && kind=$(<"$AGENTS_DIR/$1/kind")
   case "$kind" in zeroclaw|pi) echo "$kind"; return ;; esac
   [[ -r "$AGENTS_DIR/$1/profile" ]] && prof=$(<"$AGENTS_DIR/$1/profile")
-  if [[ "$prof" =~ $NAME_RE && -f "$AP_OPT/profiles/$prof.yaml" ]]; then
+  if [[ "$prof" =~ $NAME_RE && -f "$TR_OPT/profiles/$prof.yaml" ]]; then
     load_profile "$prof"; echo "${P[kind]}"
   elif docker container inspect "pi-$1" >/dev/null 2>&1; then echo pi
   else echo zeroclaw
@@ -41,8 +41,8 @@ ensure_pi_image() { pi_image_tag; ensure_image "$PI_IMAGE" pi "${PI_BUILD_ARGS[@
 
 ensure_zc_image() { zc_image_tag; ensure_image "$ZC_IMAGE" zeroclaw "${ZC_BUILD_ARGS[@]}"; }
 
-# agentplane can't own files for uid 10001, so one-shot containers (no network, gVisor, read-only rootfs)
-# do it. They mount workspace/ and state/ on their own, never the agent directory: that is agentplane's,
+# trellis can't own files for uid 10001, so one-shot containers (no network, gVisor, read-only rootfs)
+# do it. They mount workspace/ and state/ on their own, never the agent directory: that is trellis's,
 # mode 0750, so neither capability-less root nor uid 10001 could traverse it (and it holds the token).
 # agent_mounts DIR SUBDIR...: -v flags putting each subdirectory at /a/<subdir>.
 agent_mounts() {
@@ -98,12 +98,12 @@ pi_docker() {
   if [[ -n "${P[claude_model]}" ]]; then
     # ADR 0017, 0034: Claude Code (run by pi-claude-bridge) through the gateway's claude-* route, which adds
     # the operator's token; the container has only the image's placeholder CLAUDE_CODE_OAUTH_TOKEN. The
-    # agent's gateway token rides in x-agentplane-token, and reaches docker by name from this process's
+    # agent's gateway token rides in x-trellis-token, and reaches docker by name from this process's
     # environment, never as an argument (visible in ps).
     local -x ANTHROPIC_CUSTOM_HEADERS
-    ANTHROPIC_CUSTOM_HEADERS="x-agentplane-token: $(<"$tf")"
+    ANTHROPIC_CUSTOM_HEADERS="x-trellis-token: $(<"$tf")"
     claude=(-e ANTHROPIC_CUSTOM_HEADERS
-            -e "AGENTPLANE_CLAUDE_MODEL=${P[claude_model]}"
+            -e "TRELLIS_CLAUDE_MODEL=${P[claude_model]}"
             -e ANTHROPIC_BASE_URL=http://gateway:4000
             -e CLAUDE_CONFIG_DIR=/home/pi/.pi/agent/claude
             -e DISABLE_AUTOUPDATER=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1)
@@ -111,7 +111,7 @@ pi_docker() {
   docker "$verb" "${BASE_FLAGS[@]}" --user "$ZC_UID:$ZC_UID" \
     --memory "${P[memory]}" --memory-swap "${P[memory]}" --pids-limit "${P[pids]}" \
     --tmpfs /home/pi:rw,mode=1777,size=256m \
-    -e "AGENTPLANE_MODEL=${P[model]}" -e "AGENTPLANE_SKILLS=${P[skills]}" -e "AGENTPLANE_SUBAGENTS=${P[subagents]}" \
+    -e "TRELLIS_MODEL=${P[model]}" -e "TRELLIS_SKILLS=${P[skills]}" -e "TRELLIS_SUBAGENTS=${P[subagents]}" \
     "${claude[@]}" "${github[@]}" \
     -v "$dir/workspace:/workspace" \
     -v "$dir/state:/home/pi/.pi/agent" \
@@ -140,7 +140,7 @@ declare -A P=()
 # load_profile NAME: fill P from profiles/NAME.yaml, checked by render.py.
 load_profile() {
   local out k v
-  out=$(render profile "$AP_OPT/profiles/$1.yaml") || exit 1
+  out=$(render profile "$TR_OPT/profiles/$1.yaml") || exit 1
   P=()
   while IFS='=' read -r k v; do
     [[ "$k" =~ ^P_([A-Z_]+)$ ]] || die "render.py profile printed an unexpected line: $k"
@@ -164,12 +164,12 @@ reserved_name() { case "$1" in gateway|resolver|operator) die "reserved name: $1
 agent_network() {
   case "${P[network]}" in
     web)
-      [[ "$(docker inspect -f '{{.State.Running}}' ap-dns 2>/dev/null)" == true ]] \
-        || die "the resolver isn't running (agentctl up resolver)"
-      net=(--network ap-web --add-host "gateway:$AP_WEB_GATEWAY_IP")
-      resolv="nameserver $AP_WEB_RESOLVER_IP"$'\n'"options ndots:0 timeout:2 attempts:2" ;;
+      [[ "$(docker inspect -f '{{.State.Running}}' tr-dns 2>/dev/null)" == true ]] \
+        || die "the resolver isn't running (trellis up resolver)"
+      net=(--network tr-web --add-host "gateway:$TR_WEB_GATEWAY_IP")
+      resolv="nameserver $TR_WEB_RESOLVER_IP"$'\n'"options ndots:0 timeout:2 attempts:2" ;;
     sealed)
-      net=(--network ap-sealed --add-host "gateway:$AP_SEALED_GATEWAY_IP")
+      net=(--network tr-sealed --add-host "gateway:$TR_SEALED_GATEWAY_IP")
       resolv="nameserver 127.0.0.1"$'\n'"options timeout:1 attempts:1" ;;
     *) die "unknown network mode: ${P[network]}" ;;
   esac
@@ -190,12 +190,12 @@ agent_config_files() { case "${P[kind]}" in pi) echo models.json mcp.json ;; *) 
 # agent_render NAME PROFILE TOKEN-FILE SUFFIX: write the agent's rendered config into its directory, each
 # file named with SUFFIX (recreate renders .new files and checks them before it moves them in).
 agent_render() {
-  local name=$1 profile=$2 tf=$3 sfx=$4 dir=$AGENTS_DIR/$1 prof=$AP_OPT/profiles/$2.yaml
+  local name=$1 profile=$2 tf=$3 sfx=$4 dir=$AGENTS_DIR/$1 prof=$TR_OPT/profiles/$2.yaml
   if [[ "${P[kind]}" == pi ]]; then
     render pi-models "$prof" "$tf" >"$dir/models.json$sfx"
     render pi-mcp "$prof" "$tf" >"$dir/mcp.json$sfx"
   else
-    render agent-config "$AP_OPT/profiles/templates/${P[network]}.config.toml" \
+    render agent-config "$TR_OPT/profiles/templates/${P[network]}.config.toml" \
       "$prof" "$name" "$tf" "$TELEGRAM_USER_ID" >"$dir/config.toml$sfx"
   fi
 }
@@ -207,14 +207,14 @@ agent_check() {
   if [[ "${P[kind]}" == pi ]]; then
     # pi, like ZeroClaw, only warns about a bad models.json and exits 0 (v1.10.0), so check that it lists
     # the profile's model without warnings (offline: PI_OFFLINE=1).
-    warn=$(pi_docker run "$dir" --rm --network none --entrypoint agentplane-pi "$PI_IMAGE" \
+    warn=$(pi_docker run "$dir" --rm --network none --entrypoint trellis-pi "$PI_IMAGE" \
              --list-models "${P[model]}" </dev/null 2>&1) \
       || { printf '%s\n' "$warn" >&2; die "pi config check failed"; }
     if grep -qi 'warning' <<<"$warn" || ! grep -qE "^opencode-go +${P[model]}( |\$)" <<<"$warn"; then
       printf '%s\n' "$warn" >&2; die "pi didn't accept the rendered models.json, or doesn't know ${P[model]} (see above)"
     fi
     if [[ -n "${P[claude_model]}" ]]; then
-      warn=$(pi_docker run "$dir" --rm --network none --entrypoint agentplane-pi "$PI_IMAGE" \
+      warn=$(pi_docker run "$dir" --rm --network none --entrypoint trellis-pi "$PI_IMAGE" \
                --list-models "${P[claude_model]}" </dev/null 2>&1) \
         || { printf '%s\n' "$warn" >&2; die "pi config check (Claude) failed"; }
       if grep -qi 'warning' <<<"$warn" || ! grep -qE "^claude-bridge +${P[claude_model]}( |\$)" <<<"$warn"; then
@@ -236,8 +236,8 @@ agent_check() {
 # secrets and the caller's `net`. Hardening comes from pi_docker/agent_docker (BASE_FLAGS, limits).
 agent_create() {
   local name=$1 profile=$2 dir=$3
-  local create=(--name "$(agent_container "$name" "${P[kind]}")" --label agentplane.role=agent
-                --label "agentplane.profile=$profile" "${net[@]}" -v "$dir/resolv.conf:/etc/resolv.conf:ro")
+  local create=(--name "$(agent_container "$name" "${P[kind]}")" --label trellis.role=agent
+                --label "trellis.profile=$profile" "${net[@]}" -v "$dir/resolv.conf:/etc/resolv.conf:ro")
   if [[ "${P[kind]}" == pi ]]; then
     pi_docker create "$dir" "${create[@]}" "$PI_IMAGE" >/dev/null
   else
@@ -248,8 +248,8 @@ agent_create() {
 agent_up_message() {
   local name=$1 profile=$2 what=$3
   if [[ "${P[kind]}" == pi ]]; then
-    say "agent $name $what (pi, profile $profile, model ${P[claude_model]:-${P[model]}}). Attach: agentctl attach $name; one-shot: agentctl run $name < task.md"
+    say "agent $name $what (pi, profile $profile, model ${P[claude_model]:-${P[model]}}). Attach: trellis attach $name; one-shot: trellis run $name < task.md"
   else
-    say "agent $name $what (profile $profile, model ${P[model]}). Logs: agentctl logs $name"
+    say "agent $name $what (profile $profile, model ${P[model]}). Logs: trellis logs $name"
   fi
 }

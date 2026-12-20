@@ -1,4 +1,4 @@
-"""bin/broker.py (ADR 0032): the MCP tools against a stub agentctl, run jobs, refusals, identity from the gateway's
+"""bin/broker.py (ADR 0032): the MCP tools against a stub trellis, run jobs, refusals, identity from the gateway's
 header alone, argv never through a shell. The broker runs in this process, on 127.0.0.1; no root, docker or network."""
 import hashlib
 import http.client
@@ -18,8 +18,8 @@ from pathlib import Path
 
 from support import REPO, data_mkdtemp
 
-# A stand-in for `sudo -n -u agentplane agentctl`. Its first argument is its state directory (the test's prefix
-# adds it); the rest is what agentctl would get. It records each call, with its stdin and its parent's pid, and
+# A stand-in for `sudo -n -u trellis trellis`. Its first argument is its state directory (the test's prefix
+# adds it); the rest is what trellis would get. It records each call, with its stdin and its parent's pid, and
 # answers from responses.json, keyed by subcommand: stdout, stdout_file, stderr, rc, and wait_for (a file the
 # test creates to let the call finish).
 STUB = r'''#!/usr/bin/env python3
@@ -43,7 +43,7 @@ sys.stdout.write(r.get("stdout", ""))
 sys.stderr.write(r.get("stderr", ""))
 sys.exit(r.get("rc", 0))
 '''
-REFUSED = "agentctl: refused: alice may not destroy bob (not owned, no control grant)\n"
+REFUSED = "trellis: refused: alice may not destroy bob (not owned, no control grant)\n"
 
 
 def load_broker():
@@ -56,13 +56,13 @@ def load_broker():
 
 class BrokerCase(unittest.TestCase):
     def setUp(self):
-        self.bin = Path(tempfile.mkdtemp(prefix="ap-broker-"))      # the stub is run from here
-        self.data = data_mkdtemp("ap-broker-data-")
+        self.bin = Path(tempfile.mkdtemp(prefix="tr-broker-"))      # the stub is run from here
+        self.data = data_mkdtemp("tr-broker-data-")
         self.addCleanup(shutil.rmtree, self.bin, True)
         self.addCleanup(shutil.rmtree, self.data, True)
         (self.data / "calls").mkdir()
         self.respond({})
-        stub = self.bin / "agentctl"
+        stub = self.bin / "trellis"
         stub.write_text(STUB)
         stub.chmod(0o755)
         self.prefix = (str(stub), str(self.data))
@@ -72,7 +72,7 @@ class BrokerCase(unittest.TestCase):
 
     def start(self):
         """A broker (again, as after a restart) on the same database, served on a free port."""
-        self.broker = self.mod.Broker(str(self.data / "broker.db"), agentctl=self.prefix,
+        self.broker = self.mod.Broker(str(self.data / "broker.db"), trellis=self.prefix,
                                       log=lambda **f: self.logs.append(f))
         server = self.mod.Server(("127.0.0.1", 0), self.broker)
         self.port = server.server_address[1]
@@ -90,7 +90,7 @@ class BrokerCase(unittest.TestCase):
         out = [json.loads(p.read_text()) for p in sorted((self.data / "calls").glob("*.json"))]
         return [c for c in out if sub is None or c["argv"][2:3] == [sub]]
 
-    def post(self, body, headers=(("x-agentplane-agent", "alice"),), path="/mcp", method="POST", length=None):
+    def post(self, body, headers=(("x-trellis-agent", "alice"),), path="/mcp", method="POST", length=None):
         """(status, body) of one HTTP request; headers may repeat a name. length: the Content-Length to claim."""
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         try:
@@ -107,7 +107,7 @@ class BrokerCase(unittest.TestCase):
 
     def rpc(self, method, params=None, caller="alice"):
         status, data = self.post({"jsonrpc": "2.0", "id": 7, "method": method, "params": params or {}},
-                                 headers=(("x-agentplane-agent", caller),))
+                                 headers=(("x-trellis-agent", caller),))
         self.assertEqual(status, 200, data)
         msg = json.loads(data)
         self.assertEqual((msg["jsonrpc"], msg["id"]), ("2.0", 7))
@@ -193,11 +193,11 @@ class Protocol(BrokerCase):
 
 class Identity(BrokerCase):
     def test_a_missing_or_invalid_identity_is_refused(self):
-        for headers in ((), (("x-agentplane-agent", ""),), (("x-agentplane-agent", "Alice"),),
-                        (("x-agentplane-agent", "a b"),), (("x-agentplane-agent", "-x"),),
-                        (("x-agentplane-agent", "bob;id"),), (("x-agentplane-agent", "a" * 32),),
-                        (("x-agentplane-agent", "operator"),),
-                        (("x-agentplane-agent", "alice"), ("X-Agentplane-Agent", "bob"))):
+        for headers in ((), (("x-trellis-agent", ""),), (("x-trellis-agent", "Alice"),),
+                        (("x-trellis-agent", "a b"),), (("x-trellis-agent", "-x"),),
+                        (("x-trellis-agent", "bob;id"),), (("x-trellis-agent", "a" * 32),),
+                        (("x-trellis-agent", "operator"),),
+                        (("x-trellis-agent", "alice"), ("X-Trellis-Agent", "bob"))):
             with self.subTest(headers=headers):
                 status, _ = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                        "params": {"name": "status", "arguments": {}}}, headers=headers)
@@ -227,10 +227,10 @@ class Tools(BrokerCase):
     def test_status_destroy_and_notify(self):
         status = {"schema": 1, "agents": [{"name": "alice", "owner": "operator"}]}
         self.respond({"status": {"stdout": json.dumps(status) + "\n"},
-                      "destroy": {"stdout": "agentctl: destroyed alice-impl\n"}, "notify": {}})
+                      "destroy": {"stdout": "trellis: destroyed alice-impl\n"}, "notify": {}})
         err, out = self.tool("status")
         self.assertEqual((err, json.loads(out)), (False, status))
-        self.assertEqual(self.tool("destroy", {"agent": "alice-impl"}), (False, "agentctl: destroyed alice-impl"))
+        self.assertEqual(self.tool("destroy", {"agent": "alice-impl"}), (False, "trellis: destroyed alice-impl"))
         message = "done: 3 tests failed\n`rm -rf /` $(id) ünïcode"
         self.assertEqual(self.tool("notify", {"message": message}), (False, "ok"))
         self.assertEqual([c["argv"] for c in self.calls()], [["--as", "alice", "status", "--json"],
@@ -240,13 +240,13 @@ class Tools(BrokerCase):
 
     def test_refusals_and_failures_are_tool_errors(self):
         self.respond({"destroy": {"rc": 3, "stderr": REFUSED},
-                      "spawn": {"rc": 1, "stderr": "agentctl: building agentplane/pi failed\n"}})
+                      "spawn": {"rc": 1, "stderr": "trellis: building trellis/pi failed\n"}})
         self.assertEqual(self.tool("destroy", {"agent": "bob"}), (True, REFUSED.strip()))
         self.assertEqual(self.tool("spawn", {"profile": "pi-dev", "suffix": "x"}),
-                         (True, "agentctl: building agentplane/pi failed"))
+                         (True, "trellis: building trellis/pi failed"))
         self.assertEqual([r["outcome"] for r in self.logs], ["refused", "error"])
 
-    def test_invalid_arguments_never_reach_agentctl(self):
+    def test_invalid_arguments_never_reach_trellis(self):
         for name, args in (("spawn", {"profile": "Pi-Dev", "suffix": "x"}), ("spawn", {"profile": "pi", "suffix": "-x"}),
                            ("spawn", {"profile": "pi", "suffix": "a b"}), ("spawn", {"profile": "pi"}),
                            ("destroy", {"agent": "x;rm -rf /"}), ("destroy", {"agent": "--keep-workspace"}),
@@ -263,7 +263,7 @@ class Tools(BrokerCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual({r["outcome"] for r in self.logs}, {"invalid"})
 
-    def test_send_in_pipes_the_bundle_between_two_agentctl_calls(self):
+    def test_send_in_pipes_the_bundle_between_two_trellis_calls(self):
         bundle = os.urandom(3 << 20)
         (self.data / "bundle").write_bytes(bundle)
         self.respond({"bundle-out": {"stdout_file": "bundle"},
@@ -287,17 +287,17 @@ class Tools(BrokerCase):
         self.assertEqual(into["stdin"], "a bundle")
 
     def test_a_refused_bundle_out_is_the_error_reported(self):
-        self.respond({"bundle-out": {"rc": 3, "stderr": "agentctl: refused: alice doesn't control bob\n"},
+        self.respond({"bundle-out": {"rc": 3, "stderr": "trellis: refused: alice doesn't control bob\n"},
                       "bundle-in": {"rc": 1, "stderr": "empty bundle on stdin\n"}})
         self.assertEqual(self.tool("fetch-out", {"agent": "bob", "repo": "proj"}),
-                         (True, "agentctl: refused: alice doesn't control bob"))
+                         (True, "trellis: refused: alice doesn't control bob"))
 
     def test_a_refused_bundle_in_is_the_error_reported(self):
         # bundle-in refuses before it reads, so bundle-out fails too, writing to a closed pipe.
         self.respond({"bundle-out": {"rc": 1, "stderr": "error: write failed: Broken pipe\n"},
-                      "bundle-in": {"rc": 3, "stderr": "agentctl: refused: alice doesn't control bob\n"}})
+                      "bundle-in": {"rc": 3, "stderr": "trellis: refused: alice doesn't control bob\n"}})
         self.assertEqual(self.tool("send-in", {"agent": "bob", "repo": "proj"}),
-                         (True, "agentctl: refused: alice doesn't control bob"))
+                         (True, "trellis: refused: alice doesn't control bob"))
         self.assertEqual(self.logs[-1]["outcome"], "refused")
 
     def test_send_in_keeps_only_the_end_of_long_output(self):
@@ -350,7 +350,7 @@ class Jobs(BrokerCase):
         self.start_job({"agent": "alice-impl", "input": "a new task"})      # the agent is free again
 
     def test_a_refused_caller_cant_hold_another_callers_run(self):
-        self.respond({"run": {"wait_for": "release", "rc": 3, "stderr": "agentctl: refused: bob may not run alice-impl\n"}})
+        self.respond({"run": {"wait_for": "release", "rc": 3, "stderr": "trellis: refused: bob may not run alice-impl\n"}})
         refused = self.start_job({"agent": "alice-impl", "input": "go"}, caller="bob")
         self.start_job({"agent": "alice-impl", "input": "go"})
         err, out = self.tool("run", {"agent": "alice-impl", "input": "again"})
@@ -413,11 +413,11 @@ class Jobs(BrokerCase):
         self.assertEqual(self.result(new)[1]["state"], "done")
 
     def test_a_refused_run_ends_its_job_with_the_refusal(self):
-        self.respond({"run": {"rc": 3, "stderr": "agentctl: refused: alice may not run bob\n"}})
+        self.respond({"run": {"rc": 3, "stderr": "trellis: refused: alice may not run bob\n"}})
         job = self.start_job({"agent": "bob", "input": "go"})
         err, r = self.result(job, until="running")
         self.assertEqual((err, r["state"], r["exit_code"], r["stderr"]),
-                         (True, "failed", 3, "agentctl: refused: alice may not run bob"))
+                         (True, "failed", 3, "trellis: refused: alice may not run bob"))
         self.start_job({"agent": "bob", "input": "go"})
 
     def test_result_keeps_the_last_of_a_long_output(self):
@@ -450,7 +450,7 @@ class Jobs(BrokerCase):
 
 
 class Limits(BrokerCase):
-    def test_agentctl_calls_in_flight_are_capped(self):
+    def test_trellis_calls_in_flight_are_capped(self):
         self.mod.MAX_CALLS, self.mod.MAX_CALLER_CALLS = 3, 2
         self.start()
         self.respond({"status": {"wait_for": "release", "stdout": "{}"}})
@@ -486,7 +486,7 @@ class Limits(BrokerCase):
 
 
 class CallsAndLogs(BrokerCase):
-    def test_agentctl_is_run_directly_never_through_a_shell(self):
+    def test_trellis_is_run_directly_never_through_a_shell(self):
         self.exercise()
         calls = self.calls()
         self.assertEqual(len(calls), 12)
@@ -507,7 +507,7 @@ class CallsAndLogs(BrokerCase):
                        "exit_code": 0}, ends)
 
     def test_production_prefix_and_address(self):
-        self.assertEqual(self.mod.AGENTCTL, ("/usr/bin/sudo", "-n", "-u", "agentplane", "/usr/local/sbin/agentctl"))
+        self.assertEqual(self.mod.TRELLIS, ("/usr/bin/sudo", "-n", "-u", "trellis", "/usr/local/sbin/trellis"))
         self.assertEqual(self.mod.listen_addr("172.30.30.0/24"), ("172.30.30.1", 3100))
         self.assertEqual(self.mod.listen_addr("10.9.0.0/16"), ("10.9.0.1", 3100))
         for bad in ("172.30.30.1/24", "172.30.30.0/31", "172.30.30.0", "fd00::/64", "x", ""):
@@ -517,11 +517,11 @@ class CallsAndLogs(BrokerCase):
 
 
 def broker_sudoers():
-    """host/sudoers.d/agentplane's rule for the broker: (runas, program, compiled argument regex)."""
-    rules = [l for l in (REPO / "host" / "sudoers.d" / "agentplane").read_text().splitlines()
-             if l.startswith("agentplane-broker ")]
+    """host/sudoers.d/trellis's rule for the broker: (runas, program, compiled argument regex)."""
+    rules = [l for l in (REPO / "host" / "sudoers.d" / "trellis").read_text().splitlines()
+             if l.startswith("trellis-broker ")]
     assert len(rules) == 1, rules
-    m = re.fullmatch(r"agentplane-broker ALL=\((\w+)\) NOPASSWD: (\S+) (\^.*\$)", rules[0])
+    m = re.fullmatch(r"trellis-broker ALL=\((\w+)\) NOPASSWD: (\S+) (\^.*\$)", rules[0])
     assert m, rules[0]
     return m.group(1), m.group(2), m.group(3)
 
@@ -532,8 +532,8 @@ class Sudoers(BrokerCase):
 
     def test_the_rule_allows_every_command_the_broker_runs(self):
         runas, prog, args = broker_sudoers()
-        self.assertEqual(self.mod.AGENTCTL, ("/usr/bin/sudo", "-n", "-u", runas, prog))
-        self.assertEqual((runas, prog), ("agentplane", "/usr/local/sbin/agentctl"))
+        self.assertEqual(self.mod.TRELLIS, ("/usr/bin/sudo", "-n", "-u", runas, prog))
+        self.assertEqual((runas, prog), ("trellis", "/usr/local/sbin/trellis"))
         self.assertNotRegex(args, r"[,:=\\]")      # each would need a backslash in sudoers
         self.exercise()
         calls = self.calls()
@@ -565,7 +565,7 @@ class Sudoers(BrokerCase):
     def test_visudo_parses_the_file(self):
         # Syntax only: visudo doesn't check a regex (an unbalanced one passes), hence the tests above.
         f = self.data / "sudoers"
-        f.write_text((REPO / "host" / "sudoers.d" / "agentplane").read_text().replace("@OPERATOR@", "nobody"))
+        f.write_text((REPO / "host" / "sudoers.d" / "trellis").read_text().replace("@OPERATOR@", "nobody"))
         p = subprocess.run([shutil.which("visudo") or "/usr/sbin/visudo", "-c", "-f", str(f)],
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

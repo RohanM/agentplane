@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test stub for sudo: logs its argv and runs nothing. `systemctl enable|disable --now UNIT` updates the
 # systemctl stub's state; `tee FILE` saves its stdin to $STUB_STATE/tee.stdin. With STUB_SUDO_STDOUT set
-# (a file), it prints that file and exits ${STUB_SUDO_RC:-0}: what `sudo -u agentplane agentctl ...` printed.
+# (a file), it prints that file and exits ${STUB_SUDO_RC:-0}: what `sudo -u trellis trellis ...` printed.
 # Flag fail-enable-once-UNIT (a file in $STUB_STATE): the next enable of UNIT fails.
 # shellcheck source=SCRIPTDIR/_log.sh
 source "${0%/*}/_log.sh"   # not $(dirname): no process per call

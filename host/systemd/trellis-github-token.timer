@@ -1,5 +1,5 @@
 [Unit]
-Description=agentplane: renew the gateway's GitHub token every 30 minutes (ADR 0032)
+Description=trellis: renew the gateway's GitHub token every 30 minutes (ADR 0032)
 
 [Timer]
 # Installation tokens last an hour; up gateway mints one for a new gateway, this keeps it fresh (and gives a

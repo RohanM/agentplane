@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent host setup for agentplane. Run as root.
+# Idempotent host setup for trellis. Run as root.
 #   sudo ./install.sh --check [--site DIR]   show what would change, change nothing
 #   sudo ./install.sh         [--site DIR]   apply
 # DIR holds site.env (copy site.example/site.env). Default: site/ in this repo (gitignored).
@@ -25,14 +25,14 @@ while [[ $# -gt 0 ]]; do
 done
 SITE_DIR="${SITE_DIR:-$REPO_DIR/site}"
 
-AP_USER=agentplane
-AP_HOME=/var/lib/agentplane
-AP_OPT=/opt/agentplane
-AP_ETC=/etc/agentplane
-AP_LOG=/var/log/agentplane
+TR_USER=trellis
+TR_HOME=/var/lib/trellis
+TR_OPT=/opt/trellis
+TR_ETC=/etc/trellis
+TR_LOG=/var/log/trellis
 HUMAN_USER="${SUDO_USER:-}"
-BROKER_USER=agentplane-broker
-BROKER_ENV=$AP_ETC/broker.env
+BROKER_USER=trellis-broker
+BROKER_ENV=$TR_ETC/broker.env
 BROKER_RESTART=0   # set when bin/broker.py or its unit changes: a running broker is restarted at the end
 
 log()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -41,7 +41,7 @@ ok()   { printf '    ok: %s\n' "$*"; }
 run()  { if (( CHECK )); then printf '    would: %s\n' "$*"; else printf '    doing: %s\n' "$*"; "$@"; fi; }
 die()  { echo "error: $*" >&2; exit 1; }
 
-# Commands install.sh, agentctl and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
+# Commands install.sh, trellis and the firewall need from the host (review F4). Ubuntu 24.04 has all of them
 # but docker by default; a missing one is reported here, not half-way through an install.
 HOST_TOOLS=(docker python3 git rsync visudo iptables ip6tables iptables-restore ip curl gpg cmp flock timeout
             systemctl apt-get dpkg dpkg-query apt-mark sha256sum od install openssl base64)
@@ -57,8 +57,8 @@ preflight() {
   ok "root, host tools present, operator=$HUMAN_USER"
 }
 
-# PyYAML: bin/render.py needs it for every profile and config agentctl renders (review F4). Ubuntu's
-# python3-yaml, from the distribution archive like python3 itself. Checked the way agentctl runs Python (-I).
+# PyYAML: bin/render.py needs it for every profile and config trellis renders (review F4). Ubuntu's
+# python3-yaml, from the distribution archive like python3 itself. Checked the way trellis runs Python (-I).
 install_python_yaml() {
   log "python3-yaml (bin/render.py)"
   if python3 -I -c 'import yaml' 2>/dev/null; then
@@ -78,7 +78,7 @@ load_site() {
   source "$SITE_DIR/site.env"
   local v
   for v in NET_WEB_SUBNET NET_WEB_DYNAMIC_RANGE NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE \
-           NET_MCP_SUBNET NET_EGRESS_SUBNET AP_WEB_GATEWAY_IP AP_WEB_RESOLVER_IP AP_SEALED_GATEWAY_IP; do
+           NET_MCP_SUBNET NET_EGRESS_SUBNET TR_WEB_GATEWAY_IP TR_WEB_RESOLVER_IP TR_SEALED_GATEWAY_IP; do
     [[ -n "${!v:-}" ]] || die "$v is not set in $SITE_DIR/site.env (see site.example/site.env)"
   done
   ok "loaded"
@@ -141,16 +141,16 @@ install_gvisor() {
 }
 
 create_user() {
-  log "System user $AP_USER"
-  if id "$AP_USER" >/dev/null 2>&1; then
+  log "System user $TR_USER"
+  if id "$TR_USER" >/dev/null 2>&1; then
     ok "user exists"
   else
-    run useradd --system --home-dir "$AP_HOME" --create-home --shell /usr/sbin/nologin "$AP_USER"
+    run useradd --system --home-dir "$TR_HOME" --create-home --shell /usr/sbin/nologin "$TR_USER"
   fi
-  if id -nG "$AP_USER" 2>/dev/null | grep -qw docker; then
-    ok "$AP_USER in docker group"
+  if id -nG "$TR_USER" 2>/dev/null | grep -qw docker; then
+    ok "$TR_USER in docker group"
   else
-    run usermod -aG docker "$AP_USER"
+    run usermod -aG docker "$TR_USER"
   fi
 }
 
@@ -158,12 +158,12 @@ create_dirs() {
   log "Directories"
   local spec path owner group mode
   for spec in \
-    "$AP_OPT:root:root:0755" \
-    "$AP_ETC:root:$AP_USER:0750" \
-    "$AP_ETC/secrets:root:$AP_USER:0750" \
-    "$AP_HOME:$AP_USER:$AP_USER:0750" \
-    "$AP_HOME/agents:$AP_USER:$AP_USER:0750" \
-    "$AP_LOG:$AP_USER:adm:0750"; do
+    "$TR_OPT:root:root:0755" \
+    "$TR_ETC:root:$TR_USER:0750" \
+    "$TR_ETC/secrets:root:$TR_USER:0750" \
+    "$TR_HOME:$TR_USER:$TR_USER:0750" \
+    "$TR_HOME/agents:$TR_USER:$TR_USER:0750" \
+    "$TR_LOG:$TR_USER:adm:0750"; do
     IFS=: read -r path owner group mode <<<"$spec"
     if [[ -d "$path" && "$(stat -c '%U:%G:%a' "$path")" == "$owner:$group:${mode#0}" ]]; then
       ok "$path"
@@ -174,8 +174,8 @@ create_dirs() {
 }
 
 install_files() {
-  log "Repo files -> $AP_OPT (root-owned, read-only to $AP_USER)"
-  # Only what agentctl needs at runtime. Not the tests (run from a clone: tests/run.sh, and tests/smoke.sh
+  log "Repo files -> $TR_OPT (root-owned, read-only to $TR_USER)"
+  # Only what trellis needs at runtime. Not the tests (run from a clone: tests/run.sh, and tests/smoke.sh
   # as root, ADR 0031), nor Claude Code's local state and worktrees (.claude/). --delete-excluded removes
   # them from an install made before they were excluded. Nothing git doesn't track is copied either
   # (untracked or ignored: a stray secret, a scratch file; anything under images/ would also be built into
@@ -186,28 +186,28 @@ install_files() {
     git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" ls-files -z --others --ignored --exclude-standard --directory
   } | while IFS= read -r -d '' f; do printf '/%s\0' "$f"; done >"$untracked" \
     || die "can't list the files git doesn't track; install from a git clone"
-  cmp -s "$REPO_DIR/bin/broker.py" "$AP_OPT/bin/broker.py" 2>/dev/null || BROKER_RESTART=1
+  cmp -s "$REPO_DIR/bin/broker.py" "$TR_OPT/bin/broker.py" 2>/dev/null || BROKER_RESTART=1
   run rsync -a --delete --delete-excluded --chown=root:root --chmod=D755,F644 \
     --exclude /.git --exclude /tests --exclude /.claude \
     --from0 --exclude-from="$untracked" \
-    "$REPO_DIR/" "$AP_OPT/"
+    "$REPO_DIR/" "$TR_OPT/"
   rm -f "$untracked"
-  run chmod 0755 "$AP_OPT/bin/agentctl"
-  if [[ -L /usr/local/sbin/agentctl ]]; then ok "agentctl symlink"; else
-    run ln -sf "$AP_OPT/bin/agentctl" /usr/local/sbin/agentctl
+  run chmod 0755 "$TR_OPT/bin/trellis"
+  if [[ -L /usr/local/sbin/trellis ]]; then ok "trellis symlink"; else
+    run ln -sf "$TR_OPT/bin/trellis" /usr/local/sbin/trellis
   fi
-  if cmp -s "$SITE_DIR/site.env" "$AP_ETC/site.env" 2>/dev/null; then ok "site.env up to date"; else
-    run install -m 0640 -o root -g "$AP_USER" "$SITE_DIR/site.env" "$AP_ETC/site.env"
+  if cmp -s "$SITE_DIR/site.env" "$TR_ETC/site.env" 2>/dev/null; then ok "site.env up to date"; else
+    run install -m 0640 -o root -g "$TR_USER" "$SITE_DIR/site.env" "$TR_ETC/site.env"
   fi
 }
 
 install_sudoers() {
-  log "sudoers: $HUMAN_USER may run agentctl as $AP_USER"
+  log "sudoers: $HUMAN_USER may run trellis as $TR_USER"
   local tmp; tmp="$(mktemp)"
-  sed "s/@OPERATOR@/$HUMAN_USER/" "$REPO_DIR/host/sudoers.d/agentplane" >"$tmp"
+  sed "s/@OPERATOR@/$HUMAN_USER/" "$REPO_DIR/host/sudoers.d/trellis" >"$tmp"
   visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers template failed validation"; }
-  if cmp -s "$tmp" /etc/sudoers.d/agentplane 2>/dev/null; then ok "sudoers up to date"; else
-    run install -m 0440 -o root -g root "$tmp" /etc/sudoers.d/agentplane
+  if cmp -s "$tmp" /etc/sudoers.d/trellis 2>/dev/null; then ok "sudoers up to date"; else
+    run install -m 0440 -o root -g root "$tmp" /etc/sudoers.d/trellis
   fi
   rm -f "$tmp"
 }
@@ -224,10 +224,10 @@ create_networks() {
   # firewall accepts only agent -> gateway/resolver traffic between containers.
   local spec name subnet range icc internal want have attached
   for spec in \
-    "ap-web|$NET_WEB_SUBNET|$NET_WEB_DYNAMIC_RANGE|false|false" \
-    "ap-sealed|$NET_SEALED_SUBNET|$NET_SEALED_DYNAMIC_RANGE|false|true" \
-    "ap-mcp|$NET_MCP_SUBNET|||true" \
-    "ap-egress|$NET_EGRESS_SUBNET|||false"; do
+    "tr-web|$NET_WEB_SUBNET|$NET_WEB_DYNAMIC_RANGE|false|false" \
+    "tr-sealed|$NET_SEALED_SUBNET|$NET_SEALED_DYNAMIC_RANGE|false|true" \
+    "tr-mcp|$NET_MCP_SUBNET|||true" \
+    "tr-egress|$NET_EGRESS_SUBNET|||false"; do
     IFS='|' read -r name subnet range icc internal <<<"$spec"
     want="bridge=br-$name subnet=$subnet range=$range icc=$icc internal=$internal"
     if have="$(docker network inspect "$name" --format \
@@ -244,8 +244,8 @@ create_networks() {
       have: $have
       want: $want
       attached: $attached
-    Stop them first (sudo -u agentplane agentctl down for the gateway and resolver; agentctl destroy
-    <name> --keep-workspace for agents), re-run this, then agentctl up and spawn them again."
+    Stop them first (sudo -u trellis trellis down for the gateway and resolver; trellis destroy
+    <name> --keep-workspace for agents), re-run this, then trellis up and spawn them again."
       printf '    %s has the wrong options (have: %s), and nothing attached: recreating it\n' "$name" "$have"
       run docker network rm "$name"
     fi
@@ -266,20 +266,20 @@ install_firewall() {
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
     echo "    note: ufw is active; check it doesn't conflict with DOCKER-USER rules"
   fi
-  run chmod 0755 "$AP_OPT/host/firewall/web-firewall.sh"
-  run "$AP_OPT/host/firewall/web-firewall.sh"
+  run chmod 0755 "$TR_OPT/host/firewall/web-firewall.sh"
+  run "$TR_OPT/host/firewall/web-firewall.sh"
 }
 
-# check_config: what would break agentctl after an install (review F4), in both modes, from this clone
+# check_config: what would break trellis after an install (review F4), in both modes, from this clone
 # (the files about to be installed). Every profile is rendered: one that an existing agent uses must
-# render, or the gateway config can't be rendered (agentctl reload, spawn, destroy, up gateway); others
+# render, or the gateway config can't be rendered (trellis reload, spawn, destroy, up gateway); others
 # may be refused on purpose (e.g. mcp_tools, until MCP backends exist) and are listed. And the firewall
 # must accept site.env. In --check mode without PyYAML (installed by this script) the profiles can't be read.
 check_config() {
   log "Profiles and site config"
   local p name used=() err bad=0
-  if [[ -d "$AP_HOME/agents" ]]; then
-    for p in "$AP_HOME"/agents/*/profile; do [[ -r "$p" ]] && used+=("$(<"$p")"); done
+  if [[ -d "$TR_HOME/agents" ]]; then
+    for p in "$TR_HOME"/agents/*/profile; do [[ -r "$p" ]] && used+=("$(<"$p")"); done
   fi
   if python3 -I -c 'import yaml' 2>/dev/null; then
     for p in "$REPO_DIR"/profiles/*.yaml; do
@@ -322,27 +322,27 @@ install_units() {
   for unit in "$REPO_DIR"/host/systemd/*; do
     if cmp -s "$unit" "/etc/systemd/system/$(basename "$unit")" 2>/dev/null; then ok "$(basename "$unit")"; else
       run install -m 0644 "$unit" /etc/systemd/system/
-      if [[ "$(basename "$unit")" == agentplane-broker.service ]]; then BROKER_RESTART=1; fi
+      if [[ "$(basename "$unit")" == trellis-broker.service ]]; then BROKER_RESTART=1; fi
     fi
   done
   run systemctl daemon-reload
-  run systemctl enable agentplane-firewall.service   # re-applies rules on every docker (re)start
-  # Gateway/agent units are enabled by `agentctl up`, not here; the broker's by install_broker.
+  run systemctl enable trellis-firewall.service   # re-applies rules on every docker (re)start
+  # Gateway/agent units are enabled by `trellis up`, not here; the broker's by install_broker.
 }
 
 # The broker (ADR 0032): a host service, not a container. Its own system user, in neither the docker nor the
-# agentplane group: it can't read the secrets, site.env or agents' state, and reaches agentctl only through
+# trellis group: it can't read the secrets, site.env or agents' state, and reaches trellis only through
 # its sudoers rule. broker.env gives it NET_MCP_SUBNET (systemd reads it as root). Restarted only when
 # something it runs changed: a restart marks its running jobs lost.
 install_broker() {
-  log "Broker ($BROKER_USER, agentplane-broker.service)"
+  log "Broker ($BROKER_USER, trellis-broker.service)"
   if id "$BROKER_USER" >/dev/null 2>&1; then
     ok "user exists"
     local g groups
     groups=$(id -nG "$BROKER_USER") || die "can't list the groups of $BROKER_USER"
-    for g in $groups; do   # whole names: grep -w would find agentplane in the user's own group agentplane-broker
-      [[ "$g" != docker && "$g" != "$AP_USER" ]] \
-        || die "$BROKER_USER is in the $g group; it must be in neither docker nor $AP_USER (ADR 0032): gpasswd -d $BROKER_USER $g"
+    for g in $groups; do   # whole names: grep -w would find trellis in the user's own group trellis-broker
+      [[ "$g" != docker && "$g" != "$TR_USER" ]] \
+        || die "$BROKER_USER is in the $g group; it must be in neither docker nor $TR_USER (ADR 0032): gpasswd -d $BROKER_USER $g"
     done
   else
     run useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BROKER_USER"
@@ -354,27 +354,27 @@ install_broker() {
     BROKER_RESTART=1
   fi
   rm -f "$tmp"
-  if systemctl is-enabled --quiet agentplane-broker.service 2>/dev/null \
-     && systemctl is-active --quiet agentplane-broker.service; then
-    if (( BROKER_RESTART )); then run systemctl restart agentplane-broker.service; else ok "running"; fi
+  if systemctl is-enabled --quiet trellis-broker.service 2>/dev/null \
+     && systemctl is-active --quiet trellis-broker.service; then
+    if (( BROKER_RESTART )); then run systemctl restart trellis-broker.service; else ok "running"; fi
   else
-    run systemctl enable --now agentplane-broker.service
+    run systemctl enable --now trellis-broker.service
   fi
 }
 
-# GitHub through the gateway (ADR 0032 step 4): agentplane-github-token.timer renews the gateway's token, where
+# GitHub through the gateway (ADR 0032 step 4): trellis-github-token.timer renews the gateway's token, where
 # the site config names a GitHub App. The App's key is the operator's to put in place (site.example/secrets.README).
 install_github_timer() {
-  log "GitHub token timer (agentplane-github-token.timer)"
-  local timer=agentplane-github-token.timer
+  log "GitHub token timer (trellis-github-token.timer)"
+  local timer=trellis-github-token.timer
   if [[ -z "${GITHUB_APP_ID:-}" ]]; then
     if systemctl is-enabled --quiet "$timer" 2>/dev/null; then run systemctl disable --now "$timer"; else
       ok "off: site.env sets no GITHUB_APP_ID"
     fi
     return
   fi
-  [[ -r "$AP_ETC/secrets/github/app.pem" ]] \
-    || echo "    note: no App key at $AP_ETC/secrets/github/app.pem yet (site.example/secrets.README): the timer fails until it's there"
+  [[ -r "$TR_ETC/secrets/github/app.pem" ]] \
+    || echo "    note: no App key at $TR_ETC/secrets/github/app.pem yet (site.example/secrets.README): the timer fails until it's there"
   if systemctl is-enabled --quiet "$timer" 2>/dev/null && systemctl is-active --quiet "$timer"; then ok "enabled"; else
     run systemctl enable --now "$timer"
   fi

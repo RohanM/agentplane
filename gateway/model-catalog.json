@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "Prices for the models agentplane uses through OpenCode Go (ADR 0015): USD per 1M tokens, as strings.",
+    "Prices for the models trellis uses through OpenCode Go (ADR 0015): USD per 1M tokens, as strings.",
     "render.py inlines `providers` into the gateway config (config.modelCatalog) and refuses a profile",
     "whose model isn't priced here: a USD budget doesn't charge an unpriced model at all.",
     "Provider id: the gateway's openAI route logs gen_ai.provider.name=openai.",

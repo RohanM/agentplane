@@ -6,5 +6,5 @@
 
 ## Local changes
 None: these are upstream's files. Not copied: assets/, automations/, .cursor-plugin/, plugin.json.
-agentplane's additions are outside this directory: images/pi/pstack-pi.md (the pi adapter, installed as
+trellis's additions are outside this directory: images/pi/pstack-pi.md (the pi adapter, installed as
 docs/harness/pi.md) and images/pi/subagents/ (the subagent tool's agents). Check: bin/vendor-pstack --check

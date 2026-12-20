@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Firewall for the agent bridges (ap-web, ap-sealed), and for the broker's port on the host (ADR 0032).
-# Idempotent; re-applied by agentplane-firewall.service whenever docker.service (re)starts.
+# Firewall for the agent bridges (tr-web, tr-sealed), and for the broker's port on the host (ADR 0032).
+# Idempotent; re-applied by trellis-firewall.service whenever docker.service (re)starts.
 #   web-firewall.sh            apply the rules (root)
 #   web-firewall.sh --check    exit 0 only if the rules from the last apply are all still in place (root;
 #                              the ExecStartPre of the gateway, resolver and agent units, ADR 0024)
 #   web-firewall.sh --dry-run [SITE_ENV]
-#                              validate site.env (default /etc/agentplane/site.env) and print the
+#                              validate site.env (default /etc/trellis/site.env) and print the
 #                              iptables-restore input; changes nothing (install.sh runs it on the site.env
 #                              it is about to install)
 #
@@ -17,21 +17,21 @@
 # (The original check, with stand-ins for the gateway and resolver: git show 114da14:tests/firewall-check.sh)
 #
 # The networks are created (and their options verified) by install.sh:
-#   ap-web:    br-ap-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE
-#   ap-sealed: br-ap-sealed, enable_icc=false, --ip-range $NET_SEALED_DYNAMIC_RANGE, --internal
+#   tr-web:    br-tr-web,    enable_icc=false, --ip-range $NET_WEB_DYNAMIC_RANGE
+#   tr-sealed: br-tr-sealed, enable_icc=false, --ip-range $NET_SEALED_DYNAMIC_RANGE, --internal
 #   (IPv4 only: the networks have no IPv6 subnet, and ip6_guard below drops IPv6 from both bridges. Agents
 #   don't set net.ipv6.conf.all.disable_ipv6=1 (review F11: this line used to say they did). TODO: whether
-#   runsc accepts that sysctl is unverified; check before adding it to BASE_FLAGS, as agentplane:
-#   docker run --rm --runtime=runsc --network ap-web --sysctl net.ipv6.conf.all.disable_ipv6=1 <zc image> true)
+#   runsc accepts that sysctl is unverified; check before adding it to BASE_FLAGS, as trellis:
+#   docker run --rm --runtime=runsc --network tr-web --sysctl net.ipv6.conf.all.disable_ipv6=1 <zc image> true)
 #
 # Trust model: no rule trusts a *source* address on an agent bridge. Agents can be assumed able to spoof
 # their source IP, so every ACCEPT is keyed on destination (+ port) or on conntrack state. The gateway and
-# resolver get no special egress rights from sitting on ap-web: the gateway's own egress is via ap-egress,
+# resolver get no special egress rights from sitting on tr-web: the gateway's own egress is via tr-egress,
 # and the resolver's upstreams are DoH over 443 (resolver/blocky.yml), which the internet rule allows.
 #
-# The broker (bin/broker.py) listens on the host's ap-mcp address, port BROKER_PORT, and trusts the caller
+# The broker (bin/broker.py) listens on the host's tr-mcp address, port BROKER_PORT, and trusts the caller
 # named in the header the gateway sets. So only the gateway may reach it: connections to that port are
-# accepted from br-ap-mcp alone (where only the gateway is attached), and dropped from anywhere else, the
+# accepted from br-tr-mcp alone (where only the gateway is attached), and dropped from anywhere else, the
 # host's own processes and the agent bridges included.
 #
 # Why ACCEPT rather than RETURN for the allowed internal paths: with enable_icc=false, Docker drops traffic
@@ -39,21 +39,21 @@
 # traffic (and its replies) must be accepted here explicitly.
 set -euo pipefail
 
-SITE_ENV=/etc/agentplane/site.env
+SITE_ENV=/etc/trellis/site.env
 # Written after every successful apply: `iptables -S` of our chains, compared by --check. On /run, so it is
 # gone after a reboot until the firewall unit has run again.
-STATE=/run/agentplane-firewall.rules
+STATE=/run/trellis-firewall.rules
 IPT="iptables -w"
 IP6T="ip6tables -w"
 GW_PORTS=3000,4000,4100,4200     # MCP, LLM, Telegram and GitHub (ADR 0032) routes on the gateway
 BROKER_PORT=3100                 # bin/broker.py PORT, bin/render.py BROKER_PORT
 LOG_LIMIT="-m limit --limit 6/min --limit-burst 20"
 # parent chain | match | our chain (uninstall.sh has the same list)
-JUMPS=("DOCKER-USER|-i br-ap-web|AP-WEB-EGRESS" "INPUT|-i br-ap-web|AP-WEB-INPUT"
-       "DOCKER-USER|-i br-ap-sealed|AP-SEALED-FWD" "INPUT|-i br-ap-sealed|AP-SEALED-INPUT"
-       "INPUT|-p tcp --dport $BROKER_PORT|AP-BROKER-INPUT")
+JUMPS=("DOCKER-USER|-i br-tr-web|TR-WEB-EGRESS" "INPUT|-i br-tr-web|TR-WEB-INPUT"
+       "DOCKER-USER|-i br-tr-sealed|TR-SEALED-FWD" "INPUT|-i br-tr-sealed|TR-SEALED-INPUT"
+       "INPUT|-p tcp --dport $BROKER_PORT|TR-BROKER-INPUT")
 
-die() { echo "agentplane-firewall: error: $*" >&2; exit 1; }
+die() { echo "trellis-firewall: error: $*" >&2; exit 1; }
 
 MODE=apply
 USAGE="usage: web-firewall.sh [--check|--dry-run [SITE_ENV]]"
@@ -78,13 +78,13 @@ our_rules() {
 # Needs no site config: it compares against the snapshot, so it can't disagree with the script's own
 # output formatting. Fails closed: no snapshot (e.g. after a reboot, before the unit ran) is a failure.
 if [[ $MODE == check ]]; then
-  [[ -r $STATE ]] || die "no record of an applied firewall ($STATE); run: systemctl reload-or-restart agentplane-firewall"
+  [[ -r $STATE ]] || die "no record of an applied firewall ($STATE); run: systemctl reload-or-restart trellis-firewall"
   for spec in "${JUMPS[@]}"; do
     IFS='|' read -r parent match ch <<<"$spec"
     # shellcheck disable=SC2086   # match is several words, and none is a glob
     $IPT -C "$parent" $match -j "$ch" 2>/dev/null || die "jump $parent $match -j $ch is missing"
   done
-  for br in br-ap-web br-ap-sealed; do
+  for br in br-tr-web br-tr-sealed; do
     $IP6T -C INPUT -i "$br" -j DROP 2>/dev/null || die "ip6tables INPUT drop for $br is missing"
   done
   current=$(our_rules) || die "can't list our chains"
@@ -96,8 +96,8 @@ fi
 [[ -r "$SITE_ENV" ]] || die "$SITE_ENV missing (installed by install.sh --site)"
 # shellcheck disable=SC1090
 source "$SITE_ENV"
-for v in NET_WEB_SUBNET NET_WEB_DYNAMIC_RANGE AP_WEB_GATEWAY_IP AP_WEB_RESOLVER_IP \
-         NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE AP_SEALED_GATEWAY_IP NET_MCP_SUBNET; do
+for v in NET_WEB_SUBNET NET_WEB_DYNAMIC_RANGE TR_WEB_GATEWAY_IP TR_WEB_RESOLVER_IP \
+         NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE TR_SEALED_GATEWAY_IP NET_MCP_SUBNET; do
   [[ -n "${!v:-}" ]] || die "$v is not set in $SITE_ENV"
 done
 
@@ -130,17 +130,17 @@ check_net() {
     ! in_cidr "$ip" "$range"  || die "$v=$ip is inside the dynamic range $range (an agent could be given it)"
   done
 }
-check_net NET_WEB_SUBNET    NET_WEB_DYNAMIC_RANGE    AP_WEB_GATEWAY_IP AP_WEB_RESOLVER_IP
-check_net NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE AP_SEALED_GATEWAY_IP
-[[ $AP_WEB_GATEWAY_IP != "$AP_WEB_RESOLVER_IP" ]] || die "AP_WEB_GATEWAY_IP and AP_WEB_RESOLVER_IP are equal"
+check_net NET_WEB_SUBNET    NET_WEB_DYNAMIC_RANGE    TR_WEB_GATEWAY_IP TR_WEB_RESOLVER_IP
+check_net NET_SEALED_SUBNET NET_SEALED_DYNAMIC_RANGE TR_SEALED_GATEWAY_IP
+[[ $TR_WEB_GATEWAY_IP != "$TR_WEB_RESOLVER_IP" ]] || die "TR_WEB_GATEWAY_IP and TR_WEB_RESOLVER_IP are equal"
 valid_cidr "$NET_MCP_SUBNET" || die "NET_MCP_SUBNET=$NET_MCP_SUBNET is not an IPv4 CIDR"
 
 # The bridges must exist, or -i rules would silently match nothing. (Docker creates the Linux bridge when
 # the network is created; TODO verify in Phase 1 that this holds before any container attaches.)
 # At boot dockerd may still be restoring them when this runs (review F1), so wait up to 60s.
-# TODO: verify on a reboot: `journalctl -b -u agentplane-firewall` shows "firewall applied".
+# TODO: verify on a reboot: `journalctl -b -u trellis-firewall` shows "firewall applied".
 if [[ $MODE == apply ]]; then
-  for br in br-ap-web br-ap-sealed; do
+  for br in br-tr-web br-tr-sealed; do
     for _ in {1..60}; do ip link show dev "$br" >/dev/null 2>&1 && break; sleep 1; done
     ip link show dev "$br" >/dev/null 2>&1 || die "bridge $br does not exist (run install.sh)"
   done
@@ -172,7 +172,7 @@ log_drop() {
 input_guard() {
   chain "$2"
   r "-A $2 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
-  log_drop "$2" "ap-drop $1>host:"
+  log_drop "$2" "tr-drop $1>host:"
   jump INPUT -i "$1" -j "$2"
 }
 # IPv6: the bridges are IPv4-only; these rules are defensive. Single inserts, never flushed, so they need
@@ -187,45 +187,45 @@ ip6_guard() {
 # DOCKER-USER is Docker's; create it if Docker hasn't yet, but never declare it below (that would flush it).
 [[ $MODE == dry-run ]] || $IPT -N DOCKER-USER 2>/dev/null || true
 
-# --- ap-web: forwarded traffic entering from the bridge ---------------------------------------------
-chain AP-WEB-EGRESS
-r "-A AP-WEB-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+# --- tr-web: forwarded traffic entering from the bridge ---------------------------------------------
+chain TR-WEB-EGRESS
+r "-A TR-WEB-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
 # Agents -> gateway (MCP, LLM, Telegram, GitHub) and -> resolver.
-r "-A AP-WEB-EGRESS -d $AP_WEB_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
-r "-A AP-WEB-EGRESS -d $AP_WEB_RESOLVER_IP -p udp --dport 53 -j ACCEPT"
-r "-A AP-WEB-EGRESS -d $AP_WEB_RESOLVER_IP -p tcp --dport 53 -j ACCEPT"
+r "-A TR-WEB-EGRESS -d $TR_WEB_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
+r "-A TR-WEB-EGRESS -d $TR_WEB_RESOLVER_IP -p udp --dport 53 -j ACCEPT"
+r "-A TR-WEB-EGRESS -d $TR_WEB_RESOLVER_IP -p tcp --dport 53 -j ACCEPT"
 # No other DNS / DoT, from anything on the bridge (the resolver included: its upstreams are DoH).
 # (DoH over 443 can't be stopped here; DNS logs are best-effort visibility.)
-log_drop AP-WEB-EGRESS "ap-drop web-dns:" -p udp -m multiport --dports 53,853
-log_drop AP-WEB-EGRESS "ap-drop web-dns:" -p tcp -m multiport --dports 53,853
+log_drop TR-WEB-EGRESS "tr-drop web-dns:" -p udp -m multiport --dports 53,853
+log_drop TR-WEB-EGRESS "tr-drop web-dns:" -p tcp -m multiport --dports 53,853
 # Private, local, metadata, CGNAT/Tailscale, multicast, reserved. 172.16/12 covers every Docker network,
-# including other containers on ap-web.
+# including other containers on tr-web.
 for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 \
            192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
-  log_drop AP-WEB-EGRESS "ap-drop web-private:" -d "$net"
+  log_drop TR-WEB-EGRESS "tr-drop web-private:" -d "$net"
 done
 # Everything else is internet: fall through to Docker's own forwarding/NAT rules.
-r "-A AP-WEB-EGRESS -j RETURN"
-jump DOCKER-USER -i br-ap-web -j AP-WEB-EGRESS
-input_guard br-ap-web AP-WEB-INPUT
+r "-A TR-WEB-EGRESS -j RETURN"
+jump DOCKER-USER -i br-tr-web -j TR-WEB-EGRESS
+input_guard br-tr-web TR-WEB-INPUT
 
-# --- ap-sealed: only the gateway's ports are reachable -----------------------------------------------
+# --- tr-sealed: only the gateway's ports are reachable -----------------------------------------------
 # --internal already stops routing off the bridge; this restricts traffic *on* it (icc=false) to
 # agent -> gateway, and keeps agents off the host's own services.
-chain AP-SEALED-FWD
-r "-A AP-SEALED-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
-r "-A AP-SEALED-FWD -d $AP_SEALED_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
-log_drop AP-SEALED-FWD "ap-drop sealed:"
-jump DOCKER-USER -i br-ap-sealed -j AP-SEALED-FWD
-input_guard br-ap-sealed AP-SEALED-INPUT
+chain TR-SEALED-FWD
+r "-A TR-SEALED-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+r "-A TR-SEALED-FWD -d $TR_SEALED_GATEWAY_IP -p tcp -m multiport --dports $GW_PORTS -j ACCEPT"
+log_drop TR-SEALED-FWD "tr-drop sealed:"
+jump DOCKER-USER -i br-tr-sealed -j TR-SEALED-FWD
+input_guard br-tr-sealed TR-SEALED-INPUT
 
 # --- The broker: its port on the host, from the gateway's network alone (ADR 0032) -------------------
-# The broker binds the host's address on br-ap-mcp, inside NET_MCP_SUBNET. A missing bridge fails closed:
+# The broker binds the host's address on br-tr-mcp, inside NET_MCP_SUBNET. A missing bridge fails closed:
 # the ACCEPT then matches nothing.
-chain AP-BROKER-INPUT
-r "-A AP-BROKER-INPUT -i br-ap-mcp -d $NET_MCP_SUBNET -j ACCEPT"
-log_drop AP-BROKER-INPUT "ap-drop broker:"
-jump INPUT -p tcp --dport "$BROKER_PORT" -j AP-BROKER-INPUT
+chain TR-BROKER-INPUT
+r "-A TR-BROKER-INPUT -i br-tr-mcp -d $NET_MCP_SUBNET -j ACCEPT"
+log_drop TR-BROKER-INPUT "tr-drop broker:"
+jump INPUT -p tcp --dport "$BROKER_PORT" -j TR-BROKER-INPUT
 
 INPUT_RULES=$'*filter\n'"$C$R"$'COMMIT\n'
 if [[ $MODE == dry-run ]]; then
@@ -236,9 +236,9 @@ fi
 # --- Commit: all of the above, or nothing -------------------------------------------------------------
 printf '%s' "$INPUT_RULES" | iptables-restore -w --noflush \
   || die "iptables-restore failed; the previous rules (if any) are unchanged"
-ip6_guard br-ap-web
-ip6_guard br-ap-sealed
+ip6_guard br-tr-web
+ip6_guard br-tr-sealed
 (umask 077; our_rules >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE") || die "can't record the applied rules in $STATE"
 
-echo "agentplane: firewall applied (web: gateway $AP_WEB_GATEWAY_IP, resolver $AP_WEB_RESOLVER_IP;" \
-     "sealed: gateway $AP_SEALED_GATEWAY_IP; broker: port $BROKER_PORT from br-ap-mcp)"
+echo "trellis: firewall applied (web: gateway $TR_WEB_GATEWAY_IP, resolver $TR_WEB_RESOLVER_IP;" \
+     "sealed: gateway $TR_SEALED_GATEWAY_IP; broker: port $BROKER_PORT from br-tr-mcp)"
