@@ -293,6 +293,46 @@ async fn events_after_a_seq_are_only_the_later_events_in_order() {
 }
 
 #[tokio::test]
+async fn the_event_feed_is_paged_by_limit_in_seq_order() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    for i in 0..204 {
+        let comments = format!("/api/goals/{goal}/comments");
+        let (status, _) = app
+            .post(&comments, json!({ "body": format!("note {i}") }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let seqs = |events: &Value| -> Vec<i64> {
+        let events = events.as_array().unwrap();
+        events.iter().map(|e| e["seq"].as_i64().unwrap()).collect()
+    };
+
+    let (status, first) = app.get("/api/events").await;
+    assert_eq!(status, StatusCode::OK);
+    let first = seqs(&first);
+    assert_eq!(first.len(), 200);
+    assert!(first.is_sorted() && first[0] > 0, "{first:?}");
+
+    let (_, rest) = app
+        .get(&format!("/api/events?after={}&limit=1000", first[199]))
+        .await;
+    let rest = seqs(&rest);
+    assert_eq!(rest.len(), 5);
+    assert!(rest.is_sorted() && rest[0] > first[199], "{rest:?}");
+
+    let (_, page) = app
+        .get(&format!("/api/events?after={}&limit=2", first[9]))
+        .await;
+    assert_eq!(seqs(&page), first[10..12]);
+
+    for limit in ["0", "1001", "-1", "x"] {
+        let (status, body) = app.get(&format!("/api/events?limit={limit}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "limit={limit}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn comments_are_listed_on_their_item_and_change_no_state() {
     let app = App::new().await;
     let goal = app.create_goal().await;

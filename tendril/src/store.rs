@@ -238,10 +238,11 @@ impl Store {
         )
     }
 
-    pub async fn events_after(&self, seq: i64) -> Result<Vec<Event>> {
+    pub async fn events_after(&self, seq: i64, limit: i64) -> Result<Vec<Event>> {
         Ok(
-            sqlx::query_as("SELECT * FROM events WHERE seq > ? ORDER BY seq")
+            sqlx::query_as("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
                 .bind(seq)
+                .bind(limit)
                 .fetch_all(&self.pool)
                 .await?,
         )

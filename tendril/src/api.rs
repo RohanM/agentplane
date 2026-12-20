@@ -112,10 +112,18 @@ struct TaskDetail {
     comments: Vec<Comment>,
 }
 
+const EVENT_LIMITS: std::ops::RangeInclusive<i64> = 1..=1000;
+
 #[derive(Deserialize)]
 struct EventsQuery {
     #[serde(default)]
     after: i64,
+    #[serde(default = "default_event_limit")]
+    limit: i64,
+}
+
+fn default_event_limit() -> i64 {
+    200
 }
 
 async fn create_goal(State(store): State<Store>, Body(new): Body<NewGoal>) -> Created<Goal> {
@@ -196,5 +204,13 @@ async fn ready(State(store): State<Store>) -> Reply<Vec<Task>> {
 }
 
 async fn events(State(store): State<Store>, Query(query): Query<EventsQuery>) -> Reply<Vec<Event>> {
-    Ok(Json(store.events_after(query.after).await?))
+    if !EVENT_LIMITS.contains(&query.limit) {
+        return Err(ApiError::BadRequest(format!(
+            "limit must be between {} and {}, got {}",
+            EVENT_LIMITS.start(),
+            EVENT_LIMITS.end(),
+            query.limit
+        )));
+    }
+    Ok(Json(store.events_after(query.after, query.limit).await?))
 }
