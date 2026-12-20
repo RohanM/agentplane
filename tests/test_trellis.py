@@ -1117,6 +1117,55 @@ class PolicyCase(TrellisCase):
         return json.loads(self.ap.run(*args, "status", "--json", check=True).stdout)
 
 
+class Principal(PolicyCase):
+    """ADR 0040: an identity for --as with a profile's grants and no container, token or gateway key. td holds
+    t-boss's: it spawns t-mid (a gardener), which spawns pi-web (a sprout)."""
+
+    def test_a_principal_spawns_and_controls_a_tree(self):
+        m = self.ap.mark()
+        p = self.ap.run("principal", "add", "td", "t-boss", check=True)
+        self.assertIn("principal td added", p.stdout + p.stderr)
+        self.assertEqual(sorted(f.name for f in (self.ap.agents / "td").iterdir()), ["owner", "principal", "profile"])
+        self.assertFalse([c for c in self.ap.calls(m) if c.prog == "sudo" or c.args[:1] in (["create"], ["run"])])
+        self.assertNotIn("td", self.gateway_keys())
+        td, = [a for a in self.status()["agents"] if a["name"] == "td"]
+        self.assertEqual({k: td[k] for k in ("kind", "profile", "complete", "unit", "container", "state", "owner")},
+                         {"kind": "principal", "profile": "t-boss", "complete": True, "unit": "none",
+                          "container": None, "state": "absent", "owner": "operator"})
+        gardener = self.as_spawn("td", "t-mid", "g1")
+        sprout = self.as_spawn(gardener, "pi-web", "s1")
+        self.assertEqual(sprout, "td-g1-s1")
+        self.assertEqual(sorted(a["name"] for a in self.status("td")["agents"]), ["td", "td-g1", "td-g1-s1"])
+        m = self.ap.mark()
+        self.ap.run("--as", "td", "run", gardener, stdin=b"wake", check=True)   # it runs what it owns
+        self.assertEqual(self.ap.docker("exec", m)[-1].args, ["exec", "-i", "pi-td-g1", "trellis-pi", "--print"])
+        self.refused("--as", "td", "run", "td", match="td doesn't control td")
+        self.refused("--as", "td", "spawn", "pi-dev", "x", match="td may not spawn pi-dev")
+        self.ap.run("destroy", "td", check=True)                                  # and everything it owns
+        self.assertEqual([a["name"] for a in self.status()["agents"]], [])
+        self.assertFalse((self.ap.agents / "td").exists())
+
+    def test_refusals(self):
+        self.ap.run("principal", "add", "td", "t-boss", check=True)
+        for args, match in ((("principal", "add", "td", "t-boss"), "td already exists"),
+                            (("spawn", "pi-web", "td"), "td is a principal"),
+                            (("principal", "add", "x", "ghost"), "no such profile: ghost"),
+                            (("principal", "add", "Bad", "t-boss"), "invalid name"),
+                            (("principal", "add", "operator", "t-boss"), "reserved name"),
+                            (("principal", "rm", "td", "t-boss"), "usage: trellis principal add"),
+                            (("principal", "add", "td"), "usage: trellis principal add"),
+                            (("run", "td"), "run works only for pi agents"),
+                            (("recreate", "td"), "no such agent: td")):
+            with self.subTest(args=args):
+                p = self.ap.run(*args, stdin=b"x", check=False)
+                self.assertIn(match, p.stderr)
+        self.spawn("pi-web", "plain")
+        self.assertIn("plain already exists", self.ap.run("principal", "add", "plain", "t-boss", check=False).stderr)
+        self.refused("--as", "plain", "spawn", "t-mid", "x", match="plain may not spawn t-mid")
+        # no agent may act on a principal: it is the operator's
+        self.refused("--as", "plain", "destroy", "td", match="plain doesn't control td")
+
+
 class AsAgent(PolicyCase):
     """lead: the operator's pi-lead agent."""
 

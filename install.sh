@@ -212,6 +212,42 @@ install_sudoers() {
   rm -f "$tmp"
 }
 
+# Tendril (ADR 0040): when site.env names TENDRIL_USER, that user may run trellis --as TENDRIL_PRINCIPAL and the
+# agents named with its prefix. Tendril's own install creates the user and its service; trellis owns only this
+# rule (and the firewall's guard on its port, ADR 0039). The user must be in neither the docker nor the trellis
+# group, either of which would make Tendril root-equivalent. Unset: the rule is removed if it was installed.
+TENDRIL_SUDOERS=/etc/sudoers.d/trellis-tendril
+install_tendril_sudoers() {
+  if [[ -z "${TENDRIL_USER:-}" ]]; then
+    if [[ -e "$TENDRIL_SUDOERS" ]]; then
+      log "sudoers: no TENDRIL_USER"
+      run rm -f "$TENDRIL_SUDOERS"
+    fi
+    return 0
+  fi
+  log "sudoers: $TENDRIL_USER may run trellis --as $TENDRIL_PRINCIPAL and its agents"
+  [[ "$TENDRIL_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "TENDRIL_USER=$TENDRIL_USER in $SITE_DIR/site.env isn't a user name"
+  [[ "${TENDRIL_PRINCIPAL:-}" =~ ^[a-z][a-z0-9-]{0,30}$ ]] \
+    || die "TENDRIL_PRINCIPAL in $SITE_DIR/site.env must be an agent name (see site.example/site.env)"
+  if id "$TENDRIL_USER" >/dev/null 2>&1; then
+    local g
+    for g in $(id -nG "$TENDRIL_USER"); do
+      [[ "$g" != docker && "$g" != "$TR_USER" ]] \
+        || die "$TENDRIL_USER is in the $g group; it must be in neither docker nor $TR_USER (ADR 0040): gpasswd -d $TENDRIL_USER $g"
+    done
+  else
+    echo "    note: no user $TENDRIL_USER yet (Tendril's install creates it); the rule is installed anyway"
+  fi
+  local tmp; tmp="$(mktemp)"
+  sed -e "s/@TENDRIL_USER@/$TENDRIL_USER/" -e "s/@TENDRIL_PRINCIPAL@/$TENDRIL_PRINCIPAL/" \
+    "$REPO_DIR/host/sudoers.d/trellis-tendril" >"$tmp"
+  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "the Tendril sudoers template failed validation"; }
+  if cmp -s "$tmp" "$TENDRIL_SUDOERS" 2>/dev/null; then ok "sudoers up to date"; else
+    run install -m 0440 -o root -g root "$tmp" "$TENDRIL_SUDOERS"
+  fi
+  rm -f "$tmp"
+}
+
 create_networks() {
   log "Docker networks"
   # Network options can't be changed after creation, so an existing network must match exactly, never
@@ -390,6 +426,7 @@ main() {
   create_dirs
   install_files
   install_sudoers
+  install_tendril_sudoers
   create_networks
   install_firewall
   install_units

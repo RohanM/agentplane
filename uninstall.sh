@@ -43,7 +43,7 @@ for br in br-tr-web br-tr-sealed; do
 done
 rm -f /run/trellis-firewall.rules   # web-firewall.sh --check's record of the applied rules
 echo "==> files"
-rm -f /etc/sudoers.d/trellis /usr/local/sbin/trellis
+rm -f /etc/sudoers.d/trellis /etc/sudoers.d/trellis-tendril /usr/local/sbin/trellis
 rm -rf /opt/trellis
 if (( PURGE )); then
   echo "==> purge: state, logs, secrets, images, user"

@@ -14,6 +14,28 @@ agent_lock() {
   flock -n "$fd" || die "another trellis command (spawn, recreate or destroy) is working on agent $1; retry when it has finished"
 }
 
+# principal add NAME PROFILE: an identity that holds a profile's grants for trellis --as, with no container,
+# token or gateway key (ADR 0040). Tendril acts as one: it spawns gardeners as NAME, which own their
+# sprouts, so everything it starts is named NAME-... and its sudoers rule can be limited to that prefix. A
+# principal can't call an LLM or MCP, and only the operator makes one. trellis destroy NAME removes it,
+# and everything it owns.
+cmd_principal() {
+  [[ $# -eq 3 && "$1" == add ]] || die "usage: trellis principal add <name> <profile>"
+  local name=$2 profile=$3 dir=$AGENTS_DIR/$2 k
+  valid_name "$name"; reserved_name "$name"; valid_profile "$profile"
+  load_profile "$profile"   # refuses a bad profile, and one whose spawn grant names a profile it doesn't dominate
+  agent_lock "$name"
+  [[ ! ( -e "$dir" || -L "$dir" ) ]] || die "$name already exists (an agent, a principal, or one's leftovers)"
+  for k in zeroclaw pi; do
+    ! docker container inspect "$(agent_container "$name" "$k")" >/dev/null 2>&1 || die "$name already exists (a container)"
+  done
+  install -d -m 0750 "$dir"
+  printf '%s\n' "$profile" >"$dir/profile"
+  printf '%s\n' operator >"$dir/owner"
+  : >"$dir/principal"
+  say "principal $name added, with the grants of profile $profile"
+}
+
 SPAWNING=""
 # A spawn that fails after its token is in place may have registered the agent's key at the gateway (a
 # reload that timed out may still have happened). destroy revokes it in every case (review F15).
@@ -35,6 +57,7 @@ cmd_spawn() {
   agent_lock "$name"
   local dir=$AGENTS_DIR/$name c k
   [[ ! -e "$dir/token" ]] || die "agent $name already exists"
+  [[ ! -e "$dir/principal" ]] || die "$name is a principal (ADR 0040); trellis destroy $name removes it"
   # A directory without a token is a kept workspace or a failed spawn. Only the operator's spawn reuses it: an
   # agent's would read or wipe files it never owned, and record itself as their owner (ADR 0032).
   [[ -z "$AS" || ! ( -e "$dir" || -L "$dir" ) ]] \
@@ -212,7 +235,7 @@ destroy_one() {
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
   rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/mcp.json" "$dir/profile" "$dir/kind" \
-        "$dir/resolv.conf" "$dir/owner" "$dir/destroying"
+        "$dir/resolv.conf" "$dir/owner" "$dir/destroying" "$dir/principal"
   local subs=(state) wipe=() s
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do

@@ -1,0 +1,7 @@
+# Installed by trellis install.sh only when site.env names TENDRIL_USER (ADR 0040). @TENDRIL_USER@ and
+# @TENDRIL_PRINCIPAL@ are replaced from site.env.
+# Tendril (an orchestrator, its own host service) may run trellis as trellis, only as its principal or an agent
+# named with its prefix (everything the principal spawns, and theirs: trellis names a child <owner>-<suffix>),
+# and only for the lifecycle subcommands it needs. trellis decides what that agent may do. The same
+# anchored-regex form as the broker's rule in host/sudoers.d/trellis (sudo >= 1.9.10).
+@TENDRIL_USER@ ALL=(trellis) NOPASSWD: /usr/local/sbin/trellis ^--as @TENDRIL_PRINCIPAL@(-[a-z0-9-]+)? (spawn [a-z][a-z0-9-]* [a-z0-9][a-z0-9-]*|run [a-z][a-z0-9-]*( --json)?( --in [a-z][a-z0-9-]*)?|status --json|destroy [a-z][a-z0-9-]*|bundle-(in|out) [a-z][a-z0-9-]* [a-z][a-z0-9-]*)$

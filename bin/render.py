@@ -964,10 +964,10 @@ def cmd_status_json(profiles_dir, killed_since):
         f = line.split("\t")
         if f[0] == "service" and len(f) == 3 and f[1] in ("gateway", "resolver"):
             services[f[1]] = {"unit": f[2] or "unknown"}
-        elif f[0] == "agent" and len(f) == 9 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi"):
+        elif f[0] == "agent" and len(f) == 9 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi", "principal"):
             _, name, kind, prof, complete, unit, container, running, owner = f
             agents.append({"name": name, "kind": kind, "profile": prof if NAME_RE.match(prof) else None,
-                           "complete": complete == "true", "unit": unit or "unknown", "container": container,
+                           "complete": complete == "true", "unit": unit or "unknown", "container": container or None,
                            "state": {"true": "running", "false": "stopped"}.get(running, "absent"),
                            "owner": owner if NAME_RE.match(owner) else None, "grants": grants(prof)})
     profiles = sorted(p.stem for p in Path(profiles_dir).glob("*.yaml") if NAME_RE.match(p.stem))

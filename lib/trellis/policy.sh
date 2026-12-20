@@ -52,7 +52,8 @@ as_command() {
   esac
   if killed; then refuse "the kill switch is set (trellis kill-all, since $(killed_since))"; fi
   local dir=$AGENTS_DIR/$AS
-  [[ -e "$dir/token" && -r "$dir/profile" ]] || refuse "no such agent: $AS"
+  # An agent, or a principal (ADR 0040): an identity with a profile and no container or token.
+  [[ ( -e "$dir/token" || -e "$dir/principal" ) && -r "$dir/profile" ]] || refuse "no such agent: $AS"
   AS_PROFILE=$(<"$dir/profile")
   [[ "$AS_PROFILE" =~ $NAME_RE && -f "$TR_OPT/profiles/$AS_PROFILE.yaml" ]] \
     || refuse "the profile of $AS ($AS_PROFILE) isn't installed"
