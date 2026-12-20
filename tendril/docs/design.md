@@ -128,7 +128,7 @@ agents ── gateway :3000 ──┘  MCP tools: tasks, comments, journal (call
 
 Tendril is a host service under its own system user, like the Trellis broker. It reaches Trellis in two ways.
 
-1. **Tendril drives agents through the `trellis` command**, always with `--as <agent>`. When a gardener's task goes to a sprout, Tendril runs `trellis --as <gardener> spawn <profile> <name>`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. A task the operator files by hand runs as the operator.
+1. **Tendril drives agents through the `trellis` command**, always with `--as <agent>`. When a gardener's task goes to a sprout, Tendril runs `trellis --as <gardener> spawn <profile> <name>`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. A task the operator files by hand runs as an owner agent, such as `tendril-root`, whose `spawn` grant lists the profiles those tasks may use. Tendril never gets the operator's full `trellis` access, which would make it root-equivalent.
 2. **Agents reach Tendril through the gateway**, as a second MCP target next to the broker. The gateway sets the caller's name in a header, as it already does for the broker. Tendril trusts no other identity. A gardener may edit only its own goal's tasks. A sprout may comment on its task, ask a question, or propose a task.
 
 ### The two loops
@@ -153,7 +153,7 @@ You said Trellis can change in whatever way helps. These are the changes Tendril
 1. **Tendril as a second MCP target on the gateway.** The gateway's MCP listener on `:3000` already combines targets into one MCP server for agents, and the broker is its only target today. Tendril becomes a second target next to it, with the same `x-trellis-agent` header and a `mcp.tool.target == "tendril"` allow rule. Agents see one MCP server, Trellis's, with the broker's tools and Tendril's tools side by side. Tendril listens on the host's `tr-mcp` address on its own port, as the broker does on 3100.
 2. **A sudoers entry for the Tendril user** to run the agent-facing `trellis` subcommands with `--as`, the same entry the broker has.
 3. **Tags at spawn** (`--tag goal=G-12`). ADR 0032 plans these as labels. The operator chose the name tags, which also keeps them apart from the Docker labels Trellis already sets (`trellis.role`, `trellis.profile`). Tendril uses them to add up cost per goal from the gateway's log.
-4. **Streamed run output**, such as `trellis run --json` that writes one JSON line per agent event. The UI shows a sprout's transcript live from it. `TODO`: check what pi and Claude Code print in non-interactive mode, because that decides what Trellis can parse.
+4. **Runs that survive a Tendril restart.** `trellis run --json` already streams pi's events, but pi exits when its reader goes away. `trellis run <agent> --json --id <run> --from <line>` starts the run detached with its log on the state volume, and the same command reattaches. pi exits 0 even when the model call fails, so Tendril reads success from the last assistant `message_end`. Research: `docs/research/live-output.md`.
 5. **A gardener container kept between runs.** Destroying an owner destroys what it owns (ADR 0032), so a gardener must not be destroyed while its sprouts run. The simplest fix is to stop it between runs and not destroy it. ADR 0018 (persistent home) is not needed, because the journal holds the gardener's memory.
 
 Trellis can also drop two planned items. The mailbox and the message triggers from ADR 0032 are covered by comments and wakes in Tendril. I recommend Trellis waits to build them until something other than Tendril needs them.
@@ -212,4 +212,6 @@ Each phase ends in a check you can run.
 
 ## Decisions for the operator
 
-The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. Item 4 waits on an investigation of what pi and Claude Code can stream.
+The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. `docs/trellis-handover.md` is the brief for the Trellis agent.
+
+- **Decide** whether hand-filed tasks run as an owner agent such as `tendril-root`. The handover proposes it.
