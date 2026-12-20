@@ -102,7 +102,11 @@ Before merging to `main`:
 - `tests/run.sh` passes.
 
 After the cutover, on the host:
-- `sudo ./install.sh --check` reports nothing to do.
+- `sudo ./install.sh --check` lists only the steps it always runs (the repo copy, chmods, the firewall,
+  `daemon-reload`, enabling the firewall and broker units), the same list as before the rename.
+- No process runs as an old user: `ps -eo user,cmd | grep agentplane`. (The cutover found the old broker
+  still running: `uninstall.sh` stopped units with `systemctl disable --now 'agentplane-*'`, which takes no
+  pattern, and hid the error. Fixed in `uninstall.sh` on this branch.)
 - `sudo -u trellis trellis status`, `ps`, `diag` are healthy; `sudo tests/smoke.sh scratch-agent` passes.
 - An agent run reaches the model through the gateway, and the Claude route adds the operator token
   (ADR 0034): this checks the `x-trellis-agent` header and the gateway config renamed together.

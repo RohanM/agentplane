@@ -16,12 +16,15 @@ done
 [[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
 (( YES )) || { echo "This stops all agents and removes trellis. Re-run with --yes." >&2; exit 1; }
 
+echo "==> units"
+# stop takes a pattern and matches loaded units, template instances included. disable doesn't, so the unit
+# files and the .wants/ links that enable them are deleted instead.
+systemctl stop 'trellis-*'
+find /etc/systemd/system -name 'trellis-*' -print -delete
+systemctl daemon-reload
+systemctl reset-failed 'trellis-*' 2>/dev/null || true
 echo "==> stopping containers"
 docker ps -aq --filter label=trellis=1 | xargs -r docker rm -f
-echo "==> units"
-systemctl disable --now 'trellis-*' 2>/dev/null || true
-rm -f /etc/systemd/system/trellis-*
-systemctl daemon-reload
 echo "==> networks"
 for n in tr-web tr-sealed tr-mcp tr-egress; do docker network rm "$n" 2>/dev/null || true; done
 echo "==> firewall"
@@ -46,7 +49,8 @@ if (( PURGE )); then
   echo "==> purge: state, logs, secrets, images, user"
   rm -rf /var/lib/trellis /var/lib/trellis-broker /var/log/trellis /etc/trellis
   docker images -q --filter 'reference=trellis/*' | sort -u | xargs -r docker rmi -f
-  userdel trellis 2>/dev/null || true
-  userdel trellis-broker 2>/dev/null || true
+  for u in trellis trellis-broker; do
+    if getent passwd "$u" >/dev/null; then userdel "$u"; fi
+  done
 fi
 echo "Done. gVisor (runsc) left installed."
