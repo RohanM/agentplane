@@ -1,5 +1,8 @@
 # The pi skill library (ADR 0033)
 
+Profiles choose skills from here. Every pi agent also gets pstack (`../pstack/`, ADR 0035), whatever its
+profile lists; a skill here must not share a name with one of pstack's (`tests/test_skills.py`).
+
 Each directory is one [Agent Skills](https://agentskills.io/specification) skill, baked into the pi image
 at `/opt/agentplane/skills/<name>/` (read-only). A profile chooses which ones its agents get with
 `skills: [name, ...]`; `bin/render.py` refuses unknown names.
