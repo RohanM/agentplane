@@ -1,7 +1,8 @@
 # 0022: An offline test suite, `tests/run.sh`
 
 Date: 2026-12-14 · Status: accepted. **Amended by 0031:** host smoke tests, `tests/smoke.sh`, for
-what needs root, Docker or gVisor; memory and pids limits on helper containers.
+what needs root, Docker or gVisor; memory and pids limits on helper containers. **Amended by 0037:**
+the tracker tests, the `bd` download and `--all` are gone; CI runs `tests/run.sh --strict`.
 
 ## Context
 Until now every check was ad hoc: `shellcheck` by hand, rendering with fake agents, `agentgateway

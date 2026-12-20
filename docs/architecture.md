@@ -78,11 +78,8 @@ skills that use agentplane's primitives (ADR 0032): the broker's lifecycle tools
 first is `orchestrate` (`images/pi/skills/orchestrate`): the operator runs a `pi-lead` agent on an issue
 (`agentctl run lead < issue.md`, its first line `/skill:orchestrate <owner>/<repo>`; README "Agents
 working an issue"). It spawns an implementer and a Claude reviewer through the broker, and merges the
-reviewed commit through the git route.
-
-`orchestration/` (the tracker and the operator-run `orchestrate`, ADR 0026, 0030) stays until the skill has
-run on the host. It runs as the operator from their clone, is never installed, and reaches the stack only
-through `sudo -u agentplane agentctl` (`status --json` for its state) and `bin/agent-fetch`.
+reviewed commit through the git route. It replaced the operator-run `orchestration/` and its tracker
+(ADR 0026, 0030), removed by ADR 0037.
 
 ## 4. ZeroClaw tools: keep, replace or disable
 

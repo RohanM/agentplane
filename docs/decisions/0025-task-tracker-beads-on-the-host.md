@@ -1,6 +1,6 @@
 # 0025: Task tracker on the host: Beads (`bd`)
 
-Date: 2026-12-14 · Status: accepted. **Amended 2026-12-18:** the seed data is removed (below). **Amended by 0028:** the files moved to `orchestration/`. **Amended by 0026 and 0030:** results are comments; only the reviewer's note goes into notes.
+Date: 2026-12-14 · Status: superseded by 0037 (the tracker is removed). **Amended 2026-12-18:** the seed data is removed (below). **Amended by 0028:** the files moved to `orchestration/`. **Amended by 0026 and 0030:** results are comments; only the reviewer's note goes into notes.
 
 ## Context
 The self-hosting MVP (plan step 5) needs a tracker that the operator uses by hand and the orchestrator

@@ -25,9 +25,9 @@ what has also run on the host; ADR status lines don't. Update it after a deploy 
 | `pi-claude` on the operator's token, `recreate` (0009, 0017, 0019) | `spawn`, `run` and `recreate` run 2026-12-16 (operator). Not yet: revoking a token, Claude Code pinning. |
 | The Claude token in the gateway, agents on a placeholder (0034) | Not yet run: `up gateway`, `recreate` each Claude agent, `smoke.sh secrets claude-live`, then rotate the token. |
 | pstack, todo and in-container subagents for every pi agent (0035) | Not yet run: rebuild the pi image, `recreate` each pi agent, the host checks in ADR 0035. |
-| `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, tracker, orchestrate, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
+| `push`/`pull` (0013); bundles, pi-dev, kill-all, fail-closed units, F4–F15, notify, review and merge, smoke tests, skills (0020, 0021, 0023–0031, 0033) | Not yet run. |
 | Persistent home (0018) | Proposed; not built. |
-| Grants, owners, `--as` (0032 step 2); pi's MCP client, the orchestrate skill (0032 step 5) | Not yet run: docs/plans/adr0032-host-checks.md sections 5 and 7; then the `TODO`s in ADR 0032's "Built: step 5". |
+| Grants, owners, `--as` (0032 step 2); pi's MCP client, the orchestrate skill (0032 step 5) | The skill has merged PRs #1 and #3 (2026-12-19, 2026-12-20). Not yet: the other `TODO`s in ADR 0032's "Built: step 5". |
 | The broker: agents' lifecycle tools through the gateway (0032 step 3) | Not yet run: `install.sh`, `agentctl reload`, then the `TODO`s in ADR 0032's "The broker". |
 | GitHub through the gateway: git and gh with stand-in tokens, the App's token in the gateway (0032 step 4) | Not yet run: the GitHub App and rulesets, `install.sh`, `up gateway`, `github-token`, `recreate` pi-lead, then the `TODO`s in ADR 0032's "GitHub through the gateway". |
 
@@ -35,8 +35,8 @@ To bring the host up to `main`, stopping at the first failure: `tests/run.sh`; `
 then `sudo ./install.sh` (it moves runsc to the pinned version, applies the atomic firewall and installs the
 units that require it; a second `--check` changes nothing); `sudo -u agentplane agentctl up` (the gateway is
 swapped while agents keep running, ADR 0027); `agentctl recreate` each agent (`assistant` gets its Telegram
-key, ADR 0024); `sudo tests/smoke.sh` (ADR 0031). Then `orchestration/bin/tasks-setup` and a first
-orchestrated task (ADR 0026).
+key, ADR 0024); `sudo tests/smoke.sh` (ADR 0031). Then a first issue through `pi-lead` ("Agents working an issue"
+below).
 
 ## Requirements
 
@@ -66,9 +66,8 @@ orchestrated task (ADR 0026).
 | `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012), and its skill library (`skills/`, ADR 0033): `orchestrate`, an issue to a merged pull request (ADR 0032). Every pi agent also gets pstack (`pstack/`, `bin/vendor-pstack`), a todo tool and pi's own subagents in its container (ADR 0035). |
 | `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, skills (`PROFILE_KEYS` in `bin/render.py` lists every key; any other is refused). `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing agentplane (ADR 0021, `docs/sandbox-dev.md`). |
-| `orchestration/` | **Being replaced by the `orchestrate` skill** (ADR 0032 step 5; it stays until the skill has run on the host). **Not part of agentplane** (ADR 0028): what agents work on. Uses only `agentctl` (via sudo) and `bin/agent-fetch`, runs from your clone, never installed. `bin/orchestrate`: one task from the tracker through a fresh agent (`t-<id>`), then an Opus reviewer (`r-<id>`); approved work with passing checks is fast-forwarded into your `main` (never pushed), anything else waits for you, and you get a Telegram message either way (ADR 0026, 0030); `bin/tasks`, `bin/tasks-setup`: the tracker on the host (Beads `bd`, pinned; data in `~/.local/share/agentplane/tasks`, ADR 0025); `project.json`, `prompt.md`: the project it works on (repo name, default profile and base, prompt, checks). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
-| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022); also runs `orchestration/tests/`. `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
+| `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022). `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
 | `docs/` | Architecture, decision records (`docs/decisions/`), and the [publishing checklist](docs/publishing.md). |
 
 ## What lives where

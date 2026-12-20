@@ -22,7 +22,7 @@ tests/run.sh                 # everything below, and the tests in tests/ (ADR 00
 ```
 
 `/tmp` is mounted `noexec` here, so `tests/run.sh` keeps the temporary files that get run in
-`tmp/scratch/` (gitignored) and says so; the rest (agentctl's state, the tracker's database) stays in
+`tmp/scratch/` (gitignored) and says so; the rest (agentctl's state and the stubs' logs) stays in
 `/tmp`, which is much faster here. To run one test file directly, set
 `TMPDIR=$PWD/tmp/scratch AP_TEST_DATA_TMPDIR=/tmp` yourself. A full run is slow here (minutes): while you
 work, run only the tests you touch (`tests/run.sh agentctl.Spawn`), then the whole suite once at the end.
