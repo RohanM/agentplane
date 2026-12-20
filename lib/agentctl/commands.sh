@@ -61,7 +61,7 @@ cmd_status() {
   docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${ids[@]}" 2>/dev/null || true
 }
 
-# status --json: the same state for scripts (orchestration, ADR 0028), one JSON object built by render.py
+# status --json: the same state for scripts (the broker, ADR 0032), one JSON object built by render.py
 # status-json from tab-separated lines. Agents are every name kill-all would find (directories, containers,
 # units), so a half-made agent counts as existing. Fails if docker can't be asked: "no agents" must not be
 # a guess. No `docker stats`: that's for people (plain status, ps).

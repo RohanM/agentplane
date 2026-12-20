@@ -176,10 +176,10 @@ create_dirs() {
 install_files() {
   log "Repo files -> $AP_OPT (root-owned, read-only to $AP_USER)"
   # Only what agentctl needs at runtime. Not the tests (run from a clone: tests/run.sh, and tests/smoke.sh
-  # as root, ADR 0031), orchestration/ (not agentplane: it runs from the operator's clone, ADR 0028), nor
-  # Claude Code's local state and worktrees (.claude/). --delete-excluded removes them from an install made
-  # before they were excluded. Nothing git doesn't track is copied either (untracked or ignored: a stray
-  # secret, a scratch file; anything under images/ would also be built into an image).
+  # as root, ADR 0031), nor Claude Code's local state and worktrees (.claude/). --delete-excluded removes
+  # them from an install made before they were excluded. Nothing git doesn't track is copied either
+  # (untracked or ignored: a stray secret, a scratch file; anything under images/ would also be built into
+  # an image).
   local untracked
   untracked=$(mktemp)
   { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" ls-files -z --others --exclude-standard --directory
@@ -188,7 +188,7 @@ install_files() {
     || die "can't list the files git doesn't track; install from a git clone"
   cmp -s "$REPO_DIR/bin/broker.py" "$AP_OPT/bin/broker.py" 2>/dev/null || BROKER_RESTART=1
   run rsync -a --delete --delete-excluded --chown=root:root --chmod=D755,F644 \
-    --exclude /.git --exclude /tests --exclude /.claude --exclude /orchestration \
+    --exclude /.git --exclude /tests --exclude /.claude \
     --from0 --exclude-from="$untracked" \
     "$REPO_DIR/" "$AP_OPT/"
   rm -f "$untracked"
