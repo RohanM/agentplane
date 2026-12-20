@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -37,6 +39,40 @@ impl App {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn raw(&self, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let request = Request::get(uri).body(Body::empty()).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        (parts.status, parts.headers, bytes.to_vec())
+    }
+
+    async fn stream(&self, uri: &str, last_event_id: Option<&str>) -> (StatusCode, EventStream) {
+        let mut request = Request::get(uri);
+        if let Some(id) = last_event_id {
+            request = request.header("last-event-id", id);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let stream = EventStream {
+            body: response.into_body(),
+            buffer: String::new(),
+        };
+        (status, stream)
+    }
+
+    async fn comment(&self, item: &str, body: &str) {
+        let kind = if item.starts_with('G') {
+            "goals"
+        } else {
+            "tasks"
+        };
+        let uri = format!("/api/{kind}/{item}/comments");
+        let (status, reply) = self.post(&uri, json!({ "body": body })).await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
     }
 
     async fn get(&self, uri: &str) -> (StatusCode, Value) {
@@ -100,6 +136,50 @@ impl App {
         let events = self.events_after(0).await;
         events.last().map_or(0, |e| e["seq"].as_i64().unwrap())
     }
+}
+
+struct EventStream {
+    body: Body,
+    buffer: String,
+}
+
+impl EventStream {
+    /// The next message's `id` field and parsed `data` field.
+    async fn next(&mut self) -> (i64, Value) {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let message: String = self.buffer.drain(..end + 2).collect();
+                let field = |name: &str| {
+                    message
+                        .lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .map(str::trim_start)
+                };
+                if let (Some(id), Some(data)) = (field("id:"), field("data:")) {
+                    return (id.parse().unwrap(), serde_json::from_str(data).unwrap());
+                }
+                continue;
+            }
+            let frame = tokio::time::timeout(Duration::from_secs(5), self.body.frame())
+                .await
+                .expect("no stream message within 5 s")
+                .expect("stream ended")
+                .unwrap();
+            if let Ok(bytes) = frame.into_data() {
+                self.buffer.push_str(std::str::from_utf8(&bytes).unwrap());
+            }
+        }
+    }
+}
+
+/// Runs `write` once `read` has had time to drain the stream and wait for the
+/// next commit, so `read` sees the write only if the commit wakes the stream.
+async fn while_waiting<T>(read: impl Future<Output = T>, write: impl Future<Output = ()>) -> T {
+    let (value, ()) = tokio::join!(read, async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write.await;
+    });
+    value
 }
 
 fn task_body(goal: &str) -> Value {
@@ -544,5 +624,187 @@ async fn bad_requests_and_unknown_ids_get_their_status_codes() {
     for (i, ((status, body), expected)) in cases.into_iter().enumerate() {
         assert_eq!(status, expected, "case {i}: {body}");
         assert!(body["error"].is_string(), "case {i}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_goal_list_counts_each_goals_tasks_by_state() {
+    let app = App::new().await;
+    let busy = app.create_goal().await;
+    let t1 = app.create_task(&busy, json!({})).await;
+    app.create_task(&busy, json!({ "blocked_by": [t1] })).await;
+    app.create_task(&busy, json!({ "proposed": true })).await;
+    app.command(&t1, claim("sprout-1")).await;
+    let idle = app.create_goal().await;
+
+    let (status, goals) = app.get("/api/goals").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&goals), [busy, idle]);
+    assert_eq!(goals[0]["title"], "Ship the tracker");
+    assert_eq!(goals[0]["state"], json!({ "kind": "Active" }));
+    assert_eq!(
+        goals[0]["task_counts"],
+        json!({ "Open": 1, "Proposed": 1, "Running": 1 })
+    );
+    assert_eq!(goals[1]["task_counts"], json!({}));
+}
+
+#[tokio::test]
+async fn the_inbox_holds_what_needs_the_operator_newest_change_first() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let mut running = Vec::new();
+    for i in 0..5 {
+        let task = app.create_task(&goal, json!({})).await;
+        assert_eq!(
+            app.command(&task, claim(&format!("sprout-{i}"))).await,
+            StatusCode::OK
+        );
+        running.push(task);
+    }
+    let [failed, question, for_gardener, review, done] = &running[..] else {
+        unreachable!()
+    };
+    app.create_task(&goal, json!({})).await;
+    let commands = [
+        (failed, json!({ "kind": "Fail", "reason": "tests broke" })),
+        (
+            question,
+            json!({ "kind": "Ask", "on": "Operator", "question": "Which repo?" }),
+        ),
+        (
+            for_gardener,
+            json!({ "kind": "Ask", "on": "Gardener", "question": "Why?" }),
+        ),
+        (
+            review,
+            json!({ "kind": "SubmitForReview", "branch": "fix", "pr": null }),
+        ),
+        (done, json!({ "kind": "Finish", "outcome": "merged" })),
+    ];
+    for (task, cmd) in commands {
+        assert_eq!(app.command(task, cmd).await, StatusCode::OK);
+    }
+
+    let (status, inbox) = app.get("/api/inbox").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&inbox), [review, question, failed].map(String::as_str));
+    for item in inbox.as_array().unwrap() {
+        assert_eq!(item["goal"], goal.as_str());
+        assert_eq!(item["goal_title"], "Ship the tracker");
+        assert!(item["changed_at"].is_string(), "{item}");
+    }
+    assert_eq!(inbox[1]["state"]["question"], "Which repo?");
+}
+
+#[tokio::test]
+async fn a_task_lists_its_own_events_in_order() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({})).await;
+    let other = app.create_task(&goal, json!({})).await;
+    app.command(&task, claim("sprout-1")).await;
+    app.comment(&other, "Not this one.").await;
+    app.comment(&task, "Halfway.").await;
+
+    let (_, detail) = app.get(&format!("/api/tasks/{task}")).await;
+    let events = detail["events"].as_array().unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["Created", "Claim", "Commented"]);
+    assert!(events.iter().all(|e| e["item"] == task.as_str()));
+}
+
+#[tokio::test]
+async fn the_stream_replays_after_a_start_then_sends_new_events() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({})).await;
+    let events = app.events_after(0).await;
+    let [goal_created, task_created] = [0, 1].map(|i| events[i]["seq"].as_i64().unwrap());
+
+    let (status, mut stream) = app.stream("/api/stream?after=0", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stream.next().await.0, goal_created);
+    let (id, event) = stream.next().await;
+    assert_eq!(id, task_created);
+    assert_eq!(event["seq"], task_created);
+    assert_eq!(
+        (&event["item"], &event["kind"]),
+        (&json!(task), &json!("Created"))
+    );
+
+    let claimed = async {
+        assert_eq!(app.command(&task, claim("sprout-1")).await, StatusCode::OK);
+    };
+    let (id, event) = while_waiting(stream.next(), claimed).await;
+    assert!(id > task_created);
+    assert_eq!(event["kind"], "Claim");
+    assert_eq!(event["data"]["kind"], "Running");
+
+    let reconnect = goal_created.to_string();
+    let (_, mut resumed) = app.stream("/api/stream?after=0", Some(&reconnect)).await;
+    assert_eq!(resumed.next().await.0, task_created);
+}
+
+#[tokio::test]
+async fn the_stream_starts_from_now_when_given_no_start() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let (_, mut stream) = app.stream("/api/stream", None).await;
+
+    let (_, event) = while_waiting(stream.next(), app.comment(&goal, "Start here.")).await;
+    assert_eq!(
+        (&event["item"], &event["kind"]),
+        (&json!(goal), &json!("Commented"))
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_falls_behind_catches_up_in_order_then_stays_live() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let (_, mut stream) = app.stream("/api/stream", None).await;
+    let start = app.last_seq().await;
+    for i in 0..250 {
+        app.comment(&goal, &format!("note {i}")).await;
+    }
+
+    let mut seqs = Vec::new();
+    for _ in 0..250 {
+        seqs.push(stream.next().await.0);
+    }
+    assert_eq!(seqs, (start + 1..=start + 250).collect::<Vec<_>>());
+
+    let (id, _) = while_waiting(stream.next(), app.comment(&goal, "live")).await;
+    assert_eq!(id, start + 251);
+}
+
+#[tokio::test]
+async fn a_bad_last_event_id_is_a_bad_request() {
+    let app = App::new().await;
+    let (status, _) = app.stream("/api/stream", Some("seven")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn other_paths_serve_the_ui_and_unknown_api_paths_are_json_404s() {
+    let app = App::new().await;
+    for path in ["/", "/goals/G-1", "/tasks/T-9"] {
+        let (status, headers, body) = app.raw(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(
+            content_type.starts_with("text/html"),
+            "{path}: {content_type}"
+        );
+        assert!(
+            String::from_utf8(body).unwrap().contains("<title>"),
+            "{path}"
+        );
+    }
+    for path in ["/api", "/api/nope", "/api/goals/G-1/nope"] {
+        let (status, body) = app.get(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(body["error"].is_string(), "{path}: {body}");
     }
 }

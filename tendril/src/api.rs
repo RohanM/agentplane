@@ -1,38 +1,57 @@
+use std::time::Duration;
+
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::Stream;
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+use ts_rs::TS;
 
 use crate::domain::{
-    Actor, Comment, Event, Goal, GoalCommand, GoalId, ItemRef, NewGoal, NewTask, Task, TaskCommand,
-    TaskId,
+    Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalSummary, InboxItem, ItemRef, NewGoal,
+    NewTask, Task, TaskCommand, TaskId,
 };
 use crate::store::{Store, StoreError};
+use crate::web;
 
 pub fn router(store: Store) -> Router {
-    Router::new()
-        .route("/api/goals", post(create_goal).get(goals))
-        .route("/api/goals/{id}", get(goal))
-        .route("/api/goals/{id}/commands", post(goal_command))
-        .route("/api/goals/{id}/comments", post(goal_comment))
-        .route("/api/tasks", post(create_task))
-        .route("/api/tasks/{id}", get(task))
-        .route("/api/tasks/{id}/commands", post(task_command))
-        .route("/api/tasks/{id}/comments", post(task_comment))
-        .route("/api/ready", get(ready))
-        .route("/api/events", get(events))
-        .with_state(store)
+    let api = Router::new()
+        .route("/goals", post(create_goal).get(goals))
+        .route("/goals/{id}", get(goal))
+        .route("/goals/{id}/commands", post(goal_command))
+        .route("/goals/{id}/comments", post(goal_comment))
+        .route("/tasks", post(create_task))
+        .route("/tasks/{id}", get(task))
+        .route("/tasks/{id}/commands", post(task_command))
+        .route("/tasks/{id}/comments", post(task_comment))
+        .route("/ready", get(ready))
+        .route("/inbox", get(inbox))
+        .route("/events", get(events))
+        .route("/stream", get(stream))
+        .fallback(no_route)
+        .with_state(store);
+    Router::new().nest("/api", api).fallback(web::serve)
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("no such API route")]
+    NoRoute,
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+#[derive(Serialize, TS)]
+pub(crate) struct ErrorBody {
+    error: String,
 }
 
 impl IntoResponse for ApiError {
@@ -43,7 +62,7 @@ impl IntoResponse for ApiError {
             | ApiError::Store(S::UnknownReference(_) | S::ForeignBlocker { .. }) => {
                 StatusCode::BAD_REQUEST
             }
-            ApiError::Store(S::NotFound(_)) => StatusCode::NOT_FOUND,
+            ApiError::NoRoute | ApiError::Store(S::NotFound(_)) => StatusCode::NOT_FOUND,
             ApiError::Store(S::Transition(_) | S::NotReady(_) | S::GoalClosed(_)) => {
                 StatusCode::CONFLICT
             }
@@ -55,7 +74,7 @@ impl IntoResponse for ApiError {
         } else {
             self.to_string()
         };
-        (status, Json(serde_json::json!({ "error": message }))).into_response()
+        (status, Json(ErrorBody { error: message })).into_response()
     }
 }
 
@@ -92,25 +111,26 @@ struct Query<T>(T);
 type Reply<T> = Result<Json<T>, ApiError>;
 type Created<T> = Result<(StatusCode, Json<T>), ApiError>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-struct NewComment {
+pub(crate) struct NewComment {
     body: String,
 }
 
-#[derive(Serialize)]
-struct GoalDetail {
+#[derive(Serialize, TS)]
+pub(crate) struct GoalDetail {
     #[serde(flatten)]
     goal: Goal,
     tasks: Vec<Task>,
     comments: Vec<Comment>,
 }
 
-#[derive(Serialize)]
-struct TaskDetail {
+#[derive(Serialize, TS)]
+pub(crate) struct TaskDetail {
     #[serde(flatten)]
     task: Task,
     comments: Vec<Comment>,
+    events: Vec<Event>,
 }
 
 const EVENT_LIMITS: std::ops::RangeInclusive<i64> = 1..=1000;
@@ -132,7 +152,7 @@ async fn create_goal(State(store): State<Store>, Body(new): Body<NewGoal>) -> Cr
     Ok((StatusCode::CREATED, Json(goal)))
 }
 
-async fn goals(State(store): State<Store>) -> Reply<Vec<Goal>> {
+async fn goals(State(store): State<Store>) -> Reply<Vec<GoalSummary>> {
     Ok(Json(store.goals().await?))
 }
 
@@ -176,7 +196,12 @@ async fn create_task(State(store): State<Store>, Body(new): Body<NewTask>) -> Cr
 async fn task(State(store): State<Store>, Path(id): Path<TaskId>) -> Reply<TaskDetail> {
     let task = store.task(id).await?;
     let comments = store.comments(ItemRef::Task(id)).await?;
-    Ok(Json(TaskDetail { task, comments }))
+    let events = store.item_events(ItemRef::Task(id)).await?;
+    Ok(Json(TaskDetail {
+        task,
+        comments,
+        events,
+    }))
 }
 
 async fn task_command(
@@ -204,6 +229,10 @@ async fn ready(State(store): State<Store>) -> Reply<Vec<Task>> {
     Ok(Json(store.ready().await?))
 }
 
+async fn inbox(State(store): State<Store>) -> Reply<Vec<InboxItem>> {
+    Ok(Json(store.inbox().await?))
+}
+
 async fn events(State(store): State<Store>, Query(query): Query<EventsQuery>) -> Reply<Vec<Event>> {
     if !EVENT_LIMITS.contains(&query.limit) {
         return Err(ApiError::BadRequest(format!(
@@ -214,4 +243,76 @@ async fn events(State(store): State<Store>, Query(query): Query<EventsQuery>) ->
         )));
     }
     Ok(Json(store.events_after(query.after, query.limit).await?))
+}
+
+#[derive(Deserialize)]
+struct StreamQuery {
+    after: Option<i64>,
+}
+
+const STREAM_PAGE: i64 = 100;
+
+/// Sends every event after a starting seq, then each new one as it commits.
+/// The start is `Last-Event-ID`, which a browser sends when it reconnects,
+/// then `?after=`, then the latest event, so a fresh client gets only news.
+async fn stream(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Query(query): Query<StreamQuery>,
+) -> Result<Sse<impl Stream<Item = Result<sse::Event, axum::Error>>>, ApiError> {
+    // Subscribe before reading the start, so a commit in between still wakes
+    // the stream.
+    let committed = store.subscribe();
+    let last_event_id = headers
+        .get("last-event-id")
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(|| ApiError::BadRequest("Last-Event-ID must be an event seq".into()))
+        })
+        .transpose()?;
+    let after = match last_event_id.or(query.after) {
+        Some(seq) => seq,
+        None => store.last_seq().await?,
+    };
+    let feed = Feed {
+        store,
+        committed,
+        after,
+        pending: Vec::new().into_iter(),
+    };
+    let events = stream::unfold(feed, |mut feed| async move {
+        loop {
+            if let Some(event) = feed.pending.next() {
+                feed.after = event.seq;
+                let message = sse::Event::default()
+                    .id(event.seq.to_string())
+                    .json_data(&event);
+                return Some((message, feed));
+            }
+            feed.committed.borrow_and_update();
+            match feed.store.events_after(feed.after, STREAM_PAGE).await {
+                Ok(events) if events.is_empty() => feed.committed.changed().await.ok()?,
+                Ok(events) => feed.pending = events.into_iter(),
+                Err(error) => {
+                    tracing::error!(%error, "event stream read failed");
+                    return None;
+                }
+            }
+        }
+    });
+    Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+struct Feed {
+    store: Store,
+    committed: watch::Receiver<()>,
+    after: i64,
+    pending: std::vec::IntoIter<Event>,
+}
+
+async fn no_route() -> ApiError {
+    ApiError::NoRoute
 }

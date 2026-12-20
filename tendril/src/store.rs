@@ -9,10 +9,12 @@ use sqlx::sqlite::{
 };
 use sqlx::types::Json;
 use sqlx::{FromRow, Row, Sqlite, Transaction};
+use tokio::sync::watch;
 
 use crate::domain::{
-    Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalState, ItemRef, NewGoal, NewTask, Task,
-    TaskCommand, TaskId, TaskState, TransitionError, apply_goal, apply_task,
+    Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalState, GoalSummary, InboxItem, ItemRef,
+    NewGoal, NewTask, Task, TaskCommand, TaskId, TaskState, TransitionError, apply_goal,
+    apply_task,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -40,12 +42,21 @@ pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    /// Ticks after every commit. It carries no data: a listener reads the
+    /// events table for whatever it has not seen, so it cannot miss an event
+    /// by falling behind the channel.
+    committed: watch::Sender<()>,
 }
 
 macro_rules! select_tasks {
     ($tail:literal) => {
+        select_tasks!("", $tail)
+    };
+    ($columns:literal, $tail:literal) => {
         concat!(
-            "SELECT t.*, (SELECT json_group_array(blocker_id) FROM ",
+            "SELECT t.*",
+            $columns,
+            ", (SELECT json_group_array(blocker_id) FROM ",
             "(SELECT blocker_id FROM task_blockers WHERE task_id = t.id ORDER BY blocker_id)) ",
             "AS blocked_by FROM tasks t ",
             $tail
@@ -62,7 +73,18 @@ impl Store {
             .foreign_keys(true);
         let pool = SqlitePool::connect_with(options).await?;
         sqlx::migrate!().run(&pool).await?;
-        Ok(Store { pool })
+        let (committed, _) = watch::channel(());
+        Ok(Store { pool, committed })
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.committed.subscribe()
+    }
+
+    async fn commit(&self, tx: Transaction<'static, Sqlite>) -> Result<()> {
+        tx.commit().await?;
+        self.committed.send_replace(());
+        Ok(())
     }
 
     /// Every write takes SQLite's write lock at BEGIN. A claim's readiness
@@ -87,14 +109,18 @@ impl Store {
         .await?;
         let goal = fetch_goal(&mut *tx, GoalId(id)).await?;
         record(&mut tx, actor, ItemRef::Goal(goal.id), "Created", &goal).await?;
-        tx.commit().await?;
+        self.commit(tx).await?;
         Ok(goal)
     }
 
-    pub async fn goals(&self) -> Result<Vec<Goal>> {
-        Ok(sqlx::query_as("SELECT * FROM goals ORDER BY id")
-            .fetch_all(&self.pool)
-            .await?)
+    pub async fn goals(&self) -> Result<Vec<GoalSummary>> {
+        Ok(sqlx::query_as(
+            "SELECT g.*, (SELECT json_group_object(state_kind, n) FROM \
+             (SELECT state_kind, COUNT(*) AS n FROM tasks WHERE goal_id = g.id GROUP BY state_kind)) \
+             AS task_counts FROM goals g ORDER BY g.id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn goal(&self, id: GoalId) -> Result<Goal> {
@@ -126,7 +152,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         record(&mut tx, actor, ItemRef::Goal(id), kind, &state).await?;
-        tx.commit().await?;
+        self.commit(tx).await?;
         Ok(Goal { state, ..goal })
     }
 
@@ -185,7 +211,7 @@ impl Store {
         }
         let task = fetch_task(&mut *tx, TaskId(id)).await?;
         record(&mut tx, actor, ItemRef::Task(task.id), "Created", &task).await?;
-        tx.commit().await?;
+        self.commit(tx).await?;
         Ok(task)
     }
 
@@ -224,7 +250,7 @@ impl Store {
         if let Some(body) = answer {
             insert_comment(&mut tx, actor, ItemRef::Task(id), body).await?;
         }
-        tx.commit().await?;
+        self.commit(tx).await?;
         Ok(Task { state, ..task })
     }
 
@@ -236,13 +262,26 @@ impl Store {
         .await?)
     }
 
+    pub async fn inbox(&self) -> Result<Vec<InboxItem>> {
+        Ok(sqlx::query_as(select_tasks!(
+            ", g.title AS goal_title, e.at AS changed_at",
+            "JOIN goals g ON g.id = t.goal_id \
+             JOIN events e ON e.seq = (SELECT MAX(seq) FROM events WHERE item = 'T-' || t.id) \
+             WHERE t.state_kind IN ('Review', 'Failed') \
+             OR (t.state_kind = 'Waiting' AND t.state ->> '$.on' = 'Operator') \
+             ORDER BY e.seq DESC"
+        ))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn add_comment(&self, actor: &Actor, item: ItemRef, body: String) -> Result<Comment> {
         let mut tx = self.begin().await?;
         if !exists(&mut *tx, item).await? {
             return Err(StoreError::NotFound(item));
         }
         let comment = insert_comment(&mut tx, actor, item, body).await?;
-        tx.commit().await?;
+        self.commit(tx).await?;
         Ok(comment)
     }
 
@@ -251,6 +290,23 @@ impl Store {
             sqlx::query_as("SELECT * FROM comments WHERE item = ? ORDER BY id")
                 .bind(item.to_string())
                 .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn item_events(&self, item: ItemRef) -> Result<Vec<Event>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM events WHERE item = ? ORDER BY seq")
+                .bind(item.to_string())
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn last_seq(&self) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM events")
+                .fetch_one(&self.pool)
                 .await?,
         )
     }
@@ -406,6 +462,25 @@ impl FromRow<'_, SqliteRow> for Task {
                 .try_get::<Option<i64>, _>("discovered_from")?
                 .map(TaskId),
             state: row.try_get::<Json<TaskState>, _>("state")?.0,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for GoalSummary {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<GoalSummary> {
+        Ok(GoalSummary {
+            goal: Goal::from_row(row)?,
+            task_counts: row.try_get::<Json<_>, _>("task_counts")?.0,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for InboxItem {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<InboxItem> {
+        Ok(InboxItem {
+            task: Task::from_row(row)?,
+            goal_title: row.try_get("goal_title")?,
+            changed_at: parse(row, "changed_at")?,
         })
     }
 }

@@ -1,15 +1,18 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 macro_rules! id_type {
-    ($name:ident, $prefix:literal) => {
+    ($name:ident, $prefix:literal, $ts:literal) => {
         #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS,
         )]
         #[serde(try_from = "String", into = "String")]
+        #[ts(type = $ts)]
         pub struct $name(pub i64);
 
         impl fmt::Display for $name {
@@ -46,8 +49,8 @@ macro_rules! id_type {
     };
 }
 
-id_type!(GoalId, "G");
-id_type!(TaskId, "T");
+id_type!(GoalId, "G", "`G-${number}`");
+id_type!(TaskId, "T", "`T-${number}`");
 
 #[derive(Debug, thiserror::Error)]
 #[error("invalid id {0:?}")]
@@ -55,8 +58,9 @@ pub struct InvalidId(String);
 
 macro_rules! name_type {
     ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
         #[serde(try_from = "String", into = "String")]
+        #[ts(type = "string")]
         pub struct $name(String);
 
         impl $name {
@@ -116,12 +120,13 @@ fn is_valid_name(s: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(transparent)]
 pub struct RunId(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(try_from = "String", into = "String")]
+#[ts(type = "string")]
 pub struct NonBlank(String);
 
 impl TryFrom<String> for NonBlank {
@@ -146,7 +151,7 @@ impl From<NonBlank> for String {
 #[error("text must not be empty or blank")]
 pub struct BlankText;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Goal {
     pub id: GoalId,
     pub title: String,
@@ -158,7 +163,7 @@ pub struct Goal {
     pub state: GoalState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind")]
 pub enum GoalState {
     Active,
@@ -166,13 +171,13 @@ pub enum GoalState {
     Closed { outcome: GoalOutcome },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum GoalOutcome {
     Achieved,
     Abandoned,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum GoalCommand {
     Pause,
@@ -180,7 +185,7 @@ pub enum GoalCommand {
     Close { outcome: GoalOutcome },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Task {
     pub id: TaskId,
     pub goal: GoalId,
@@ -193,7 +198,7 @@ pub struct Task {
     pub state: TaskState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind")]
 pub enum TaskState {
     Proposed,
@@ -206,13 +211,13 @@ pub enum TaskState {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum Party {
     Operator,
     Gardener,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum TaskCommand {
     Accept,
@@ -225,8 +230,9 @@ pub enum TaskCommand {
     Cancel,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
 pub struct NewGoal {
     pub title: String,
     pub charter: String,
@@ -234,8 +240,9 @@ pub struct NewGoal {
     pub schedule: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
 pub struct NewTask {
     pub goal: GoalId,
     pub title: String,
@@ -243,14 +250,17 @@ pub struct NewTask {
     pub profile: ProfileName,
     pub repo: Option<RepoName>,
     #[serde(default)]
+    #[ts(as = "Option<Vec<TaskId>>", optional)]
     pub blocked_by: Vec<TaskId>,
     pub discovered_from: Option<TaskId>,
     #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
     pub proposed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(into = "String")]
+#[ts(type = "GoalId | TaskId")]
 pub enum ItemRef {
     Goal(GoalId),
     Task(TaskId),
@@ -281,8 +291,9 @@ impl From<ItemRef> for String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(into = "String")]
+#[ts(type = "\"operator\" | \"tendril\" | `agent:${string}`")]
 pub enum Actor {
     Operator,
     Agent(AgentName),
@@ -325,23 +336,44 @@ impl From<Actor> for String {
 #[error("invalid actor {0:?}")]
 pub struct InvalidActor(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Comment {
     pub id: i64,
     pub item: ItemRef,
     pub actor: Actor,
     pub body: String,
+    #[ts(type = "string")]
     pub at: Timestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 pub struct Event {
     pub seq: i64,
+    #[ts(type = "string")]
     pub at: Timestamp,
     pub actor: Actor,
     pub item: ItemRef,
     pub kind: String,
+    #[ts(type = "unknown")]
     pub data: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct GoalSummary {
+    #[serde(flatten)]
+    pub goal: Goal,
+    /// Kinds with no tasks are left out.
+    pub task_counts: BTreeMap<TaskStateKind, u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct InboxItem {
+    #[serde(flatten)]
+    pub task: Task,
+    pub goal_title: String,
+    /// When the task's latest event happened.
+    #[ts(type = "string")]
+    pub changed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -351,17 +383,44 @@ pub struct TransitionError {
     pub command: &'static str,
 }
 
-impl TaskState {
-    pub fn kind(&self) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+pub enum TaskStateKind {
+    Proposed,
+    Open,
+    Running,
+    Waiting,
+    Review,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStateKind {
+    pub fn as_str(self) -> &'static str {
         match self {
-            TaskState::Proposed => "Proposed",
-            TaskState::Open => "Open",
-            TaskState::Running { .. } => "Running",
-            TaskState::Waiting { .. } => "Waiting",
-            TaskState::Review { .. } => "Review",
-            TaskState::Done { .. } => "Done",
-            TaskState::Failed { .. } => "Failed",
-            TaskState::Cancelled => "Cancelled",
+            TaskStateKind::Proposed => "Proposed",
+            TaskStateKind::Open => "Open",
+            TaskStateKind::Running => "Running",
+            TaskStateKind::Waiting => "Waiting",
+            TaskStateKind::Review => "Review",
+            TaskStateKind::Done => "Done",
+            TaskStateKind::Failed => "Failed",
+            TaskStateKind::Cancelled => "Cancelled",
+        }
+    }
+}
+
+impl TaskState {
+    pub fn kind(&self) -> TaskStateKind {
+        match self {
+            TaskState::Proposed => TaskStateKind::Proposed,
+            TaskState::Open => TaskStateKind::Open,
+            TaskState::Running { .. } => TaskStateKind::Running,
+            TaskState::Waiting { .. } => TaskStateKind::Waiting,
+            TaskState::Review { .. } => TaskStateKind::Review,
+            TaskState::Done { .. } => TaskStateKind::Done,
+            TaskState::Failed { .. } => TaskStateKind::Failed,
+            TaskState::Cancelled => TaskStateKind::Cancelled,
         }
     }
 }
@@ -417,7 +476,7 @@ pub fn apply_task(state: &TaskState, cmd: TaskCommand) -> Result<TaskState, Tran
             C::Cancel,
         ) => Ok(S::Cancelled),
         (state, cmd) => Err(TransitionError {
-            state: state.kind(),
+            state: state.kind().as_str(),
             command: cmd.kind(),
         }),
     }
