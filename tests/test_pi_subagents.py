@@ -156,7 +156,7 @@ class StandardSet(unittest.TestCase):
         self.assertEqual(model.max_in_flight, 2)
         # Each subagent got the general-purpose agent's prompt from images/pi/subagents.
         for c in children:
-            self.assertIn("You are a subagent of an trellis pi agent", c["system"])
+            self.assertIn("You are a subagent of a trellis pi agent", c["system"])
 
     def test_parallel_subagents_up_to_the_profile(self):
         _, model = self.run_pi("start", tasks=3, subagents=3)

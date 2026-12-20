@@ -3,7 +3,7 @@ name: orchestrate
 description: >-
   Take one issue to a merged GitHub pull request through agents you spawn: an implementer (pi-dev) writes
   it, a Claude reviewer (pi-claude) checks it (ADR 0030's verdict), and you push the reviewed commit, open
-  the pull request and merge it once the repo's required checks pass. For an trellis agent that may spawn
+  the pull request and merge it once the repo's required checks pass. For a trellis agent that may spawn
   pi-dev and pi-claude, holds a git merge grant on the repo, and may notify the operator (pi-lead). Start it
   with `/skill:orchestrate <owner>/<repo>` as the first line of the input, the issue below it.
 compatibility: >-

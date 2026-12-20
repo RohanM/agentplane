@@ -1,6 +1,6 @@
 # pstack in pi (trellis)
 
-pstack skills use Cursor names. In an trellis pi agent, read this file once per session, then map each
+pstack skills use Cursor names. In a trellis pi agent, read this file once per session, then map each
 Cursor name in a skill with the tables below. `<pstack>` is `/opt/trellis/pstack`, which holds `skills/`,
 `docs/`, `agents/` and `README.md` (read-only). If a Cursor field has no row, drop it and say so.
 
