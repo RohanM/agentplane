@@ -15,6 +15,7 @@ Work autonomously. When a skill says to ask the user, decide yourself, say what 
 | `AskQuestion` | Absent. Ask in plain text only when someone is attached; otherwise decide and say so. |
 | Open a todolist, or copy steps into the todolist tool | The `todo` tool. |
 | Run another pstack skill (`/name` or "the **name** skill") | `read` `<pstack>/skills/<name>/SKILL.md` and follow it. When you tell the user to type it, write `/skill:<name>`. |
+| `/deslop` from `cursor-team-kit` | `read` `/opt/agentplane/skills/deslop/SKILL.md` and follow it. Every pi image has it. |
 | `Grep`, `Glob`, `ReadFile`, `Shell` | `bash` with `rg` and `fd` (both installed), `read`, `bash`. |
 | `StrReplace`, `Write` | `edit`, `write`. |
 | MCP tools named in a skill | Only the servers your profile configures (`pi mcp list`). Others are absent: skip the step with the line below. |

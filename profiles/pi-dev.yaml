@@ -19,3 +19,4 @@ mcp_tools: []              # no gateway MCP backends yet; pi's MCP client is lef
 skills:                    # ADR 0033: from images/pi/skills/; grill-me runs only as /skill:grill-me.
   - grill-me               # Not grilling: pi may load it unasked, and it waits for answers that a headless
                            # run (orchestrate's implementer) never gets. grill-me reads it from the image.
+  - deslop                 # pstack's poteto-mode runs it before each commit (images/pi/pstack-pi.md)

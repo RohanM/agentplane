@@ -350,7 +350,7 @@ class Spawn(AgentctlCase):
         self.assertIn("ANTHROPIC_CUSTOM_HEADERS", opt(c.argv, "-e"))
         self.assertIn("AGENTPLANE_CLAUDE_MODEL=claude-opus-5-5", opt(c.argv, "-e"))
         self.assertIn("ANTHROPIC_BASE_URL=http://gateway:4000", opt(c.argv, "-e"))
-        self.assertIn("AGENTPLANE_SKILLS=grilling grill-me", opt(c.argv, "-e"))   # ADR 0033
+        self.assertIn("AGENTPLANE_SKILLS=grilling grill-me deslop", opt(c.argv, "-e"))   # ADR 0033
         # ADR 0034: no Claude token from agentctl (the image's placeholder stands); the gateway adds it
         self.assertFalse([e for e in opt(c.argv, "-e") if e.startswith("CLAUDE_CODE_OAUTH_TOKEN")])
         tok = (self.ap.agents / "claudy" / "token").read_text().strip()
