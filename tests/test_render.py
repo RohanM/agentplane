@@ -57,7 +57,7 @@ class Profiles(RenderCase):
         out = self.call(self.render.cmd_profile, PROFILES / "pi-claude.yaml")
         self.assertEqual(out.splitlines(), [
             "P_KIND=pi", "P_NETWORK=web", "P_MEMORY=2g", "P_PIDS=1024", "P_MODEL=deepseek-v4.1-flash",
-            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me", "P_SUBAGENTS=4",
+            "P_CLAUDE_MODEL=claude-opus-5-5", "P_SKILLS=grilling grill-me deslop", "P_SUBAGENTS=4",
             "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false", "P_GIT="])
         out = self.call(self.render.cmd_profile, PROFILES / "pi-lead.yaml")
         self.assertEqual(out.splitlines()[-5:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
