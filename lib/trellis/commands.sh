@@ -85,8 +85,8 @@ status_json() {
         unit=$(systemctl is-active "trellis-$(agent_unit "$name" "$kind").service" 2>/dev/null || true)
         running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null) || running=absent
       fi
-      printf 'agent\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$complete" "$unit" "$c" "$running" \
-        "$(owner_of "$name")"
+      printf 'agent\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$complete" "$unit" "$c" \
+        "$running" "$(owner_of "$name")" "$(paste -sd ' ' "$AGENTS_DIR/$name/tags" 2>/dev/null)"
     done < <(kill_agent_names | LC_ALL=C sort -u)
   } | render status-json "$TR_OPT/profiles" "$since"
 }

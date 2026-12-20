@@ -133,7 +133,8 @@ class TendrilSudoers(unittest.TestCase):
         self.assertEqual((runas, prog), ("trellis", "/usr/local/sbin/trellis"))
         self.assertNotRegex(rule.pattern, r"[,:=\\]")      # each would need a backslash in sudoers
         for line in ("--as td spawn t-mid g12", "--as td status --json", "--as td run td-g12 --json",
-                     "--as td-g12 spawn pi-web t345", "--as td-g12 run td-g12-t345 --json --in proj",
+                     "--as td-g12 spawn pi-web t345", "--as td spawn t-mid g12 --tag goal G-12",
+                     "--as td-g12 spawn pi-web t345 --tag task T-345 --tag role fix", "--as td-g12 run td-g12-t345 --json --in proj",
                      "--as td-g12 destroy td-g12-t345", "--as td bundle-in td-g12 proj",
                      "--as td-g12-t345 bundle-out td-g12-t345 proj"):
             with self.subTest(allowed=line):
@@ -142,7 +143,10 @@ class TendrilSudoers(unittest.TestCase):
                      "--as td- status --json", "--as xtd-g1 status --json", "--as td notify",
                      "--as td recreate td-g12", "--as td destroy td-g12 --keep-workspace", "--as td status",
                      "--as td run td-g12 --in proj --json", "--as td spawn t-mid", "--as td status --json; id",
-                     "--as td --as lead status --json", "--as TD status --json", "--as td  status --json"):
+                     "--as td --as lead status --json", "--as TD status --json", "--as td  status --json",
+                     "--as td spawn t-mid g12 --tag goal=G-12", "--as td spawn t-mid g12 --tag goal",
+                     "--as td spawn t-mid g12 --tag Goal G", "--as td spawn t-mid g12 --tag goal G;id",
+                     "--as td run td-g12 --tag goal G"):
             with self.subTest(refused=line):
                 self.assertIsNone(rule.fullmatch(line))
 
