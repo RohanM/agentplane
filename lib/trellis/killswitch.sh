@@ -198,8 +198,13 @@ cmd_resume() {
   # which other commands accept, but resume is a deliberate step and refuses. Its other warnings (no Claude
   # token, a git grant GITHUB_REPOS doesn't map) leave every agent in, and are passed on.
   local warnings
-  warnings=$(render_normal_gateway_config 2>&1 >/dev/null) \
-    || { printf '%s\n' "$warnings" >&2; die "the gateway config doesn't render (above); still killed. Fix it, then rerun: trellis resume"; }
+  tmp_dir
+  if ! render_normal_gateway_config >/dev/null 2>"$TMP_DIR/warnings"; then
+    warnings=$(<"$TMP_DIR/warnings")
+    printf '%s\n' "$warnings" >&2
+    die "the gateway config doesn't render (above); still killed. Fix it, then rerun: trellis resume"
+  fi
+  warnings=$(<"$TMP_DIR/warnings")
   [[ -z "$warnings" ]] || printf '%s\n' "$warnings" >&2
   if grep -q '^render: skipping ' <<<"$warnings"; then
     die "the gateway config would leave out an agent (above); still killed. Fix it or destroy it, then rerun: trellis resume"

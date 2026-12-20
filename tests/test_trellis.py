@@ -11,9 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-import yaml
-
-from support import REPO, SITE_ENV, STUB_PATH, STUBS, TrellisEnv, run_pty
+from support import REPO, SITE_ENV, STUB_PATH, STUBS, TrellisEnv, load_yaml, run_pty
 
 HARDENING = [["--runtime=runsc"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"]]
 LIMITS = ("--user", "--memory", "--pids-limit")
@@ -147,12 +145,12 @@ class TrellisCase(unittest.TestCase):
         return [c for c in self.ap.docker("create", since) if opt(c.argv, "--name") == [want]]
 
     def gateway_keys(self):
-        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        cfg = load_yaml((self.ap.gw_dir / "config.yaml").read_text())
         return {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
 
     def claude_auth_file(self):
         """The file the installed gateway config reads the Claude token from (ADR 0034), or None."""
-        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        cfg = load_yaml((self.ap.gw_dir / "config.yaml").read_text())
         route, = [m for m in cfg["llm"]["models"] if m["name"] == "claude-*"]
         return route["auth"] and route["auth"]["key"]["value"]["file"]
 
@@ -317,7 +315,7 @@ class Spawn(TrellisCase):
         self.assertEqual(opt(c.argv, "--pids-limit"), [pids])
         self.assertIn("trellis.role=agent", opt(c.argv, "--label"))
         self.assertIn(f"trellis.profile={profile}", opt(c.argv, "--label"))
-        net = yaml.safe_load((REPO / "profiles" / f"{profile}.yaml").read_text())["network"]
+        net = load_yaml((REPO / "profiles" / f"{profile}.yaml").read_text())["network"]
         self.assertEqual(opt(c.argv, "--network"), [f"tr-{net}"])
         unit = f"trellis-{'pi' if kind == 'pi' else 'agent'}@{name}.service"
         self.assertIn(unit, self.ap.units())
@@ -1435,7 +1433,7 @@ class Notify(TrellisCase):
         self.assertRegex(key, r"^[0-9a-f]{64}$")
         self.assertEqual(self.ap.gw_dir.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.ap.gw_dir / "notify_key").stat().st_mode & 0o077, 0)
-        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        cfg = load_yaml((self.ap.gw_dir / "config.yaml").read_text())
         self.assertEqual(cfg["gateways"]["notify"]["apiKey"]["keys"][0]["key"], key)
         m = self.ap.mark()
         p = self.ap.run("notify", stdin="issue tr-1: merged\n\x1b]0;title\x07abc..def\n".encode(), check=True)
@@ -1557,7 +1555,7 @@ class GitHub(TrellisCase):
         self.assertFalse([a for a in plain.argv if "gateway-ca" in a or "GH_" in a or "GIT_CONFIG" in a])
         self.assertNotIn("GH_ENTERPRISE_TOKEN", plain.env)
         # the gateway: lead's two keys on the GitHub listener, plain's none
-        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        cfg = load_yaml((self.ap.gw_dir / "config.yaml").read_text())
         self.assertEqual({k["metadata"]["user"] for k in cfg["gateways"]["github"]["apiKey"]["keys"]}, {"lead"})
         # a recreate keeps them
         m = self.ap.mark()
@@ -1600,7 +1598,7 @@ class GitHub(TrellisCase):
         self.assertIn("gateway key for plain revoked", p.stdout)
         self.assertIn("agent lead's profile pi-lead grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(sorted(self.gateway_keys()), ["lead"])
-        cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
+        cfg = load_yaml((self.ap.gw_dir / "config.yaml").read_text())
         self.assertEqual(cfg["gateways"]["github"]["apiKey"]["keys"], [])
         self.ap.run("kill-all", check=True)
         p = self.ap.run("resume", check=True)

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Test stub for claude: present on PATH, never run by bin/claude-token directly (the script stub stands in).
 # shellcheck source=SCRIPTDIR/_log.sh
 source "${0%/*}/_log.sh"   # not $(dirname): no process per call

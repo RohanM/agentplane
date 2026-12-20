@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Test stub for sudo: logs its argv and runs nothing. `systemctl enable|disable --now UNIT` updates the
 # systemctl stub's state; `tee FILE` saves its stdin to $STUB_STATE/tee.stdin. With STUB_SUDO_STDOUT set
 # (a file), it prints that file and exits ${STUB_SUDO_RC:-0}: what `sudo -u trellis trellis ...` printed.

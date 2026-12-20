@@ -139,13 +139,25 @@ claude_token() {
 declare -A P=()
 # load_profile NAME: fill P from profiles/NAME.yaml, checked by render.py.
 load_profile() {
-  local out k v
-  out=$(render profile "$TR_OPT/profiles/$1.yaml") || exit 1
+  local out k v file=""
   P=()
-  while IFS='=' read -r k v; do
-    [[ "$k" =~ ^P_([A-Z_]+)$ ]] || die "render.py profile printed an unexpected line: $k"
-    P[${BASH_REMATCH[1],,}]=$v
-  done <<<"$out"
+  if (( BASHPID == $$ )); then
+    # Keep the render server in this shell: a command substitution would close its file descriptors.
+    tmp_dir
+    file=$TMP_DIR/profile
+    render profile "$TR_OPT/profiles/$1.yaml" >"$file" || exit 1
+    while IFS='=' read -r k v; do
+      [[ "$k" =~ ^P_([A-Z_]+)$ ]] || die "render.py profile printed an unexpected line: $k"
+      P[${BASH_REMATCH[1],,}]=$v
+    done <"$file"
+  else
+    out=$(render profile "$TR_OPT/profiles/$1.yaml") || exit 1
+    while IFS='=' read -r k v; do
+      [[ "$k" =~ ^P_([A-Z_]+)$ ]] || die "render.py profile printed an unexpected line: $k"
+      P[${BASH_REMATCH[1],,}]=$v
+    done <<<"$out"
+  fi
+  return 0
 }
 
 # operator: the owner record of the operator's agents (policy.sh), so no agent may have that name.

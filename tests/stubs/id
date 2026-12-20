@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Test stub for id: `id -un` answers $STUB_USER (default trellis); everything else is the real id's answer.
 # `id -u` from bash's own EUID (the same answer, one process fewer: trellis asks on every run).
 if [[ "$*" == -un ]]; then echo "${STUB_USER:-trellis}"

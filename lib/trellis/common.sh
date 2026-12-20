@@ -29,18 +29,34 @@ BASE_FLAGS=(--runtime=runsc --read-only --cap-drop ALL --security-opt no-new-pri
 # TODO: confirm on the host that a wipe of a large workspace and agentgateway --validate-only fit.
 HELPER_LIMITS=(--memory 256m --memory-swap 256m --pids-limit 256)
 # Infrastructure containers run as the trellis user's own uid/gid: they can read the group-trellis
-# secret files they're given and write their own state and logs, and are never root.
-INFRA_USER="$(id -u):$(id -g)"
+# secret files they're given and write their own state and logs, and are never root. Looked up lazily:
+# most trellis commands never start an infrastructure container, and two id processes per command add up.
+INFRA_USER=""
+infra_user() { [[ -n "$INFRA_USER" ]] || INFRA_USER="$(id -u):$(id -g)"; }
 
 # Image tags: the upstream version plus a hash of the image directory, so a change to a Dockerfile or a
 # copied file builds a new image (`up`/`spawn`), not only a version bump. Old images stay until pruned.
 # image_tag NAME VERSION [BUILD_ARG=VALUE...]: build args given here go into the hash too, so bumping any
 # pin in versions.env that the image uses also builds a new one. With none, the hash is the same as before.
+# A metadata fingerprint caches the tag in $TR_HOME: hashing the pi image's pstack tree (MBs) on every
+# spawn, recreate and destroy is slow; the fingerprint changes on any file edit (mtime/ctime/size) or
+# build-arg change, and a mismatch just recomputes the full content hash.
 image_tag() {
-  local name=$1 version=$2 hash; shift 2
+  local name=$1 version=$2 hash fp cache=$TR_HOME/.image-tag-$1 old_fp="" old_tag=""
+  shift 2
+  fp=$({ cd "$TR_OPT/images/$name" \
+          && find . -type f -printf '%P %s %T@ %C@\n'
+          if (( $# )); then printf '%s\n' "$@"; fi; } | LC_ALL=C sort | sha256sum)
+  if [[ -r "$cache" ]]; then IFS=$'\t' read -r old_fp old_tag <"$cache" || true; fi
+  if [[ "$old_fp" == "$fp" && -n "$old_tag" ]]; then
+    echo "$old_tag"; return
+  fi
   hash=$({ cd "$TR_OPT/images/$name" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
-           if (( $# )); then printf '%s\n' "$@"; fi; } | sha256sum | cut -c1-12)
-  echo "trellis/$name:$version-$hash"
+           if (( $# )); then printf '%s\n' "$@"; fi; } | sha256sum)
+  hash=${hash%% *}
+  old_tag="trellis/$name:$version-${hash:0:12}"
+  if [[ -d "$TR_HOME" ]]; then printf '%s\t%s\n' "$fp" "$old_tag" >"$cache" 2>/dev/null || true; fi
+  echo "$old_tag"
 }
 # Build args of each image, hashed into its tag too: a new BASE_IMAGE digest builds new images (review F5).
 GW_BUILD_ARGS=("BASE_IMAGE=$BASE_IMAGE" "AGENTGATEWAY_VERSION=$AGENTGATEWAY_VERSION"
@@ -75,7 +91,43 @@ ZC_UID=10001            # the images' agent user (zc, pi); agents never run as t
 HELPER_IMAGE=""         # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
 
 # render COMMAND ARGS...: profile parsing and config rendering (bin/render.py validates every value).
-render() { python3 -I "$TR_OPT/bin/render.py" "$@"; }
+# Most renders have no stdin and can share one persistent render.py for this trellis invocation: spawn
+# renders the profile, the agent's config and the gateway config, and starting Python three times is
+# most of a spawn's cost. The four commands that read stdin use a fresh process.
+RENDER_PID="" RENDER_IN="" RENDER_OUT=""
+render_start() {
+  [[ -z "$RENDER_PID" ]] || return 0
+  coproc TR_RENDER { exec python3 -I -S "$TR_OPT/bin/render.py" --server 2>/dev/null; }
+  RENDER_PID=$TR_RENDER_PID
+  RENDER_IN=${TR_RENDER[1]}
+  RENDER_OUT=${TR_RENDER[0]}
+}
+render_stop() {
+  [[ -z "$RENDER_PID" ]] || kill "$RENDER_PID" 2>/dev/null || true
+  RENDER_PID=""
+}
+render_direct() { python3 -I -S "$TR_OPT/bin/render.py" "$@"; }
+render() {
+  case "${1:-}" in
+    notify-body|ps|status-json|github-creds) render_direct "$@"; return ;;
+  esac
+  # A subshell (command substitution, pipeline) doesn't inherit the coproc's file descriptors. Run
+  # directly there, and never touch the parent's server.
+  (( BASHPID == $$ )) || { render_direct "$@"; return; }
+  [[ -n "$RENDER_PID" ]] || render_start
+  local rc out err
+  if printf '%s\0' "$#" "$@" 1>&"$RENDER_IN" 2>/dev/null \
+     && IFS= read -r -d '' rc <&"$RENDER_OUT" 2>/dev/null \
+     && IFS= read -r -d '' out <&"$RENDER_OUT" 2>/dev/null \
+     && IFS= read -r -d '' err <&"$RENDER_OUT" 2>/dev/null; then
+    printf '%s' "$out"
+    printf '%s' "$err" >&2
+    return "$rc"
+  fi
+  # The server died or couldn't start: render once with a fresh process.
+  render_stop
+  render_direct "$@"
+}
 
 # ensure_image TAG DIR BUILD_ARG=VALUE...: build images/DIR once per tag (versions are in the tag).
 ensure_image() {

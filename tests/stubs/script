@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Test stub for script(1), as bin/claude-token runs it (script -q -e -c CMD FILE): writes the recorded
 # typescript $STUB_TYPESCRIPT to FILE instead of running CMD.
 # shellcheck source=SCRIPTDIR/_log.sh

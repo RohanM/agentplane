@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Test stub for systemctl (read-only queries). A unit is enabled and active when $STUB_STATE/units/<unit>
 # exists; the sudo stub creates and removes it.
 # shellcheck source=SCRIPTDIR/_log.sh

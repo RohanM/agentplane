@@ -25,7 +25,7 @@ from pathlib import Path
 
 import yaml
 
-from support import PROFILES, REPO, token
+from support import PROFILES, REPO, load_yaml, token
 
 BIN = os.environ.get("AGENTGATEWAY_BIN", "")
 GH_BIN = os.environ.get("GH_TEST_BIN", "")   # the pi image's gh (versions.env GH_*), fetched by tests/run.sh
@@ -159,7 +159,7 @@ class GatewayValidate(AgwCase):
     def test_broken_config_is_rejected(self):
         # proves the binary checks what these tests rely on: the key entries' shape
         text = self.rendered([("a", "pi-web")])
-        cfg = yaml.safe_load(text)
+        cfg = load_yaml(text)
         self.assertTrue(cfg["llm"]["policies"]["apiKey"]["keys"])
         p = self.validate(text.replace('"onBudgetExceeded":"Block"', '"onBudgetExceeded":"Bogus"'))
         self.assertNotEqual(p.returncode, 0)
@@ -206,7 +206,7 @@ class NotifyRoute(AgwCase):
     exercises the real key list and authorization rule."""
 
     def test_notify_route(self):
-        cfg = yaml.safe_load(self.rendered([("a", "web"), ("b", "pi-web")]))
+        cfg = load_yaml(self.rendered([("a", "web"), ("b", "pi-web")]))
         listener = cfg["gateways"]["notify"]
         route, = [r for r in cfg["routes"] if r["name"] == "notify"]
         agent_tokens = [k["key"] for k in cfg["llm"]["policies"]["apiKey"]["keys"]]
@@ -306,7 +306,7 @@ class ClaudeRoute(AgwCase):
     so the test exercises the real key list, auth and authorization rule."""
 
     def test_claude_route(self):
-        cfg = yaml.safe_load(self.rendered([("cl", "pi-claude"), ("go", "pi-web")]))
+        cfg = load_yaml(self.rendered([("cl", "pi-claude"), ("go", "pi-web")]))
         llm = cfg["llm"]
         keys = {k["metadata"]["name"]: k["key"] for k in llm["policies"]["apiKey"]["keys"]}
         mock = ThreadingHTTPServer(("127.0.0.1", 0), MockAnthropic)
@@ -384,7 +384,7 @@ class BrokerRoute(AgwCase):
         """The broker (stub trellis answering from responses.json) behind the rendered MCP listener of the pinned
         gateway, for agents [(name, profile)]: (the gateway's port, the agents' keys, the gateway process)."""
         import test_broker   # its stub trellis and fresh-module loader; a module, so its tests don't run here
-        cfg = yaml.safe_load(self.rendered(agents))
+        cfg = load_yaml(self.rendered(agents))
         keys = {k["metadata"]["user"]: k["key"] for k in cfg["mcp"]["policies"]["apiKey"]["keys"]}
         stub = self.tmp / "trellis"
         stub.write_text(test_broker.STUB)
@@ -601,12 +601,12 @@ class GitHubRoute(AgwCase):
         super().setUp()
         profiles = self.tmp / "profiles"
         shutil.copytree(PROFILES, profiles)
-        base = yaml.safe_load((PROFILES / "pi-web.yaml").read_text())
+        base = load_yaml((PROFILES / "pi-web.yaml").read_text())
         for level in ("read", "push"):
             (profiles / f"g-{level}.yaml").write_text(yaml.safe_dump({**base, "grants": {"git": {"trellis": level}}}))
         # lead: pi-lead, merge on trellis; none: no git grant
-        cfg = yaml.safe_load(self.rendered([("r", "g-read"), ("p", "g-push"), ("lead", "pi-lead"), ("none", "pi-web")],
-                                           profiles=profiles))
+        cfg = load_yaml(self.rendered([("r", "g-read"), ("p", "g-push"), ("lead", "pi-lead"), ("none", "pi-web")],
+                                      profiles=profiles))
         self.root = self.tmp / "repos"
         for repo in ("trellis", "other", "trellisx"):
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / "acme" / f"{repo}.git")], check=True)

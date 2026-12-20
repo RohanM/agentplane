@@ -61,7 +61,9 @@ cmd_spawn() {
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
   agent_chown "$dir"
-  (umask 022; agent_render "$name" "$profile" "$dir/token.new" "")
+  local old_umask; old_umask=$(umask); umask 022
+  agent_render "$name" "$profile" "$dir/token.new" ""
+  umask "$old_umask"
   agent_check "$dir"
 
   gw_lock   # from the token change to the applied config (review F8)
@@ -121,11 +123,15 @@ cmd_recreate() {
 
   # Render and check while the agent still runs; on failure only the .new files are removed.
   RECREATING=$name
-  (umask 022; agent_render "$name" "$profile" "$dir/token" .new)
+  local old_umask; old_umask=$(umask); umask 022
+  agent_render "$name" "$profile" "$dir/token" .new
+  umask "$old_umask"
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf.new")
   CFG_SUFFIX=.new agent_check "$dir"
   gw_lock   # the comparison and the apply see the same config (review F8)
-  if ! cmp -s <(render_gateway_config) "$GW_DIR/config.yaml"; then
+  tmp_dir
+  render_gateway_config >"$TMP_DIR/gateway.new"
+  if ! cmp -s "$TMP_DIR/gateway.new" "$GW_DIR/config.yaml"; then
     apply_gateway_config
     say "gateway config re-applied: it differed from the installed one (this agent's model, budget or Claude"         "setting, or any other pending profile change, as trellis reload would apply)"
   fi

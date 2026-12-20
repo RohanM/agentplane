@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Test stub for docker: logs its argv, keeps a little container state under $STUB_STATE, runs nothing.
 # State: containers/<name> holds "true" or "false" (running). Flags (files in $STUB_STATE): no-images
 # (image inspect fails), ps-fails, kill-ignored, kill-on-create, bad-models (pi lists no models), no-repo-dir (run --in: the repo dir is missing), fail-validate (gateway --validate-only fails), no-reload (the gateway never logs a

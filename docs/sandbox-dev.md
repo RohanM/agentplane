@@ -42,7 +42,8 @@ agw-validate /tmp/gw.yaml    # the pinned agentgateway's --validate-only, with d
 - `agw-validate` (`images/pi/agw-validate`) checks a rendered config, never the template: render it first.
   To render agent keys too, make `/tmp/agents/<name>/token` (64 hex characters) and `.../profile` (a
   profile name).
-- `python3 -I bin/render.py` is how trellis runs it.
+- `python3 -I -S bin/render.py` is how trellis runs it (with `-S`, `render.py` adds the dist-packages path
+  when PyYAML is needed).
 
 Anything you couldn't check here (an image build, `trellis` against real Docker, `install.sh`, the
 firewall) goes in your hand-back, marked `TODO` with how the operator can verify it.

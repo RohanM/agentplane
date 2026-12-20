@@ -4,6 +4,7 @@
 # ---------------------------------------------------------------- resolver
 dns_docker() {
   local verb=$1; shift
+  infra_user
   docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \
     -v "$TR_OPT/resolver/blocky.yml:/config/blocky.yml:ro" -v "$DNS_LOG:/logs" "$@"
 }

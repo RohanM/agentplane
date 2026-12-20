@@ -125,6 +125,7 @@ apply_gateway_config() {
 # trellis can read the secret file anyway, so reading it from a file instead isn't pursued.
 gw_docker() {
   local verb=$1 claude=(); shift
+  infra_user
   claude_token_stored && claude=(-v "$CLAUDE_TOKEN_FILE:$GW_CLAUDE_TOKEN:ro")
   SESSION_KEY=$(<"$GW_DIR/session_key") TELEGRAM_BOT_TOKEN=$(<"$SECRETS/telegram_bot_token") \
   docker "$verb" "${BASE_FLAGS[@]}" --user "$INFRA_USER" \

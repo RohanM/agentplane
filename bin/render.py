@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """trellis renderer: profile YAML -> agent config (ZeroClaw or pi) and gateway key lists.
 
-Called by trellis as `python3 -I /opt/trellis/bin/render.py <command> ...`. It writes to stdout and
-never touches Docker. Every value it substitutes is checked against a strict pattern first, so the
+Called by trellis as `python3 -I -S /opt/trellis/bin/render.py <command> ...` (or `--server`, a
+persistent NUL-framed loop for one trellis invocation). It writes to stdout and never touches Docker. Every value it substitutes is checked against a strict pattern first, so the
 templates need no quoting or escaping.
 
   profile        <profile.yaml>                        shell assignments for trellis (NETWORK=... etc.)
@@ -19,15 +19,31 @@ templates need no quoting or escaping.
   github-creds                                         GitHub's answer (stdin) -> the token and git's Basic value
   github-grants  <profile.yaml> <github-repos>         exit 0 if GITHUB_REPOS maps every repo the profile's git grant names
 """
-import base64
-import ipaddress
 import json
+import os
 import re
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
+_YAML = None
+
+
+def yaml_module():
+    """PyYAML, imported on first use. trellis runs render.py with python3 -I -S (no site startup); the
+    dist-packages path is added here when yaml isn't already on sys.path (Debian/Ubuntu apt python3-yaml)."""
+    global _YAML
+    if _YAML is None:
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            v = f"{sys.version_info[0]}.{sys.version_info[1]}"
+            for d in (f"/usr/local/lib/python{v}/dist-packages", "/usr/lib/python3/dist-packages",
+                      f"/usr/lib/python{v}/dist-packages"):
+                if os.path.isdir(d) and d not in sys.path:
+                    sys.path.append(d)
+            import yaml
+        _YAML = yaml
+    return _YAML
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 # An agent name, or a prefix of names ending in * (grants.control, ADR 0032).
@@ -121,6 +137,182 @@ class RenderError(Exception):
 def check(pattern, value, what):
     if not isinstance(value, str) or not pattern.match(value):
         raise RenderError(f"invalid {what}: {value!r}")
+    return value
+
+
+class _UnsupportedYaml(Exception):
+    """The simple profile YAML parser met syntax it doesn't handle; load_profile falls back to PyYAML."""
+
+
+_YAML_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_YAML_INT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)$")
+_YAML_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)\.[0-9]+$")
+_YAML_TRUE = {"true", "True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"}
+_YAML_FALSE = {"false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"}
+
+
+def _yaml_strip_comment(line):
+    quote = None
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == quote:
+                if quote == "'" and i + 1 < len(line) and line[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"" and (i == 0 or line[i - 1] in " \t:[{,"):
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
+
+
+def _yaml_scalar(text):
+    if text == "" or text in ("~", "null", "Null", "NULL"):
+        return None
+    if text[0] in "'\"[!&*|>@`%":
+        raise _UnsupportedYaml(text)
+    if text in _YAML_TRUE:
+        return True
+    if text in _YAML_FALSE:
+        return False
+    if _YAML_INT_RE.match(text):
+        return int(text)
+    if _YAML_FLOAT_RE.match(text):
+        return float(text)
+    if (re.match(r"^[-+]?[0-9][0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?$", text)
+            or re.match(r"^[-+]?0[bxo]", text) or re.match(r"^[-+]?\.(?:inf|nan)$", text)):
+        raise _UnsupportedYaml(text)   # other numeric forms: let PyYAML resolve them
+    if any(c in text for c in "\t\r\n{}[]"):
+        raise _UnsupportedYaml(text)
+    if ": " in text or text.endswith(":"):
+        raise _UnsupportedYaml(text)
+    return text
+
+
+def _yaml_flow_parts(text):
+    parts, buf, depth = [], [], 0
+    for c in text:
+        if c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+            if depth < 0:
+                raise _UnsupportedYaml(text)
+        if c == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(c)
+    if depth != 0:
+        raise _UnsupportedYaml(text)
+    tail = "".join(buf).strip()
+    if tail or parts:
+        parts.append(tail)
+    return parts
+
+
+def _yaml_value(text):
+    text = text.strip()
+    if not text:
+        return None
+    if text.startswith("["):
+        if not text.endswith("]"):
+            raise _UnsupportedYaml(text)
+        inner = text[1:-1].strip()
+        if not inner:
+            return []
+        return [_yaml_value(part) for part in _yaml_flow_parts(inner)]
+    if text.startswith("{"):
+        if not text.endswith("}"):
+            raise _UnsupportedYaml(text)
+        inner = text[1:-1].strip()
+        if not inner:
+            return {}
+        out = {}
+        for part in _yaml_flow_parts(inner):
+            key, sep, val = part.partition(":")
+            if not sep or not _YAML_KEY_RE.match(key.strip()):
+                raise _UnsupportedYaml(part)
+            out[key.strip()] = _yaml_value(val)
+        return out
+    return _yaml_scalar(text)
+
+
+def _fast_yaml_load(text):
+    """Parse the profile YAML subset (plain scalars, quoted-free mappings/sequences, flow lists/maps and
+    comments) without importing PyYAML. Anything else raises _UnsupportedYaml for the caller to retry with
+    PyYAML, so the semantics stay PyYAML's for every accepted profile."""
+    lines = []
+    for raw in text.splitlines():
+        if "\t" in raw[:len(raw) - len(raw.lstrip())]:
+            raise _UnsupportedYaml("tab indentation")
+        line = _yaml_strip_comment(raw)
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        lines.append((indent, line[indent:]))
+    if not lines:
+        return None
+    pos = 0
+
+    def parse_node(indent):
+        nonlocal pos
+        if pos >= len(lines) or lines[pos][0] != indent:
+            raise _UnsupportedYaml("indentation")
+        if lines[pos][1] == "-" or lines[pos][1].startswith("- "):
+            return parse_seq(indent)
+        return parse_map(indent)
+
+    def parse_seq(indent):
+        nonlocal pos
+        out = []
+        while pos < len(lines) and lines[pos][0] == indent and (
+                lines[pos][1] == "-" or lines[pos][1].startswith("- ")):
+            rest = lines[pos][1][1:].strip()
+            pos += 1
+            if rest:
+                out.append(_yaml_value(rest))
+            elif pos < len(lines) and lines[pos][0] > indent:
+                out.append(parse_node(lines[pos][0]))
+            else:
+                out.append(None)
+        return out
+
+    def parse_map(indent):
+        nonlocal pos
+        out = {}
+        while pos < len(lines) and lines[pos][0] == indent:
+            line = lines[pos][1]
+            if line == "-" or line.startswith("- "):
+                break
+            key, sep, rest = line.partition(":")
+            if not sep or not _YAML_KEY_RE.match(key) or (rest and not rest.startswith(" ")):
+                raise _UnsupportedYaml(line)
+            pos += 1
+            rest = rest.strip()
+            if rest:
+                out[key] = _yaml_value(rest)
+            elif pos < len(lines):
+                nindent, nline = lines[pos]
+                if nindent > indent:
+                    out[key] = parse_node(nindent)
+                elif nindent == indent and (nline == "-" or nline.startswith("- ")):
+                    out[key] = parse_seq(indent)
+                else:
+                    out[key] = None
+            else:
+                out[key] = None
+        return out
+
+    value = parse_node(lines[0][0])
+    if pos != len(lines):
+        raise _UnsupportedYaml("trailing lines")
     return value
 
 
@@ -259,9 +451,17 @@ def escalations(a, b):
 def load_profile(path, _spawned_by=()):
     path = Path(path)
     try:
-        p = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as e:
+        text = path.read_text()
+    except OSError as e:
         raise RenderError(f"{path}: {e}")
+    try:
+        p = _fast_yaml_load(text)
+    except _UnsupportedYaml:
+        yaml = yaml_module()
+        try:
+            p = yaml.safe_load(text)
+        except yaml.YAMLError as e:
+            raise RenderError(f"{path}: {e}")
     if not isinstance(p, dict):
         raise RenderError(f"{path}: not a mapping")
     where = path.name
@@ -455,6 +655,7 @@ def telegram_key(name, token):
     """The agent's key on the gateway's Telegram route (ADR 0024). ZeroClaw's api_base_url carries
     name:token as URL userinfo, which its HTTP client (reqwest) sends as Authorization: Basic
     base64(name:token); the gateway compares the part after "Basic "."""
+    import base64
     return base64.b64encode(f"{name}:{token}".encode()).decode()
 
 
@@ -514,6 +715,7 @@ def notify_chat_id(telegram_id):
 def broker_url(subnet):
     """The broker's MCP URL, from the site's NET_MCP_SUBNET: the subnet's first address, which Docker gives the
     bridge (install.sh creates tr-mcp with --subnet alone). bin/broker.py binds the same address."""
+    import ipaddress
     try:
         net = ipaddress.IPv4Network(subnet)
     except ValueError:
@@ -620,6 +822,7 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
         for repo, level in granted.items():
             github_rules.append(github_rule(name, repos[repo], level))
         if granted:
+            import base64
             github_keys += [{"key": base64.b64encode(f"x-access-token:{token}".encode()).decode(),
                              "metadata": {"user": name}},
                             {"key": token, "metadata": {"user": name}}]
@@ -669,6 +872,7 @@ def cmd_github_request(github_repos_text):
 def cmd_github_creds():
     """trellis github-token: GitHub's answer on stdin -> two lines, the installation token (the gateway's REST
     credential) and base64(x-access-token:<token>) (git's Basic credential). Refuses anything but a token."""
+    import base64
     raw = sys.stdin.read(1 << 20)
     try:
         answer = json.loads(raw)
@@ -713,6 +917,7 @@ def cmd_notify_body(telegram_id):
 # ---------------------------------------------------------------- ps (ADR 0014)
 def parse_time(value):
     """RFC 3339 from Docker or the gateway (nanoseconds, Z) -> aware datetime, or None."""
+    from datetime import datetime
     m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$", value or "")
     if not m:
         return None
@@ -824,6 +1029,7 @@ def read_budgets(path):
 
 
 def cmd_ps(agents_file, stats_file, budgets_file, profiles_dir, since, started):
+    from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     since_t, started_t = parse_time(since), parse_time(started)
     usage = read_log_usage(sys.stdin)
@@ -948,12 +1154,63 @@ COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
             "github-request": (cmd_github_request, 1), "github-creds": (cmd_github_creds, 0),
             "github-grants": (cmd_github_grants, 2)}
 
+def run_command(args):
+    if not args or args[0] not in COMMANDS or len(args) - 1 != COMMANDS[args[0]][1]:
+        raise RenderError(f"usage: render.py {{{'|'.join(COMMANDS)}}} ARGS (see the docstring)")
+    fn, _ = COMMANDS[args[0]]
+    fn(*args[1:])
+
+
+def serve():
+    """Persistent renderer for one trellis invocation (lib/trellis/common.sh render): NUL-framed requests
+    and replies on stdin/stdout, so a command that renders several files pays Python's import cost once.
+    Requests: count, then count arg strings. Replies: return code, stdout, stderr (each NUL-terminated)
+    so trellis's own redirections still apply."""
+    import io
+    req, out = sys.stdin.buffer, sys.stdout.buffer
+    real_out, real_err = sys.stdout, sys.stderr
+
+    def token():
+        data = bytearray()
+        while True:
+            b = req.read(1)
+            if not b:
+                return None
+            if b == b"\0":
+                return data.decode()
+            data += b
+
+    while True:
+        n = token()
+        if n is None:
+            return
+        args = []
+        for _ in range(int(n)):
+            t = token()
+            if t is None:
+                return
+            args.append(t)
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        rc = 0
+        try:
+            sys.stdout, sys.stderr = buf_out, buf_err
+            run_command(args)
+        except RenderError as e:
+            print(f"render: {e}", file=buf_err)
+            rc = 1
+        finally:
+            sys.stdout, sys.stderr = real_out, real_err
+        out.write(str(rc).encode() + b"\0" + buf_out.getvalue().encode() + b"\0"
+                  + buf_err.getvalue().encode() + b"\0")
+        out.flush()
+
+
 if __name__ == "__main__":
-    try:
-        if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:
-            raise RenderError(f"usage: render.py {{{'|'.join(COMMANDS)}}} ARGS (see the docstring)")
-        fn, _ = COMMANDS[sys.argv[1]]
-        fn(*sys.argv[2:])
-    except RenderError as e:
-        print(f"render: {e}", file=sys.stderr)
-        sys.exit(1)
+    if sys.argv[1:2] == ["--server"]:
+        serve()
+    else:
+        try:
+            run_command(sys.argv[1:])
+        except RenderError as e:
+            print(f"render: {e}", file=sys.stderr)
+            sys.exit(1)

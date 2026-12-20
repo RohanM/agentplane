@@ -7,9 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
-
-from support import PROFILES, REPO
+from support import PROFILES, REPO, load_yaml
 
 SKILLS = REPO / "images" / "pi" / "skills"
 TRELLIS_PI = REPO / "images" / "pi" / "trellis-pi"
@@ -24,7 +22,7 @@ def frontmatter(path):
     m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
     if not m:
         raise AssertionError(f"{path}: no frontmatter")
-    data = yaml.safe_load(m.group(1))
+    data = load_yaml(m.group(1))
     if not isinstance(data, dict):
         raise AssertionError(f"{path}: frontmatter isn't a mapping")
     return data
@@ -86,7 +84,7 @@ class Library(unittest.TestCase):
         # render.py checks this too; here it also covers profiles that fail to load for other reasons.
         names = {d.name for d in self.skills()}
         for prof in sorted(PROFILES.glob("*.yaml")):
-            skills = (yaml.safe_load(prof.read_text()) or {}).get("skills") or []
+            skills = (load_yaml(prof.read_text()) or {}).get("skills") or []
             with self.subTest(profile=prof.stem):
                 self.assertLessEqual(set(skills), names)
 

@@ -1,4 +1,5 @@
 """Shared helpers for the trellis test suite (ADR 0022). stdlib + PyYAML only; never needs docker or sudo."""
+import atexit
 import contextlib
 import importlib.util
 import io
@@ -12,6 +13,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 STUBS = REPO / "tests" / "stubs"
@@ -30,6 +33,11 @@ DATA_TMPDIR = os.environ.get("TR_TEST_DATA_TMPDIR") or None
 def data_mkdtemp(prefix):
     """A new temporary directory for data only: don't run anything from it (it may be mounted noexec)."""
     return Path(tempfile.mkdtemp(prefix=prefix, dir=DATA_TMPDIR))
+
+
+def load_yaml(text):
+    """Parse rendered config YAML safely, with libyaml's faster loader when available."""
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 
 def load_render():
@@ -172,6 +180,31 @@ class Call:
         return f"Call({self.seq}, {self.argv!r})"
 
 
+_TLS_FIXTURE = None
+
+
+def _tls_fixture():
+    """A valid gateway TLS directory made once per Python process by trellis's own ensure_gateway_tls."""
+    global _TLS_FIXTURE
+    if _TLS_FIXTURE is None:
+        root = Path(tempfile.mkdtemp(prefix="tr-tls-"))
+        atexit.register(shutil.rmtree, root, True)
+        env = {**os.environ, "TR_OPT": str(REPO), "TR_HOME": str(root),
+               "TR_ETC": str(root / "etc"), "TR_LOG": str(root / "log"),
+               "GW_DIR": str(root / "gateway"), "SECRETS": str(root / "etc" / "secrets")}
+        script = '''set -euo pipefail
+say() { :; }
+die() { echo "trellis: $*" >&2; exit 1; }
+source "$TR_OPT/versions.env"
+source "$TR_OPT/lib/trellis/common.sh"
+source "$TR_OPT/lib/trellis/github.sh"
+ensure_gateway_tls
+'''
+        subprocess.run(["bash", "-c", script], env=env, check=True, timeout=60)
+        _TLS_FIXTURE = root / "gateway" / "tls"
+    return _TLS_FIXTURE
+
+
 class TrellisEnv:
     """A private copy of the tree with trellis's paths pointed into a temporary directory, run with stub
     docker, systemctl, sudo, id and sleep on PATH. Nothing outside its two temporary directories is touched."""
@@ -193,6 +226,7 @@ class TrellisEnv:
         ctl.write_text(text)
         for d in (self.home / "agents", self.log, self.state, self.etc / "secrets" / "claude"):
             d.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(_tls_fixture(), self.gw_dir / "tls", symlinks=True)
         (self.etc / "site.env").write_text(SITE_ENV)
         self.secrets = {
             "opencode_go_api_key": "OPENCODE-SECRET-" + secrets.token_hex(12),

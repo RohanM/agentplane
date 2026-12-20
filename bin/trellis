@@ -46,7 +46,8 @@ source "$TR_OPT/lib/trellis/policy.sh"
 source "$TR_OPT/lib/trellis/github.sh"
 
 usage() {
-  cat <<'EOF'
+  local text
+  IFS= read -r -d '' text <<'EOF' || true
 usage: trellis [--as <agent>] <command> [args]
   --as <agent>                 on an agent's behalf (the broker, ADR 0032): only spawn <profile> <suffix>,
                                run, status --json, destroy, bundle-in, bundle-out and notify, as its grants
@@ -79,6 +80,7 @@ usage: trellis [--as <agent>] <command> [args]
   github-token                 give the gateway a new GitHub App installation token (an hour's), for agents'
                                git grants (ADR 0032); run every 30 minutes by trellis-github-token.timer
 EOF
+  printf '%s\n' "$text"
 }
 
 # One EXIT trap for every command: a second `trap ... EXIT` would replace the first. Each handler does
@@ -87,6 +89,7 @@ EOF
 on_exit() {
   spawn_failed; recreate_cleanup; destroy_failed; up_gateway_failed; resume_failed
   [[ -z "$TMP_DIR" ]] || rm -rf -- "$TMP_DIR"
+  render_stop
 }
 trap on_exit EXIT
 

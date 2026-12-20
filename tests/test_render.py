@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from support import PROFILES, REPO, RenderCase, token
+from support import PROFILES, REPO, RenderCase, load_yaml, token
 
 try:
     import tomllib
@@ -506,7 +506,7 @@ class Gateway(RenderCase):
         (self.tmp / "agents").mkdir(exist_ok=True)
         out = self.call(self.render.cmd_gateway, template or self.TEMPLATE, self.tmp / "agents", PROFILES,
                         *self.notify_args())
-        return out, yaml.safe_load(out)
+        return out, load_yaml(out)
 
     def test_no_agents(self):
         _, cfg = self.gateway()
@@ -564,7 +564,7 @@ class Gateway(RenderCase):
         keys = {k["metadata"]["name"]: k for k in cfg["llm"]["policies"]["apiKey"]["keys"]}
         self.assertEqual(sorted(keys), ["aa", "bb", "cc", "dd"])
         for name, k in keys.items():
-            prof = yaml.safe_load((PROFILES / f"{(self.tmp / 'agents' / name / 'profile').read_text().strip()}.yaml").read_text())
+            prof = load_yaml((PROFILES / f"{(self.tmp / 'agents' / name / 'profile').read_text().strip()}.yaml").read_text())
             with self.subTest(agent=name):
                 self.assertEqual(k["key"], toks[name])
                 self.assertEqual(k["metadata"], {"name": name, "user": name})
@@ -599,7 +599,7 @@ class Gateway(RenderCase):
                                               "http": {"requestTimeout": "900s"}})
         out = self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
                         *self.notify_args(subnet="10.20.0.0/16"))
-        self.assertEqual(yaml.safe_load(out)["mcp"]["targets"][0]["mcp"]["host"], "http://10.20.0.1:3100/mcp")
+        self.assertEqual(load_yaml(out)["mcp"]["targets"][0]["mcp"]["host"], "http://10.20.0.1:3100/mcp")
         for bad in ("", "172.30.30.1/24", "172.30.30.0/31", "fd00::/64", "172.30.30.0/24 # x", "x"):
             with self.subTest(subnet=bad):
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
@@ -656,7 +656,7 @@ class Gateway(RenderCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", PROFILES, *self.notify_args(claude=claude))
-        return yaml.safe_load(out.getvalue()), err.getvalue()
+        return load_yaml(out.getvalue()), err.getvalue()
 
     def test_unusable_agent_dirs_fail_closed_per_agent(self):
         # Review F12: an agent directory whose own files can't be used is skipped with a warning and its
@@ -765,8 +765,8 @@ class Gateway(RenderCase):
         _, cfg = self.gateway()
         self.assertEqual(self.github(cfg), ({}, ["false"]))
         (self.tmp / "agents" / "aa" / "profile").write_text("pi-lead\n")
-        cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                                       *self.notify_args(repos="trellis=acme/trellis")))
+        cfg = load_yaml(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
+                                  *self.notify_args(repos="trellis=acme/trellis")))
         self.assertEqual(len(self.github(cfg)[1]), 2)
 
     def test_github_rules_per_level(self):
@@ -776,8 +776,8 @@ class Gateway(RenderCase):
                                      m={"trellis": "merge", "tools": "read"})
         for name in "rpm":
             self.agent(name, f"g-{name}", token(ord(name)))
-        cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles,
-                                       *self.notify_args()))
+        cfg = load_yaml(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles,
+                                  *self.notify_args()))
         keys, rules = self.github(cfg)
         self.assertEqual(sorted(keys), ["m", "p", "r"])
         by = {}
@@ -807,7 +807,7 @@ class Gateway(RenderCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.render.cmd_gateway(self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args())
-        cfg = yaml.safe_load(out.getvalue())
+        cfg = load_yaml(out.getvalue())
         self.assertRegex(err.getvalue(), r"^render: warning: agent x's profile g-x grants git on other, which isn't "
                                          r"in GITHUB_REPOS")
         self.assertIn("agent y's profile g-y grants git on other", err.getvalue())
