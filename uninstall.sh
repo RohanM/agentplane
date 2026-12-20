@@ -2,7 +2,7 @@
 # Remove agentplane from this host. Run as root.
 #   sudo ./uninstall.sh [--purge] --yes
 #   Without --purge, keeps /var/lib/agentplane (workspaces, memory), /var/lib/agentplane-broker (the
-#   broker's jobs), /var/log/agentplane and /etc/agentplane (secrets).
+#   broker's jobs), /var/log/agentplane, /etc/agentplane (secrets) and the agentplane/* images.
 set -euo pipefail
 
 PURGE=0 YES=0
@@ -43,8 +43,9 @@ echo "==> files"
 rm -f /etc/sudoers.d/agentplane /usr/local/sbin/agentctl
 rm -rf /opt/agentplane
 if (( PURGE )); then
-  echo "==> purge: state, logs, secrets, user"
+  echo "==> purge: state, logs, secrets, images, user"
   rm -rf /var/lib/agentplane /var/lib/agentplane-broker /var/log/agentplane /etc/agentplane
+  docker images -q --filter 'reference=agentplane/*' | sort -u | xargs -r docker rmi -f
   userdel agentplane 2>/dev/null || true
   userdel agentplane-broker 2>/dev/null || true
 fi
