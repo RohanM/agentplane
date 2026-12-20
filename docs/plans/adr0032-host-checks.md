@@ -68,10 +68,17 @@ Each section depends on the ones before it. Stop at the first failure.
   - set `GITHUB_APP_ID` and `GITHUB_INSTALLATION_ID` in `site/site.env`, then `sudo ./install.sh` (enables
     the token timer).
 - Rulesets on `RohanM/agentplane`:
-  - `main`: require a pull request and the `tests` status check (.github/workflows/checks.yml), block
-    force pushes and deletion, 0 approvals, no bypass for the App.
-  - branches outside `agents/**`: only the operator may create or update them.
-  - tags: the App may not create or delete them.
+  - `main` (target: the default branch): enforcement Active, no bypass; rules: restrict deletions, block
+    force pushes, require a pull request (0 approvals), require the status check `tests` from GitHub
+    Actions.
+  - "non-agent branches": all branches except `agents/**` and `main`; bypass: the Repository admin role
+    (the operator), always; rules: restrict creations, updates and deletions, block force pushes. `main` is
+    excluded because "restrict updates" also blocks merges: the `main` ruleset protects it instead.
+  - "tags": all tags; bypass: Repository admin, always; rules: restrict creations, updates and deletions,
+    block force pushes.
+  - Check with `gh api repos/RohanM/agentplane/rules/branches/main` (and `.../rules/branches/agents/x`,
+    which should be empty) that GitHub enforces them. An inactive `main` ruleset lets the App merge before
+    `tests` finishes.
 - `sudo -u agentplane agentctl up gateway` (mints a token), then `sudo -u agentplane agentctl github-token`
   and `sudo -u agentplane agentctl logs gateway | grep 'resource changed, reloading'` (the token file
   reloads under runsc).
@@ -80,7 +87,6 @@ Each section depends on the ones before it. Stop at the first failure.
 - `sudo -u agentplane agentctl recreate lead` (the CA mount and git environment).
 - `sudo tests/smoke.sh github` (read-only: ls-remote, a dry-run push, `gh api`, GraphQL 403, an unmapped
   repo 403, the stand-in refused by api.github.com).
-- Push the CI workflow first, so the `tests` check exists before the ruleset requires it.
 
 ## 7. The first orchestrated issue (step 5)
 - Write `issue.md`: first line `/skill:orchestrate RohanM/agentplane`, then a tiny issue.
