@@ -1,0 +1,215 @@
+# Tendril design
+
+Status: draft, 2026-12-20. Nothing is built. The operator chose the names, the frontend, and Tailscale on 2026-12-20.
+
+Tendril runs agents toward goals. You give it a goal. An agent holds that goal over days or weeks, splits it into tasks, and starts agents to do the tasks. You watch and steer all of it from a web UI.
+
+Trellis runs the agents. It sandboxes them, holds every secret in its gateway, and enforces who may spawn or control whom. Tendril decides what the agents work on. This split is the line ADR 0028 and ADR 0032 drew in Trellis: Trellis has primitives and grants, and workflows live above it.
+
+## One kind of agent, two kinds of work
+
+The braindump has bots, which hold a mid to long range goal, and workers, which do one task. Under the hood they are the same thing. Both are Trellis agents. Each is a container with a profile, a gateway key, and an owner. What differs is the work item each one is bound to.
+
+| | Bound to a goal | Bound to a task |
+|---|---|---|
+| Ends when | the goal is achieved or abandoned, which may be never | the task has a result |
+| Runs | many short runs, each started by an event | one run, sometimes a retry |
+| Keeps state in | the goal's journal in Tendril | nothing; the result is a branch and a report |
+| Spawns | task agents, within its `spawn` grant | nothing, by default |
+
+So Tendril has one `Agent` record and two work item kinds, `Goal` and `Task`. The role follows from the item. A goal agent is not a long-lived process. Tendril runs it on an event and it exits. Its memory is the goal's journal, so Tendril can destroy and recreate its container and lose nothing.
+
+### Names
+
+The work items are `Goal` and `Task`. A **gardener** is the agent that holds a goal. A **sprout** is the agent that does one task. The operator chose these names on 2026-12-20, over steward and hand, and over lead and worker. They match Trellis and Tendril.
+
+## Data shape
+
+These types come first because everything else reads or writes them. They are written in Rust.
+
+```rust
+// Ids are sequential integers shown as G-12 and T-345.
+// One server owns the database, so beads' hash ids solve a problem Tendril does not have.
+struct GoalId(i64);
+struct TaskId(i64);
+struct AgentName(String);    // parsed against `trellis status --json`'s name_pattern
+struct ProfileName(String);  // parsed against the installed profiles
+struct RepoName(String);
+
+struct Goal {
+	id: GoalId,
+	title: String,
+	charter: String,          // what "achieved" means. Written by the operator.
+	journal: String,          // the gardener's working notes. In every gardener prompt.
+	gardener_profile: ProfileName,
+	gardener: Option<AgentName>,
+	schedule: Option<Cron>,   // an extra wake, such as "every weekday at 9"
+	state: GoalState,
+}
+
+enum GoalState { Active, Paused, Closed(GoalOutcome) }
+enum GoalOutcome { Achieved, Abandoned }
+
+struct Task {
+	id: TaskId,
+	goal: Option<GoalId>,     // None for a task the operator files by hand
+	title: String,
+	brief: String,            // the sprout's prompt. Written by the gardener or the operator.
+	profile: ProfileName,     // which kind of sprout
+	repo: Option<RepoName>,
+	blocked_by: Vec<TaskId>,
+	discovered_from: Option<TaskId>,
+	state: TaskState,
+}
+
+enum TaskState {
+	Proposed,                                  // filed by a sprout. Never dispatched until accepted.
+	Open,                                      // ready when every blocker is Done. Ready is a query, never stored.
+	Running { agent: AgentName, run: RunId },
+	Waiting { on: Party, question: String },
+	Review { branch: String, pr: Option<Url> },
+	Done { outcome: String },
+	Failed { reason: String },
+	Cancelled,
+}
+
+enum Party { Operator, Gardener }
+
+// Every change appends one Event. The UI live feed and the gardener's wake digest both read this table.
+struct Event { seq: i64, at: Timestamp, actor: Actor, item: ItemRef, kind: EventKind }
+enum Actor { Operator, Agent(AgentName), Tendril }
+```
+
+The `TaskState` enum puts each fact in one place. A running task always has an agent. A task in review always has a branch. No second boolean has to agree with a status string.
+
+Two kinds of text are kept apart, as ADR 0025 in Trellis did with notes and comments. `charter`, `journal`, and `brief` go into prompts, and only the operator or the owning gardener may write them. Comments, reports, and questions are data. An agent reads them, but Tendril never splices them into another agent's prompt as instructions.
+
+## What Tendril takes from beads
+
+You found `bd` slow. Trellis measured part of it. Its tracker tests took about 55 s of a 75 s suite (ADR 0037). The likely cause is a new process and an embedded Dolt database opened on every command, with a file lock for writes (inferred from ADR 0025, not profiled). Tendril keeps one long-running server with SQLite in WAL mode, and agents call it over MCP. No call pays for process start or opening the database.
+
+Taken from beads:
+
+- Tasks block other tasks, and "ready" means open with no open blocker. This is the dispatcher's main query.
+- An atomic claim. The dispatcher moves a task from `Open` to `Running` in one transaction.
+- `discovered_from`. A sprout that finds more work files it as a new task. Here the new task starts as `Proposed` and waits for the gardener to accept it.
+- Prompt text kept apart from untrusted results, described above.
+- Later, compaction. The gardener rewrites old journal entries into a summary when the journal grows long.
+
+Left out:
+
+- Dolt, git sync, and JSONL export as storage. Backups are SQLite's `.backup` command.
+- Hash ids, explained in the data shape.
+- Epics, many issue types, and labels. A goal groups tasks. Add a priority field when a queue first needs one.
+- A CLI as the main interface, and files written into repos (`AGENTS.md`, hooks).
+
+## Persistence
+
+Tendril keeps every goal, task, comment, event, and run in one SQLite file, `/var/lib/tendril/tendril.db`, opened in WAL mode. The `tendril` process is the only one that opens it. Agents and the UI go through Tendril's API, so nothing else needs a database client.
+
+SQLite is enough because one host and one process write to it. Postgres would add a server to run, back up, and upgrade, and it would buy concurrent writers that Tendril does not have. Move to Postgres only if Tendril has to run on more than one host.
+
+- **Schema changes.** `sqlx` migrations in `migrations/`. `tendril serve` applies them at start, before it serves a request.
+- **Source of truth.** The tables hold current state. The `events` table is an append-only log next to them, and Tendril writes both in the same transaction. Rebuilding state from events is not a goal.
+- **Agent state stays in Trellis.** Tendril stores agent names and run ids, and asks `trellis status --json` for whether a container exists. It never keeps its own copy of what Trellis knows.
+- **Backups.** A systemd timer runs `sqlite3 tendril.db ".backup ..."` nightly. Copying the backup off the host is the operator's choice, as with Trellis state.
+
+## How it runs
+
+```
+operator ── browser ──► tendril (host service, Rust)
+                          │  SQLite: goals, tasks, events, runs
+                          │  dispatcher, wake scheduler, MCP server, web UI
+                          │
+                          ├── sudo ──► trellis --as <gardener> spawn | run | destroy | status --json
+                          │
+agents ── gateway :3000 ──┘  MCP tools: tasks, comments, journal (caller's name set by the gateway)
+```
+
+Tendril is a host service under its own system user, like the Trellis broker. It reaches Trellis in two ways.
+
+1. **Tendril drives agents through the `trellis` command**, always with `--as <agent>`. When a gardener's task goes to a sprout, Tendril runs `trellis --as <gardener> spawn <profile> <name>`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. A task the operator files by hand runs as the operator.
+2. **Agents reach Tendril through the gateway**, as a second MCP target next to the broker. The gateway sets the caller's name in a header, as it already does for the broker. Tendril trusts no other identity. A gardener may edit only its own goal's tasks. A sprout may comment on its task, ask a question, or propose a task.
+
+### The two loops
+
+**The dispatcher** runs ready tasks. For each one it spawns a sprout with the task's profile, sends the repo in, runs it with the brief on stdin, and records the result. A sprout with a git grant pushes a branch, so the task moves to `Review`. A sprout without one finishes with `Done` or `Failed` and its report as a comment. Then the dispatcher destroys the sprout. Each step is keyed by task and run, so a restart in the middle resumes or cleans up and does not start a second sprout.
+
+**The wake scheduler** runs gardeners. These events wake a goal's gardener:
+
+- a task under the goal changes state
+- a question for the gardener
+- an operator comment on the goal
+- the goal's `schedule`
+
+A goal has at most one gardener run at a time. Events that arrive during a run go into the next run's digest. Each wake is keyed by goal and the last event seq it covers, so a crash or a retry never runs the same digest twice. The gardener's input is its charter, its journal, the goal's task list, and the digest. It acts through the MCP tools and exits.
+
+Chat with a gardener is comments on its goal. You write a comment, the gardener wakes, and its reply is a comment. The "chief of staff" in Trellis's `DREAM.md` is a gardener whose goal is "keep the other goals moving."
+
+## What Trellis gains
+
+You said Trellis can change in whatever way helps. These are the changes Tendril needs, smallest first.
+
+1. **Tendril as a second MCP target on the gateway.** The gateway's MCP listener on `:3000` already combines targets into one MCP server for agents, and the broker is its only target today. Tendril becomes a second target next to it, with the same `x-trellis-agent` header and a `mcp.tool.target == "tendril"` allow rule. Agents see one MCP server, Trellis's, with the broker's tools and Tendril's tools side by side. Tendril listens on the host's `tr-mcp` address on its own port, as the broker does on 3100.
+2. **A sudoers entry for the Tendril user** to run the agent-facing `trellis` subcommands with `--as`, the same entry the broker has.
+3. **Tags at spawn** (`--tag goal=G-12`). ADR 0032 plans these as labels. The operator chose the name tags, which also keeps them apart from the Docker labels Trellis already sets (`trellis.role`, `trellis.profile`). Tendril uses them to add up cost per goal from the gateway's log.
+4. **Streamed run output**, such as `trellis run --json` that writes one JSON line per agent event. The UI shows a sprout's transcript live from it. `TODO`: check what pi and Claude Code print in non-interactive mode, because that decides what Trellis can parse.
+5. **A gardener container kept between runs.** Destroying an owner destroys what it owns (ADR 0032), so a gardener must not be destroyed while its sprouts run. The simplest fix is to stop it between runs and not destroy it. ADR 0018 (persistent home) is not needed, because the journal holds the gardener's memory.
+
+Trellis can also drop two planned items. The mailbox and the message triggers from ADR 0032 are covered by comments and wakes in Tendril. I recommend Trellis waits to build them until something other than Tendril needs them.
+
+## Stack
+
+**Backend in Rust.** The domain is a pair of state machines plus a dispatcher. Rust enums make illegal states fail to compile, and `match` must handle every variant. The cost is compile time and slower iteration on glue code. agentgateway, which Trellis already runs, is also Rust.
+
+| Need | Crate |
+|---|---|
+| HTTP, SSE for the live feed | `axum`, `tokio` |
+| SQLite, with queries checked at build time | `sqlx` |
+| MCP server | `rmcp`, the official Rust SDK |
+| TypeScript types from the Rust types | `ts-rs` |
+| Frontend files inside the one binary | `rust-embed` |
+| Logs | `tracing` |
+
+One binary, `tendril serve`, holds the server, the dispatcher, the wake scheduler, and the UI. It listens on `127.0.0.1` only.
+
+You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. Tendril has no login page. `tailscale serve` adds a `Tailscale-User-Login` header to each request, and Tendril accepts a request only when that header names an allowed login. Tendril trusts the header because it listens on loopback alone, where only `tailscale serve` can reach it. `TODO`: confirm that `tailscale serve` on the host's pinned Tailscale version sets the header, and strips one sent by the client.
+
+### Frontend
+
+React with Vite and TypeScript (operator, 2026-12-20). SvelteKit and Leptos were the other options.
+
+| Need | Library |
+|---|---|
+| Server data and the live feed | TanStack Query, updated from an `EventSource` on the SSE endpoint |
+| Routes | TanStack Router |
+| Task graph | React Flow (`@xyflow/react`) |
+| Types shared with the backend | generated by `ts-rs` into `web/src/api/`, never written by hand |
+
+`vite build` writes `web/dist/`, and `rust-embed` puts it in the binary. In development, the Vite dev server proxies `/api` to `tendril serve`.
+
+## The web UI, first version
+
+The main loop is short. You write a goal. The gardener plans tasks. Sprouts do them. You review and steer. Every screen serves that loop.
+
+- **Inbox.** Questions for you, tasks in `Review`, and failed tasks. This is the home screen, because it is where your attention is needed.
+- **Goals.** Each goal with its state, its gardener, open and running task counts, and cost so far.
+- **Goal page.** The charter, the journal, the task graph, and the comment thread, which is the chat with the gardener.
+- **Task page.** The brief, the live transcript while it runs, the branch and the PR, the report, and the comments.
+
+Kanban, cost charts, and editing grants wait until the loop works end to end.
+
+## Build order
+
+Each phase ends in a check you can run.
+
+1. **Tracker core.** Types, SQLite schema and its first migration, both state machines, the ready query, and the HTTP API. Check: tests drive the API through a goal with three tasks, one blocking the others, and assert the ready set at each step.
+2. **Read-only UI with a live feed.** Inbox, goals, goal page, task page. Check: a change made through the API appears in an open browser without a reload.
+3. **Agents reach Tendril.** The MCP server and Trellis changes 1 and 2. Check: a pi agent on the host lists its task and posts a comment, and the comment shows the agent's name, which came from the gateway.
+4. **The dispatcher.** Trellis changes 3 and 4. Check: an operator-filed task runs on the host from `Open` to `Review`, with a branch on GitHub and a live transcript in the UI. Restarting Tendril during the run leaves one sprout and not two.
+5. **Gardeners.** Wakes, the journal, and chat. Trellis change 5. Check: a goal with the charter "add a `--version` flag to Trellis" produces tasks, runs them, and answers a comment.
+6. **Review and the inbox actions.** Approve, reject with a comment, and answer a question from the UI.
+
+## Decisions for the operator
+
+The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. Item 4 waits on an investigation of what pi and Claude Code can stream.
