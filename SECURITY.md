@@ -143,8 +143,10 @@ Each holds while the trusted components above hold, unless it says otherwise.
 21. **Agent work comes back as data, never as a repo.** `bin/agent-fetch` verifies and `fsck`s a bundle in a
     scratch repo, then fetches it into quarantine refs (`refs/agents/<agent>/*`), never `refs/heads`
     (ADR 0020). Built.
-22. **Nothing merges into the operator's `main` without passing checks and review,** and nothing is pushed
-    anywhere (ADR 0030). Built (orchestration, outside agentplane, ADR 0028).
+22. **Nothing merges into `main` without passing checks and review** (ADR 0030, 0032). Built: the
+    `orchestrate` skill merges only the commit its reviewer approved, through a pull request, once the
+    required `tests` check passes. The `main` ruleset requires the check. See the `merge` grant below
+    for what the review is worth.
 23. **Archives and bundles are unpacked inside the agent's own sandbox,** never by the host as
     `agentplane` (ADR 0013, 0020). Built.
 

@@ -5,7 +5,7 @@ None of it has run on the host yet. These checks come from the lanes' reports, m
 Each section depends on the ones before it. Stop at the first failure.
 
 ## 1. Before installing
-- From the repo, on main: `tests/run.sh --all --strict`.
+- From the repo, on main: `tests/run.sh --strict`.
 - Add to `site/site.env`:
   - `MAX_AGENTS=6`
   - `GITHUB_REPOS="agentplane=RohanM/agentplane"`

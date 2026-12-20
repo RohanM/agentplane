@@ -372,7 +372,7 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
 - **The required check:** an Actions workflow running `tests/run.sh`, installing shellcheck, python3-yaml
   and the agentgateway binary pinned in `versions.env`.
   Built: `.github/workflows/checks.yml`, the job (status check) named `tests`, which the ruleset requires.
-  It runs `tests/run.sh --all --strict` (ADR 0022) on every pull request and push to `main`.
+  It runs `tests/run.sh --strict` (ADR 0022, 0037) on every pull request and push to `main`.
 - **Site config:** `GITHUB_REPOS="agentplane=RohanM/agentplane"` (short name used in grants = owner/repo),
   `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`. Only `agentplane` to start.
 - **ADR 0030's accepted risk moves further:** an agent-reviewed, CI-checked commit reaches `main` on GitHub
@@ -562,8 +562,8 @@ winning where they differ.
     keywords do nothing on GitHub, plus fixed facts and the reviewer's note.
   - **Time:** the implementer gets 2 hours, the reviewer 1, the merge 30 minutes of checks. Past that, the
     child is destroyed or the pull request left open.
-- **`orchestration/`** stays, as ADR 0028's operator-run version, until the skill has run on the host; its
-  README points at the skill.
+- **`orchestration/`** stayed, as ADR 0028's operator-run version, until the skill had run on the host.
+  ADR 0037 removed it, and the `bd` tracker, after the skill merged PRs #1 and #3.
 - **Not yet run on the host** (`TODO`): everything above in a container: `pi mcp list` in pi-lead under
   runsc; Claude Code's tool-call limit through the bridge for `wait-job` (10 minutes a call); `gh` and
   the gateway's git config in a container (step 4 built them; `land` is checked through the gateway

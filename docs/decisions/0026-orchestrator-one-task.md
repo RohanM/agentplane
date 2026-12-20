@@ -1,6 +1,6 @@
 # 0026: An orchestrator for one task (`orchestration/bin/orchestrate`), and `agentctl run --in <repo>`
 
-Date: 2026-12-14 · Status: accepted.
+Date: 2026-12-14 · Status: superseded by 0037 (`orchestration/` is removed; ADR 0032's `orchestrate` skill replaces it).
 Step 6 of the [self-hosting MVP](../plans/self-hosting-mvp.md). **Amended by 0028:** it moved to `orchestration/`, and asks agentctl for status. **Amended by 0030:** after a successful run, an
 Opus reviewer agent reviews and fixes the work, and approved work with passing checks is merged into `main`
 (fast-forward, no push) and the issue closed; anything else waits for the operator as below. The operator

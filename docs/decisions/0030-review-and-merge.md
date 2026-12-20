@@ -1,6 +1,6 @@
 # 0030: Review by an Opus agent, then merge into `main` without the operator
 
-Date: 2026-12-14 · Status: accepted. Step 7 of the [self-hosting MVP](../plans/self-hosting-mvp.md). **Amends 0026** (what happens after a
+Date: 2026-12-14 · Status: accepted. **Amended by 0037:** `orchestration/` is removed; the `orchestrate` skill keeps the verdict. Step 7 of the [self-hosting MVP](../plans/self-hosting-mvp.md). **Amends 0026** (what happens after a
 successful run) and uses 0029 (`agentctl notify`). Leaves 0025's notes rule to its own amendment: results go
 in comments; only the reviewer's note goes into notes (below).
 

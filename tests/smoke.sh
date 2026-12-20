@@ -443,7 +443,7 @@ t_host() {
   # What the clone would change in /opt (contents only): a note, since this tests what is installed.
   local diff
   diff=$(rsync -rnc --delete --out-format='%n' --exclude .git --exclude site --exclude /tmp --exclude __pycache__ \
-           --exclude /tests --exclude /.claude --exclude /orchestration "$REPO_DIR/" "$AP_OPT/" 2>/dev/null | grep -v '/$' || true)
+           --exclude /tests --exclude /.claude "$REPO_DIR/" "$AP_OPT/" 2>/dev/null | grep -v '/$' || true)
   [[ -z "$diff" ]] || note "this clone differs from /opt/agentplane in $(grep -c . <<<"$diff") file(s): the tests check what is installed"
   if killed; then
     skip "kill switch is set (since $(sed -n 's/^killed_at=//p' "$KILL_MARKER" | head -1)): gateway and agents expected down"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the unittest suites in tests/test_*.py and orchestration/tests/test_*.py in parallel, one test per job (ADR 0022).
+"""Run the unittest suites in tests/test_*.py in parallel, one test per job (ADR 0022).
 
   python3 tests/runner.py [-v] [-j N] [--strict] [PATTERN...]   PATTERN: substring of a test id, e.g. agentctl.Spawn
     -j N       N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
@@ -8,8 +8,8 @@
 Prints one line per test class (its time is the sum of its tests'), then the failures in full. Exits 1 if anything failed or nothing ran.
 Longest first: each test's time is kept in tmp/test-cache/durations.json (gitignored), and the slowest start
 first, so a long test doesn't start last and leave the other workers idle. Tests with no time recorded
-(a new test, or a fresh checkout) start before them, last file first (the orchestrator's tests, the slowest,
-are in the last files). The order changes only when tests run, never what they check.
+(a new test, or a fresh checkout) start before them, last file first. The order changes only when tests
+run, never what they check.
 """
 import io
 import json
@@ -22,10 +22,7 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 DURATIONS = TESTS.parent / "tmp" / "test-cache" / "durations.json"
-# agentplane's tests, then orchestration's (ADR 0028), which use the same support module and stubs.
-TEST_DIRS = [TESTS, TESTS.parent / "orchestration" / "tests"]
-for d in reversed(TEST_DIRS):
-    sys.path.insert(0, str(d))
+sys.path.insert(0, str(TESTS))
 
 
 def test_ids():
@@ -39,7 +36,7 @@ def test_ids():
                 walk(t)
             else:
                 out.append((f"{type(t).__module__}.{type(t).__qualname__}", t.id()))
-    for f in [f for d in TEST_DIRS for f in sorted(d.glob("test_*.py"))]:
+    for f in sorted(TESTS.glob("test_*.py")):
         walk(loader.loadTestsFromName(f.stem))
     return out
 

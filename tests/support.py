@@ -21,9 +21,9 @@ PROFILES = REPO / "profiles"
 STUB_PATH = f"{STUBS}:/usr/bin:/bin"
 # Scratch space for files nothing is run from: AP_TEST_DATA_TMPDIR, else TMPDIR. In an agent's container
 # /tmp is a noexec tmpfs, so tests/run.sh points TMPDIR at tmp/scratch on the (slower) workspace disk and
-# leaves /tmp here: the busiest directories (agentctl's state and the stub call logs, the tracker's
-# database, which fsyncs) go to memory, while copies of scripts that get run stay in TMPDIR. Never put a
-# script or hook in a data directory, also not one a test checks is NOT run: noexec would make that pass.
+# leaves /tmp here: the busiest directories (agentctl's state and the stub call logs) go to memory, while
+# copies of scripts that get run stay in TMPDIR. Never put a script or hook in a data directory, also not
+# one a test checks is NOT run: noexec would make that pass.
 DATA_TMPDIR = os.environ.get("AP_TEST_DATA_TMPDIR") or None
 
 

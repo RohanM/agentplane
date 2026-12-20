@@ -3,16 +3,11 @@
 # systemctl stub's state; `tee FILE` saves its stdin to $STUB_STATE/tee.stdin. With STUB_SUDO_STDOUT set
 # (a file), it prints that file and exits ${STUB_SUDO_RC:-0}: what `sudo -u agentplane agentctl ...` printed.
 # Flag fail-enable-once-UNIT (a file in $STUB_STATE): the next enable of UNIT fails.
-# With STUB_AGENTCTL set, agentctl calls run that fake instead (below).
 # shellcheck source=SCRIPTDIR/_log.sh
 source "${0%/*}/_log.sh"   # not $(dirname): no process per call
 stub_log sudo "$@"
 args=("$@")
 [[ "${args[0]:-}" == -n ]] && args=("${args[@]:1}")
-# With STUB_AGENTCTL set (orchestrate's tests, ADR 0028): `sudo [-n] -u agentplane agentctl ARGS` runs that fake.
-if [[ -n "${STUB_AGENTCTL:-}" && "${args[*]:0:3}" == "-u agentplane agentctl" ]]; then
-  exec "$STUB_AGENTCTL" "${args[@]:3}"
-fi
 [[ -d "$STUB_STATE/units" ]] || mkdir -p "$STUB_STATE/units"
 case "${args[0]:-}" in
   /usr/bin/systemctl)

@@ -1010,7 +1010,7 @@ class Workspace(AgentctlCase):
 
 
 class Status(AgentctlCase):
-    """status --json: the machine-readable contract orchestration relies on (ADR 0028)."""
+    """status --json: the machine-readable contract the broker relies on (ADR 0028, 0032)."""
 
     def setUp(self):
         super().setUp()
@@ -1040,7 +1040,7 @@ class Status(AgentctlCase):
         self.assertEqual((agents["zz"]["kind"], agents["zz"]["state"]), ("zeroclaw", "stopped"))
         self.assertEqual((agents["half"]["complete"], agents["half"]["profile"], agents["half"]["state"]),
                          (False, None, "absent"))
-        # the name rule agentctl enforces, as orchestration reads it: the same as bin/agentctl's own
+        # the name rule agentctl enforces, as scripts read it: the same as bin/agentctl's own
         bash_re = re.search(r"^NAME_RE='(.*)'$", (REPO / "lib" / "agentctl" / "common.sh").read_text(), re.M)
         self.assertEqual(s["name_pattern"], bash_re.group(1))
         # read-only: nothing created, started or stopped

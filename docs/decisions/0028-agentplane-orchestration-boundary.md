@@ -1,6 +1,6 @@
 # 0028: The boundary between agentplane and orchestration, and its contract
 
-Date: 2026-12-14 · Status: accepted. Step 6a of the
+Date: 2026-12-14 · Status: accepted. **Amended by 0037:** `orchestration/` is removed; the boundary holds for skills. Step 6a of the
 [self-hosting MVP](../plans/self-hosting-mvp.md). **Amends 0025 and 0026** (paths; how orchestrate asks
 the stack).
 

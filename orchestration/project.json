@@ -1,8 +1,0 @@
-{
-  "repo": "agentplane",
-  "base": "main",
-  "profile": "pi-dev",
-  "prompt": "prompt.md",
-  "checks": "tests/run.sh if it exists, otherwise the checks in docs/sandbox-dev.md",
-  "review_prompt": "review-prompt.md"
-}

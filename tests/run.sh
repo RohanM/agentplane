@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # The agentplane test suite (ADR 0022). Run from anywhere; needs no docker, sudo or network.
-#   tests/run.sh [--all] [--offline] [--strict] [-v] [-j N] [PATTERN...]
-#     --all       also run the tracker tests (real bd, ~55 s) when nothing they cover changed since main
+#   tests/run.sh [--offline] [--strict] [-v] [-j N] [PATTERN...]
 #     --strict    a skipped test fails the run (CI, .github/workflows/checks.yml: a failed download fails)
-#     --offline   don't download the pinned agentgateway, gh, bd, Node and pi (their tests are skipped unless cached)
+#     --offline   don't download the pinned agentgateway, gh, Node and pi (their tests are skipped unless cached)
 #     -v          more output from the unit tests
 #     -j N        run N tests at a time (default: AP_TEST_JOBS, else the number of CPUs, at most 8)
 #     PATTERN     run only the tests whose id contains it (e.g. agentctl.Spawn); shellcheck always runs
 # Steps: shellcheck on every shell script (in the background, reported last); the unittest suites in tests/test_*.py (render.py, agentctl under
-# stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only) and
-# orchestration/tests/test_*.py (orchestrate and the tracker scripts, ADR 0028).
+# stubs, claude-token, and the gateway config under the pinned agentgateway --validate-only).
 # Exits non-zero if anything failed.
 set -euo pipefail
 
@@ -18,16 +16,15 @@ cd "$REPO"
 # shellcheck source=SCRIPTDIR/../versions.env
 source "$REPO/versions.env"
 
-OFFLINE=0 ALL=0 PATTERNS=0
+OFFLINE=0
 args=()
 while (( $# )); do
   case "$1" in
     --offline) OFFLINE=1 ;;
-    --all) ALL=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     -j) args+=("$1" "${2:-}"); shift ;;
     -*) args+=("$1") ;;
-    *) PATTERNS=1; args+=("$1") ;;
+    *) args+=("$1") ;;
   esac
   shift
 done
@@ -235,61 +232,8 @@ else
   note "SKIPPING the tests on the real pi: no verified Node or pi$( (( OFFLINE )) && echo ' (--offline)')"
 fi
 
-# ---------------------------------------------------------------- the pinned bd binary
-# For orchestration/tests/test_orchestrate.py (a real tracker in a scratch directory): $BD_TEST_BIN, else the cache, else a
-# download of the release asset (versions.env BD_*), both checksums checked. Without it those tests skip.
-bd_ok() { [[ -f "$1" ]] && echo "$BD_BIN_SHA256  $1" | sha256sum -c --status - 2>/dev/null; }
-find_bd() {
-  local cached=$CACHE/bd-${BD_VERSION#v} work
-  if [[ -n "${BD_TEST_BIN:-}" ]]; then
-    bd_ok "$BD_TEST_BIN" || { note "BD_TEST_BIN=$BD_TEST_BIN doesn't match versions.env's BD_BIN_SHA256" >&2; return 1; }
-    echo "$BD_TEST_BIN"; return
-  fi
-  if bd_ok "$cached"; then echo "$cached"; return; fi
-  (( OFFLINE )) && return 1
-  command -v curl >/dev/null || { note "curl is missing; can't download bd" >&2; return 1; }
-  note "downloading bd $BD_VERSION (~55 MB, once; cached in tmp/test-cache/)" >&2
-  mkdir -p "$CACHE"
-  work=$(mktemp -d "$CACHE/bd.XXXXXX")
-  if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 600 -o "$work/$BD_ASSET" \
-       "https://github.com/gastownhall/beads/releases/download/$BD_VERSION/$BD_ASSET" \
-     && echo "$BD_SHA256  $work/$BD_ASSET" | sha256sum -c --status - \
-     && tar -xzf "$work/$BD_ASSET" -C "$work" bd && bd_ok "$work/bd"; then
-    chmod 0755 "$work/bd" && mv "$work/bd" "$cached"
-    rm -rf "$work"
-    echo "$cached"
-  else
-    rm -rf "$work"; note "bd download or checksum failed (offline?)" >&2; return 1
-  fi
-}
-# The tracker tests take ~55 s of the suite's ~75 s, almost all of it bd (its embedded Dolt store costs
-# ~0.5 s a call), and orchestration/ is frozen until ADR 0032 retires it. So they run only when asked
-# (--all, a PATTERN, BD_TEST_BIN set) or when something they cover differs from main, committed or not.
-# Without a main to compare with (an agent's clone, say), they run.
-TRACKER_RE='^(orchestration/|tests/(support[.]py|runner[.]py|stubs/)|versions[.]env$)'
-tracker_tests_wanted() {
-  (( ALL || PATTERNS )) || [[ -n "${BD_TEST_BIN:-}" ]] && return 0
-  local base
-  base=$(git -C "$REPO" merge-base HEAD main 2>/dev/null) || return 0
-  # Not grep -q: it would exit at the first match, and git's SIGPIPE would fail the pipeline.
-  { git -C "$REPO" diff --name-only "$base"; git -C "$REPO" ls-files --others --exclude-standard; } \
-    | grep -E "$TRACKER_RE" >/dev/null
-}
-bold "bd $BD_VERSION"
-if ! tracker_tests_wanted; then
-  unset BD_TEST_BIN
-  note "SKIPPING the orchestrator tests that need a tracker: nothing they cover changed since main (--all runs them)"
-elif bd=$(find_bd); then
-  export BD_TEST_BIN=$bd
-  note "using $bd (sha256 ok)"
-else
-  [[ -z "${BD_TEST_BIN:-}" ]] || failed+=(bd-bin)
-  unset BD_TEST_BIN
-  note "SKIPPING the orchestrator tests that need a tracker: no verified bd$( (( OFFLINE )) && echo ' (--offline)')"
-fi
-
 # ---------------------------------------------------------------- unit tests
-bold "unit tests (tests/test_*.py, orchestration/tests/test_*.py)"
+bold "unit tests (tests/test_*.py)"
 if python3 tests/runner.py "${args[@]}"; then :; else failed+=(unit-tests); fi
 
 report_shellcheck
