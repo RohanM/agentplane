@@ -82,6 +82,14 @@ packages (python3 `unittest`, PyYAML, bash, shellcheck, git, coreutils).
   (`.github/workflows/checks.yml`) runs `tests/run.sh --all --strict` on GitHub's `ubuntu-24.04` runner,
   as its non-root user, so a failed download of the pinned binaries, a missing tool or a run as root
   fails the check rather than passing it with tests skipped.
+  Amended 2026-12-20 (where CI's time goes; PR #2's run, 1m34s, 347 tests): job setup, checkout and
+  `apt-get` ~9 s; the pinned downloads ~8 s (no cache on CI; ~4 s of it `npm ci` for pi); the unit tests
+  ~75 s wall, with shellcheck alongside. The runner's per-class times are sums of their tests' and add up
+  to ~300 s across the runner's CPUs: the tracker tests (`test_orchestrate.Orchestrate`, bd start-up)
+  150 s, half of it; agentctl under stubs ~100 s over many classes (`AsAgent` 19 s, `Ownership` 10 s);
+  everything else under 10 s a class (`test_pi_subagents` ~9 s). Retiring `orchestration/` (ADR 0032)
+  takes roughly 35-40 s off the wall time; caching `tmp/test-cache` in the workflow, the ~8 s of
+  downloads. Re-measure from the per-class lines in the job's log.
 
 ## Consequences
 - Run `tests/run.sh` before committing (CLAUDE.md). A dev agent can run it in the sandbox (step 2 of the

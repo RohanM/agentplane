@@ -112,7 +112,7 @@ class StandardSet(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, True)
 
-    def run_pi(self, prompt, tasks=0, subagents=2):
+    def run_pi(self, prompt, tasks=0, subagents=2, stdin=None):
         model = Model(tasks)
         server = serve(model)
         self.addCleanup(server.shutdown)
@@ -125,9 +125,10 @@ class StandardSet(unittest.TestCase):
                "AGENTPLANE_MODEL": "deepseek-v4.1-flash", "AGENTPLANE_SKILLS": "",
                "AGENTPLANE_SUBAGENTS": str(subagents), "AGENTPLANE_SUBAGENTS_DIR": str(REPO / "images/pi/subagents"),
                "AGENTPLANE_PSTACK_DIR": str(REPO / "images/pi/pstack"), "AGENTPLANE_PI_MODULES": str(self.mods)}
-        # stdin closed: in -p mode pi reads piped stdin as the prompt and waits for its end.
-        r = subprocess.run(["agentplane-pi", "-p", "--no-session", prompt], env=env, cwd=agent,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        # In -p mode pi reads piped stdin as the prompt and waits for its end: closed unless given.
+        args = ["agentplane-pi", "-p", "--no-session"] + ([prompt] if prompt else [])
+        r = subprocess.run(args, env=env, cwd=agent, input=stdin, stdin=None if stdin else subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         return r, model
 
@@ -172,6 +173,15 @@ class StandardSet(unittest.TestCase):
         self.assertIn("images/pi/pstack/docs/harness/pi.md, which maps them to pi", first["system"])
         self.assertIn("setup-pstack", first["system"])
         self.assertNotIn("<name>unslop</name>", first["system"])
+
+    def test_a_task_on_stdin_runs_a_skill(self):
+        # agentctl run pipes the task to agentplane-pi --print. pi expands /skill:<name> only when the
+        # name is followed by a space: "/skill:unslop\n..." would reach the model as typed.
+        _, model = self.run_pi(None, stdin="/skill:unslop Work on this issue.\n\n# Issue\n\nTighten it.\n")
+        first = model.calls[0]["user"]
+        self.assertNotIn("/skill:unslop", first)
+        self.assertIn("Work on this issue.", first)
+        self.assertIn("Tighten it.", first)
 
 
 if __name__ == "__main__":
