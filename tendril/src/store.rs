@@ -203,6 +203,7 @@ impl Store {
         let task = fetch_task(&mut *tx, id).await?;
         let kind = cmd.kind();
         let claim = matches!(cmd, TaskCommand::Claim { .. });
+        let accept = matches!(cmd, TaskCommand::Accept);
         let answer = match &cmd {
             TaskCommand::Answer { answer } => Some(String::from(answer.clone())),
             _ => None,
@@ -210,6 +211,9 @@ impl Store {
         let state = apply_task(&task.state, cmd)?;
         if claim && !is_ready(&mut *tx, id).await? {
             return Err(StoreError::NotReady(id));
+        }
+        if accept && let GoalState::Closed { .. } = fetch_goal(&mut *tx, task.goal).await?.state {
+            return Err(StoreError::GoalClosed(task.goal));
         }
         sqlx::query("UPDATE tasks SET state = ? WHERE id = ?")
             .bind(Json(&state))

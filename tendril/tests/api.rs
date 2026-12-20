@@ -204,6 +204,26 @@ async fn a_closed_goal_takes_no_new_tasks_and_a_paused_goal_does() {
 }
 
 #[tokio::test]
+async fn a_closed_goal_accepts_no_proposed_task() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({ "proposed": true })).await;
+    app.post(
+        &format!("/api/goals/{goal}/commands"),
+        json!({ "kind": "Close", "outcome": "Abandoned" }),
+    )
+    .await;
+    let seq = app.last_seq().await;
+
+    assert_eq!(
+        app.command(&task, json!({ "kind": "Accept" })).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(app.events_after(seq).await, Vec::<Value>::new());
+    assert_eq!(app.task_state(&task).await, "Proposed");
+}
+
+#[tokio::test]
 async fn a_blocker_from_another_goal_is_a_bad_request() {
     let app = App::new().await;
     let goal = app.create_goal().await;
