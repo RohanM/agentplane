@@ -204,6 +204,23 @@ async fn a_closed_goal_takes_no_new_tasks_and_a_paused_goal_does() {
 }
 
 #[tokio::test]
+async fn a_blocker_from_another_goal_is_a_bad_request() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let other_goal = app.create_goal().await;
+    let foreign = app.create_task(&other_goal, json!({})).await;
+    let seq = app.last_seq().await;
+
+    let mut body = task_body(&goal);
+    body["blocked_by"] = json!([foreign]);
+    let (status, body) = app.post("/api/tasks", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(app.events_after(seq).await, Vec::<Value>::new());
+    let (_, detail) = app.get(&format!("/api/goals/{goal}")).await;
+    assert_eq!(ids(&detail["tasks"]), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn only_one_of_two_concurrent_claims_wins() {
     let app = App::new().await;
     let goal = app.create_goal().await;

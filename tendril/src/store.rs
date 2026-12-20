@@ -27,6 +27,8 @@ pub enum StoreError {
     NotReady(TaskId),
     #[error("{0} is closed and takes no new tasks")]
     GoalClosed(GoalId),
+    #[error("blocker {blocker} belongs to {goal}, not to the task's goal")]
+    ForeignBlocker { blocker: TaskId, goal: GoalId },
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -137,10 +139,21 @@ impl Store {
         if let GoalState::Closed { .. } = goal.state {
             return Err(StoreError::GoalClosed(goal.id));
         }
-        for &id in new.blocked_by.iter().chain(&new.discovered_from) {
-            if !exists(&mut *tx, ItemRef::Task(id)).await? {
-                return Err(StoreError::UnknownReference(ItemRef::Task(id)));
+        for &blocker in &new.blocked_by {
+            let goal = sqlx::query_scalar("SELECT goal_id FROM tasks WHERE id = ?")
+                .bind(blocker.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(GoalId)
+                .ok_or(StoreError::UnknownReference(ItemRef::Task(blocker)))?;
+            if goal != new.goal {
+                return Err(StoreError::ForeignBlocker { blocker, goal });
             }
+        }
+        if let Some(id) = new.discovered_from
+            && !exists(&mut *tx, ItemRef::Task(id)).await?
+        {
+            return Err(StoreError::UnknownReference(ItemRef::Task(id)));
         }
         let state = if new.proposed {
             TaskState::Proposed

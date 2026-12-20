@@ -39,7 +39,8 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use StoreError as S;
         let status = match &self {
-            ApiError::BadRequest(_) | ApiError::Store(S::UnknownReference(_)) => {
+            ApiError::BadRequest(_)
+            | ApiError::Store(S::UnknownReference(_) | S::ForeignBlocker { .. }) => {
                 StatusCode::BAD_REQUEST
             }
             ApiError::Store(S::NotFound(_)) => StatusCode::NOT_FOUND,
