@@ -147,6 +147,32 @@ async fn ready_set_follows_blockers_through_a_goal() {
 }
 
 #[tokio::test]
+async fn tasks_are_ready_only_while_their_goal_is_active() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(json!({ "goal": goal })).await;
+    let loose = app.create_task(json!({})).await;
+    let commands = format!("/api/goals/{goal}/commands");
+
+    app.post(&commands, json!({ "kind": "Pause" })).await;
+    assert_eq!(app.ready().await, [loose.as_str()]);
+    assert_eq!(
+        app.command(&task, claim("sprout-1")).await,
+        StatusCode::CONFLICT
+    );
+
+    app.post(&commands, json!({ "kind": "Resume" })).await;
+    assert_eq!(app.ready().await, [task.as_str(), loose.as_str()]);
+
+    app.post(
+        &commands,
+        json!({ "kind": "Close", "outcome": "Abandoned" }),
+    )
+    .await;
+    assert_eq!(app.ready().await, [loose.as_str()]);
+}
+
+#[tokio::test]
 async fn only_one_of_two_concurrent_claims_wins() {
     let app = App::new().await;
     let task = app.create_task(json!({})).await;

@@ -34,7 +34,9 @@ CREATE TABLE task_blockers (
 CREATE VIEW ready_tasks AS
 SELECT t.id
 FROM tasks t
+LEFT JOIN goals g ON g.id = t.goal_id
 WHERE t.state_kind = 'Open'
+  AND (t.goal_id IS NULL OR g.state_kind = 'Active')
   AND NOT EXISTS (
     SELECT 1
     FROM task_blockers b
