@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Runs that survive their reader (ADR 0042). trellis runs this in the agent's container, as its own uid, for
+# `trellis run <agent> --json --id <run> [--from <line>]` and `... --id <run> --cancel`:
+#
+#   trellis-run attach RUN FROM AGENT < task   start run RUN if it hasn't started (stdin is its task; otherwise
+#                                              stdin is ignored), then print its log from line FROM and follow
+#                                              it until the run ends. Exit 0: the run ended and pi exited 0.
+#                                              5: it ended otherwise (pi failed, or it was cancelled). 4: it is
+#                                              lost (no runner, no exit record: the container restarted).
+#   trellis-run cancel RUN                     stop a running run (its exit record says cancelled). Exit 0, or
+#                                              1 if there is no such run; a run that already ended is left.
+#
+# Each run is a directory on the state volume, $TRELLIS_RUNS_DIR/RUN:
+#   task.md      the task, written to a temporary file and renamed (the commit point of a start)
+#   events.jsonl a trellis_run line, pi's --mode json lines unchanged, then a trellis_exit line
+#   stderr       pi's stderr
+#   lock, pid    the runner holds an flock on lock while pi runs; pid is the runner's (its process group's)
+#   start.lock   held by attach while it decides whether to start, so two attaches start a run once
+#
+# The runner is started with setsid, so pi belongs to the container, not to the docker exec client, and
+# writes to a file, which never pushes back: a reader that dies or stalls changes nothing. Every line of
+# events.jsonl after the first is untrusted agent output, which this script never parses.
+set -euo pipefail
+
+RUNS=${TRELLIS_RUNS_DIR:-${PI_CODING_AGENT_DIR:-/home/pi/.pi/agent}/trellis/runs}
+RUN_RE='^[0-9a-z]{1,32}$'
+NAME_RE='^[a-z][a-z0-9-]{0,30}$'
+KEEP_DAYS=7
+
+die() { echo "trellis-run: $*" >&2; exit 1; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# held FILE: another process holds an flock on FILE.
+held() { [[ -e "$1" ]] && ! flock -n "$1" true; }
+ended() { [[ -s "$1/events.jsonl" ]] && tail -n 1 "$1/events.jsonl" | grep -q '^{"type":"trellis_exit",'; }
+started() { [[ -s "$1/events.jsonl" ]] && head -n 1 "$1/events.jsonl" | grep -q '^{"type":"trellis_run",'; }
+
+# prune: remove runs untouched for KEEP_DAYS days that aren't running (gardeners keep their containers
+# between runs, so their runs would pile up).
+prune() {
+  local d
+  while IFS= read -r d; do
+    held "$d/lock" || rm -rf -- "$d"
+  done < <(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -mtime +"$KEEP_DAYS")
+}
+
+# runner RUN: run pi on the task, holding the lock, then append the exit record. Started by start.
+runner() {
+  local d=$RUNS/$1 code=0 cancelled=false
+  exec 9>"$d/lock"
+  flock -n 9 || exit 0
+  echo "$$" >"$d/pid"
+  # A handler, not an ignore: pi gets the default disposition (an ignored signal would stay ignored across
+  # exec). cancel signals the whole process group, pi included; the runner outlives it and writes the record.
+  trap ':' TERM
+  trellis-pi --mode json <"$d/task.md" >>"$d/events.jsonl" 2>>"$d/stderr" || code=$?
+  [[ ! -e "$d/cancelled" ]] || cancelled=true
+  printf '{"type":"trellis_exit","code":%d,"cancelled":%s,"finished":"%s"}\n' "$code" "$cancelled" "$(now)" \
+    >>"$d/events.jsonl"
+}
+
+# start RUN AGENT: the task from stdin, the first record, and the runner, detached. Returns once the runner
+# holds its lock, so a follow that comes next sees it running.
+start() {
+  local d=$RUNS/$1 i
+  prune
+  cat >"$d/task.md.tmp"
+  mv -f "$d/task.md.tmp" "$d/task.md"
+  printf '{"type":"trellis_run","format":"pi-json","run":"%s","agent":"%s","started":"%s"}\n' "$1" "$2" "$(now)" \
+    >"$d/events.jsonl"
+  rm -f "$d/pid" "$d/cancelled"
+  setsid -f "$0" _runner "$1" </dev/null >/dev/null 2>&1
+  for (( i = 0; i < 100; i++ )); do
+    [[ -s "$d/pid" ]] && held "$d/lock" && return 0
+    ended "$d" && return 0
+    sleep 0.1
+  done
+  die "run $1: the runner didn't start"
+}
+
+# follow RUN FROM: the log from line FROM; while the run is running, follow it until the runner exits.
+follow() {
+  local d=$RUNS/$1 from=$2 pid
+  if held "$d/lock"; then
+    pid=$(<"$d/pid")
+    tail -n +"$from" -s 0.2 --pid="$pid" -f "$d/events.jsonl"
+  else
+    tail -n +"$from" "$d/events.jsonl"
+  fi
+  if ended "$d"; then
+    tail -n 1 "$d/events.jsonl" | grep -q '^{"type":"trellis_exit","code":0,"cancelled":false,' && return 0
+    return 5
+  fi
+  echo "trellis-run: run $1 is lost: its runner is gone and it has no exit record (did the container restart?)" >&2
+  return 4
+}
+
+attach() {
+  [[ $# -eq 3 ]] || die "usage: trellis-run attach RUN FROM AGENT < task"
+  local run=$1 from=$2 agent=$3 d=$RUNS/$1 fd
+  [[ "$run" =~ $RUN_RE ]] || die "invalid run id: $run"
+  [[ "$from" =~ ^[1-9][0-9]{0,9}$ ]] || die "invalid line: $from"
+  [[ "$agent" =~ $NAME_RE ]] || die "invalid agent name: $agent"
+  mkdir -p "$d"
+  exec {fd}>>"$d/start.lock"
+  flock "$fd"
+  started "$d" || start "$run" "$agent"
+  flock -u "$fd"
+  follow "$run" "$from"
+}
+
+cancel() {
+  [[ $# -eq 1 && "$1" =~ $RUN_RE ]] || die "usage: trellis-run cancel RUN"
+  local d=$RUNS/$1 pid i
+  started "$d" || die "no run $1"
+  held "$d/lock" || return 0
+  : >"$d/cancelled"
+  pid=$(<"$d/pid")
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  for (( i = 0; i < 100; i++ )); do held "$d/lock" || return 0; sleep 0.1; done
+  # pi ignored TERM for 10 s: kill the rest of the group, not the runner, which then writes the record
+  pgrep -g "$pid" | grep -vx "$pid" | xargs -r kill -KILL 2>/dev/null || true
+}
+
+mkdir -p "$RUNS"
+case "${1:-}" in
+  attach)  shift; attach "$@" ;;
+  cancel)  shift; cancel "$@" ;;
+  _runner) [[ $# -eq 2 && "$2" =~ $RUN_RE ]] || die "usage: trellis-run _runner RUN"; runner "$2" ;;
+  *)       die "usage: trellis-run attach RUN FROM AGENT < task | trellis-run cancel RUN" ;;
+esac

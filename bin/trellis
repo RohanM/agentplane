@@ -68,7 +68,10 @@ usage: trellis [--as <agent>] <command> [args]
                                or gateway key (ADR 0040); destroy removes it
   attach <agent>               pi agents: join the agent's tmux session (pi's terminal UI); Ctrl-b d detaches
   run <agent> [--json] [--in <repo>] < task   pi agents: one-shot task from stdin, output to stdout;
-                               --in starts pi in /workspace/<repo> (loads its CLAUDE.md)
+                               --in starts pi in /workspace/<repo> (loads its CLAUDE.md). With --json --id
+                               <run> [--from <line>]: a run that outlives its reader (ADR 0042), started once,
+                               its log printed from <line> and followed; rerun to reattach. Exit 0 done, 5 pi
+                               failed or cancelled, 4 lost. --id <run> --cancel stops it
   push <agent> < files.tgz     unpack a gzipped tar from stdin into the agent's /workspace
   pull <agent> > files.tgz     the agent's /workspace as a gzipped tar on stdout (untrusted: ADR 0013)
   bundle-in <agent> <repo> < repo.bundle    clone a git bundle from stdin into /workspace/<repo>; if that's

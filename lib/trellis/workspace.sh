@@ -18,29 +18,48 @@ cmd_attach() {
 # stdin (data, never arguments); pi saves it as a session, which `attach` can open later (/resume).
 # --in <repo> starts pi in /workspace/<repo> (a validated name, e.g. a repo sent with bundle-in) instead of
 # /workspace: pi loads CLAUDE.md only from its working directory and the ones above it (ADR 0021, 0026).
+# run with --id (ADR 0042): a run that survives its reader. images/pi/trellis-run keeps it on the agent's state
+# volume: started once (stdin is the task of a new run, and ignored otherwise), its log printed from line
+# --from and followed until it ends. The same command reattaches. Exit 0: it ended and pi exited 0. 5: pi
+# failed or it was cancelled. 4: it is lost (its runner is gone with no exit record). --cancel stops it.
+RUN_ID_RE='^[0-9a-z]{1,32}$'
 cmd_run() {
-  local usage="usage: trellis run <agent> [--json] [--in <repo>] < task.md"
-  [[ $# -ge 1 && $# -le 4 ]] || die "$usage"
-  local name=$1 mode=(--print) repo="" wd=()
+  local usage="usage: trellis run <agent> [--json [--id <run> [--from <line>]]] [--in <repo>] < task.md
+       trellis run <agent> --id <run> --cancel"
+  [[ $# -ge 1 && $# -le 8 ]] || die "$usage"
+  local name=$1 mode=(--print) json=0 repo="" wd=() id="" from="" cancel=0
   shift
   while (( $# )); do
     case "$1" in
-      --json) mode=(--mode json) ;;
-      --in)   [[ $# -ge 2 ]] || die "$usage"; repo=$2; shift ;;
-      *)      die "unknown option: $1" ;;
+      --json)   json=1; mode=(--mode json) ;;
+      --in)     [[ $# -ge 2 ]] || die "$usage"; repo=$2; shift ;;
+      --id)     [[ $# -ge 2 ]] || die "$usage"; id=$2; shift ;;
+      --from)   [[ $# -ge 2 ]] || die "$usage"; from=$2; shift ;;
+      --cancel) cancel=1 ;;
+      *)        die "unknown option: $1" ;;
     esac
     shift
   done
   valid_name "$name"; reserved_name "$name"
   [[ -z "$repo" ]] || valid_name "$repo"
+  [[ -z "$id" || "$id" =~ $RUN_ID_RE ]] || die "invalid run id: $id (1 to 32 of 0-9 a-z)"
+  [[ -z "$from" || "$from" =~ ^[1-9][0-9]{0,9}$ ]] || die "invalid --from: $from (a line number, from 1)"
+  [[ -n "$id" || ( -z "$from" && $cancel -eq 0 ) ]] || die "--from and --cancel need --id"$'\n'"$usage"
+  if (( cancel )); then
+    [[ $json -eq 0 && -z "$from" && -z "$repo" ]] || die "$usage"
+  else
+    [[ -z "$id" || $json -eq 1 ]] || die "--id needs --json"$'\n'"$usage"
+  fi
   [[ "$(agent_kind "$name")" == pi ]] || die "run works only for pi agents ($name isn't one)"
-  [[ ! -t 0 ]] || die "give the task on stdin: trellis run $name < task.md"
+  (( cancel )) || [[ ! -t 0 ]] || die "give the task on stdin: trellis run $name < task.md"
   [[ "$(docker inspect -f '{{.State.Running}}' "pi-$name" 2>/dev/null)" == true ]] || die "pi-$name isn't running"
+  if (( cancel )); then exec docker exec "pi-$name" trellis-run cancel "$id" </dev/null; fi
   if [[ -n "$repo" ]]; then
     docker exec "pi-$name" test -d "/workspace/$repo" </dev/null \
       || die "pi-$name has no /workspace/$repo (send it first: trellis bundle-in $name $repo)"
     wd=(-w "/workspace/$repo")
   fi
+  [[ -z "$id" ]] || exec docker exec -i "${wd[@]}" "pi-$name" trellis-run attach "$id" "${from:-1}" "$name"
   exec docker exec -i "${wd[@]}" "pi-$name" trellis-pi "${mode[@]}"
 }
 

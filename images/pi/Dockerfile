@@ -72,7 +72,7 @@ COPY subagents /opt/trellis/subagents
 COPY subagent.patch /tmp/subagent.patch
 RUN git -C /opt/pi/node_modules/@earendil-works/pi-coding-agent/examples/extensions/subagent apply -p1 /tmp/subagent.patch \
  && rm /tmp/subagent.patch
-COPY --chmod=0755 trellis-pi pi-session pi-loop agw-validate /usr/local/bin/
+COPY --chmod=0755 trellis-pi trellis-run pi-session pi-loop agw-validate /usr/local/bin/
 RUN useradd --uid 10001 --create-home --home-dir /home/pi --shell /bin/bash pi \
  && mkdir -p /workspace && chown pi:pi /workspace
 # PI_OFFLINE: no startup calls to pi.dev (version check, model catalog refresh). The rootfs is
