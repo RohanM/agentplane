@@ -83,6 +83,14 @@ macro_rules! name_type {
             }
         }
 
+        impl FromStr for $name {
+            type Err = InvalidName;
+
+            fn from_str(s: &str) -> Result<Self, InvalidName> {
+                Self::try_from(s.to_owned())
+            }
+        }
+
         impl From<$name> for String {
             fn from(name: $name) -> String {
                 name.0
@@ -274,7 +282,7 @@ impl FromStr for Actor {
             "tendril" => Ok(Actor::Tendril),
             _ => s
                 .strip_prefix("agent:")
-                .and_then(|name| AgentName::try_from(name.to_owned()).ok())
+                .and_then(|name| name.parse().ok())
                 .map(Actor::Agent)
                 .ok_or_else(|| InvalidActor(s.to_owned())),
         }

@@ -1,0 +1,398 @@
+use std::path::Path;
+use std::str::FromStr;
+
+use jiff::Timestamp;
+use serde::Serialize;
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteConnection, SqliteExecutor, SqliteJournalMode, SqlitePool,
+    SqliteRow,
+};
+use sqlx::types::Json;
+use sqlx::{FromRow, Row, Sqlite, Transaction};
+
+use crate::domain::{
+    Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalState, ItemRef, NewGoal, NewTask, Task,
+    TaskCommand, TaskId, TaskState, TransitionError, apply_goal, apply_task,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("{0} not found")]
+    NotFound(ItemRef),
+    #[error("{0} does not exist")]
+    UnknownReference(ItemRef),
+    #[error(transparent)]
+    Transition(#[from] TransitionError),
+    #[error("{0} has a blocker that is not Done")]
+    NotReady(TaskId),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    Migrate(#[from] sqlx::migrate::MigrateError),
+}
+
+pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+
+#[derive(Clone)]
+pub struct Store {
+    pool: SqlitePool,
+}
+
+macro_rules! select_tasks {
+    ($tail:literal) => {
+        concat!(
+            "SELECT t.*, (SELECT json_group_array(blocker_id) FROM ",
+            "(SELECT blocker_id FROM task_blockers WHERE task_id = t.id ORDER BY blocker_id)) ",
+            "AS blocked_by FROM tasks t ",
+            $tail
+        )
+    };
+}
+
+impl Store {
+    pub async fn open(path: &Path) -> Result<Store> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true);
+        let pool = SqlitePool::connect_with(options).await?;
+        sqlx::migrate!().run(&pool).await?;
+        Ok(Store { pool })
+    }
+
+    /// Every write takes SQLite's write lock at BEGIN. A claim's readiness
+    /// check and its update then run with no other writer in between, and a
+    /// transaction never fails halfway through upgrading a read lock.
+    async fn begin(&self) -> Result<Transaction<'static, Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    pub async fn create_goal(&self, actor: &Actor, new: NewGoal) -> Result<Goal> {
+        let mut tx = self.begin().await?;
+        let id = sqlx::query_scalar(
+            "INSERT INTO goals (title, charter, gardener_profile, schedule, state) \
+             VALUES (?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(&new.title)
+        .bind(&new.charter)
+        .bind(new.gardener_profile.as_str())
+        .bind(&new.schedule)
+        .bind(Json(GoalState::Active))
+        .fetch_one(&mut *tx)
+        .await?;
+        let goal = fetch_goal(&mut *tx, GoalId(id)).await?;
+        record(&mut tx, actor, ItemRef::Goal(goal.id), "Created", &goal).await?;
+        tx.commit().await?;
+        Ok(goal)
+    }
+
+    pub async fn goals(&self) -> Result<Vec<Goal>> {
+        Ok(sqlx::query_as("SELECT * FROM goals ORDER BY id")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn goal(&self, id: GoalId) -> Result<Goal> {
+        fetch_goal(&self.pool, id).await
+    }
+
+    pub async fn goal_tasks(&self, id: GoalId) -> Result<Vec<Task>> {
+        Ok(
+            sqlx::query_as(select_tasks!("WHERE t.goal_id = ? ORDER BY t.id"))
+                .bind(id.0)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn apply_goal_command(
+        &self,
+        actor: &Actor,
+        id: GoalId,
+        cmd: GoalCommand,
+    ) -> Result<Goal> {
+        let mut tx = self.begin().await?;
+        let goal = fetch_goal(&mut *tx, id).await?;
+        let kind = cmd.kind();
+        let state = apply_goal(&goal.state, cmd)?;
+        sqlx::query("UPDATE goals SET state = ? WHERE id = ?")
+            .bind(Json(&state))
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        record(&mut tx, actor, ItemRef::Goal(id), kind, &state).await?;
+        tx.commit().await?;
+        Ok(Goal { state, ..goal })
+    }
+
+    pub async fn create_task(&self, actor: &Actor, new: NewTask) -> Result<Task> {
+        let mut tx = self.begin().await?;
+        let tasks = new.blocked_by.iter().chain(&new.discovered_from);
+        let references = new
+            .goal
+            .map(ItemRef::Goal)
+            .into_iter()
+            .chain(tasks.map(|&id| ItemRef::Task(id)));
+        for item in references {
+            if !exists(&mut *tx, item).await? {
+                return Err(StoreError::UnknownReference(item));
+            }
+        }
+        let state = if new.proposed {
+            TaskState::Proposed
+        } else {
+            TaskState::Open
+        };
+        let id = sqlx::query_scalar(
+            "INSERT INTO tasks (goal_id, title, brief, profile, repo, discovered_from, state) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(new.goal.map(|g| g.0))
+        .bind(&new.title)
+        .bind(&new.brief)
+        .bind(new.profile.as_str())
+        .bind(new.repo.as_ref().map(|r| r.as_str()))
+        .bind(new.discovered_from.map(|t| t.0))
+        .bind(Json(state))
+        .fetch_one(&mut *tx)
+        .await?;
+        // Blockers are written only here, when the task is created, and each
+        // one names a task that already exists. Every edge points at an older
+        // task, so the blocker graph cannot contain a cycle.
+        for blocker in &new.blocked_by {
+            sqlx::query("INSERT OR IGNORE INTO task_blockers (task_id, blocker_id) VALUES (?, ?)")
+                .bind(id)
+                .bind(blocker.0)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let task = fetch_task(&mut *tx, TaskId(id)).await?;
+        record(&mut tx, actor, ItemRef::Task(task.id), "Created", &task).await?;
+        tx.commit().await?;
+        Ok(task)
+    }
+
+    pub async fn task(&self, id: TaskId) -> Result<Task> {
+        fetch_task(&self.pool, id).await
+    }
+
+    pub async fn apply_task_command(
+        &self,
+        actor: &Actor,
+        id: TaskId,
+        cmd: TaskCommand,
+    ) -> Result<Task> {
+        let mut tx = self.begin().await?;
+        let task = fetch_task(&mut *tx, id).await?;
+        let kind = cmd.kind();
+        let claim = matches!(cmd, TaskCommand::Claim { .. });
+        let state = apply_task(&task.state, cmd)?;
+        if claim && !is_ready(&mut *tx, id).await? {
+            return Err(StoreError::NotReady(id));
+        }
+        sqlx::query("UPDATE tasks SET state = ? WHERE id = ?")
+            .bind(Json(&state))
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        record(&mut tx, actor, ItemRef::Task(id), kind, &state).await?;
+        tx.commit().await?;
+        Ok(Task { state, ..task })
+    }
+
+    pub async fn ready(&self) -> Result<Vec<Task>> {
+        Ok(sqlx::query_as(select_tasks!(
+            "WHERE t.id IN (SELECT id FROM ready_tasks) ORDER BY t.id"
+        ))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn add_comment(&self, actor: &Actor, item: ItemRef, body: String) -> Result<Comment> {
+        let mut tx = self.begin().await?;
+        if !exists(&mut *tx, item).await? {
+            return Err(StoreError::NotFound(item));
+        }
+        let at = Timestamp::now();
+        let id = sqlx::query_scalar(
+            "INSERT INTO comments (item, actor, body, at) VALUES (?, ?, ?, ?) RETURNING id",
+        )
+        .bind(item.to_string())
+        .bind(actor.to_string())
+        .bind(&body)
+        .bind(at.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        let comment = Comment {
+            id,
+            item,
+            actor: actor.clone(),
+            body,
+            at,
+        };
+        record(&mut tx, actor, item, "Commented", &comment).await?;
+        tx.commit().await?;
+        Ok(comment)
+    }
+
+    pub async fn comments(&self, item: ItemRef) -> Result<Vec<Comment>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM comments WHERE item = ? ORDER BY id")
+                .bind(item.to_string())
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn events_after(&self, seq: i64) -> Result<Vec<Event>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM events WHERE seq > ? ORDER BY seq")
+                .bind(seq)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+}
+
+async fn fetch_goal(db: impl SqliteExecutor<'_>, id: GoalId) -> Result<Goal> {
+    sqlx::query_as("SELECT * FROM goals WHERE id = ?")
+        .bind(id.0)
+        .fetch_optional(db)
+        .await?
+        .ok_or(StoreError::NotFound(ItemRef::Goal(id)))
+}
+
+async fn fetch_task(db: impl SqliteExecutor<'_>, id: TaskId) -> Result<Task> {
+    sqlx::query_as(select_tasks!("WHERE t.id = ?"))
+        .bind(id.0)
+        .fetch_optional(db)
+        .await?
+        .ok_or(StoreError::NotFound(ItemRef::Task(id)))
+}
+
+async fn exists(db: impl SqliteExecutor<'_>, item: ItemRef) -> Result<bool> {
+    let query = match item {
+        ItemRef::Goal(id) => {
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goals WHERE id = ?)").bind(id.0)
+        }
+        ItemRef::Task(id) => {
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?)").bind(id.0)
+        }
+    };
+    Ok(query.fetch_one(db).await?)
+}
+
+async fn is_ready(db: impl SqliteExecutor<'_>, id: TaskId) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ready_tasks WHERE id = ?)")
+            .bind(id.0)
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+async fn record(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    item: ItemRef,
+    kind: &str,
+    data: &impl Serialize,
+) -> Result<()> {
+    sqlx::query("INSERT INTO events (at, actor, item, kind, data) VALUES (?, ?, ?, ?, ?)")
+        .bind(Timestamp::now().to_string())
+        .bind(actor.to_string())
+        .bind(item.to_string())
+        .bind(kind)
+        .bind(Json(data))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+fn parse<T>(row: &SqliteRow, column: &str) -> sqlx::Result<T>
+where
+    T: FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    let text: String = row.try_get(column)?;
+    decoded(column, text.parse())
+}
+
+fn parse_opt<T>(row: &SqliteRow, column: &str) -> sqlx::Result<Option<T>>
+where
+    T: FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    let text: Option<String> = row.try_get(column)?;
+    decoded(column, text.map(|t| t.parse()).transpose())
+}
+
+fn decoded<T, E>(column: &str, parsed: Result<T, E>) -> sqlx::Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    parsed.map_err(|e| sqlx::Error::ColumnDecode {
+        index: column.to_owned(),
+        source: Box::new(e),
+    })
+}
+
+impl FromRow<'_, SqliteRow> for Goal {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<Goal> {
+        Ok(Goal {
+            id: GoalId(row.try_get("id")?),
+            title: row.try_get("title")?,
+            charter: row.try_get("charter")?,
+            journal: row.try_get("journal")?,
+            gardener_profile: parse(row, "gardener_profile")?,
+            gardener: parse_opt(row, "gardener")?,
+            schedule: row.try_get("schedule")?,
+            state: row.try_get::<Json<GoalState>, _>("state")?.0,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for Task {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<Task> {
+        let blocked_by: Json<Vec<i64>> = row.try_get("blocked_by")?;
+        Ok(Task {
+            id: TaskId(row.try_get("id")?),
+            goal: row.try_get::<Option<i64>, _>("goal_id")?.map(GoalId),
+            title: row.try_get("title")?,
+            brief: row.try_get("brief")?,
+            profile: parse(row, "profile")?,
+            repo: parse_opt(row, "repo")?,
+            blocked_by: blocked_by.0.into_iter().map(TaskId).collect(),
+            discovered_from: row
+                .try_get::<Option<i64>, _>("discovered_from")?
+                .map(TaskId),
+            state: row.try_get::<Json<TaskState>, _>("state")?.0,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for Comment {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<Comment> {
+        Ok(Comment {
+            id: row.try_get("id")?,
+            item: parse(row, "item")?,
+            actor: parse(row, "actor")?,
+            body: row.try_get("body")?,
+            at: parse(row, "at")?,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for Event {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<Event> {
+        Ok(Event {
+            seq: row.try_get("seq")?,
+            at: parse(row, "at")?,
+            actor: parse(row, "actor")?,
+            item: parse(row, "item")?,
+            kind: row.try_get("kind")?,
+            data: row.try_get::<Json<serde_json::Value>, _>("data")?.0,
+        })
+    }
+}
