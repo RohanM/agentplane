@@ -583,3 +583,7 @@ winning where they differ.
 - **Git over the gateway:** built (step 4 above). Checked natively, and against github.com itself with a
   fake token. `TODO`: the same under `runsc`, and with the App's real token (host checks).
 - ~~**GitHub credential**~~: a GitHub App (operator, 2026-12-19; above).
+- **Messages and triggers (step 6): waiting.** Tendril (ADR 0039) covers them with comments on goals and tasks
+  and with its own wakes. The operator agreed (2026-12-20) that trellis builds the mailbox and triggers only
+  when something other than Tendril needs them; `render.py` keeps refusing `grants.message` and
+  `grants.triggers` until then.
