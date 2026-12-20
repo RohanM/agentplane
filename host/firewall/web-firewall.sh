@@ -32,7 +32,8 @@
 # The broker (bin/broker.py) listens on the host's tr-mcp address, port BROKER_PORT, and trusts the caller
 # named in the header the gateway sets. So only the gateway may reach it: connections to that port are
 # accepted from br-tr-mcp alone (where only the gateway is attached), and dropped from anywhere else, the
-# host's own processes and the agent bridges included.
+# host's own processes and the agent bridges included. Tendril's port (ADR 0039), a second MCP target of the
+# gateway trusting the same header, goes through the same chain.
 #
 # Why ACCEPT rather than RETURN for the allowed internal paths: with enable_icc=false, Docker drops traffic
 # between containers on the same bridge after DOCKER-USER returns. So agent->gateway and agent->resolver
@@ -47,11 +48,12 @@ IPT="iptables -w"
 IP6T="ip6tables -w"
 GW_PORTS=3000,4000,4100,4200     # MCP, LLM, Telegram and GitHub (ADR 0032) routes on the gateway
 BROKER_PORT=3100                 # bin/broker.py PORT, bin/render.py BROKER_PORT
+TENDRIL_PORT=3101                # bin/render.py TENDRIL_PORT (ADR 0039): guarded whether or not the site has Tendril
 LOG_LIMIT="-m limit --limit 6/min --limit-burst 20"
 # parent chain | match | our chain (uninstall.sh has the same list)
 JUMPS=("DOCKER-USER|-i br-tr-web|TR-WEB-EGRESS" "INPUT|-i br-tr-web|TR-WEB-INPUT"
        "DOCKER-USER|-i br-tr-sealed|TR-SEALED-FWD" "INPUT|-i br-tr-sealed|TR-SEALED-INPUT"
-       "INPUT|-p tcp --dport $BROKER_PORT|TR-BROKER-INPUT")
+       "INPUT|-p tcp --dport $BROKER_PORT|TR-BROKER-INPUT" "INPUT|-p tcp --dport $TENDRIL_PORT|TR-BROKER-INPUT")
 
 die() { echo "trellis-firewall: error: $*" >&2; exit 1; }
 
@@ -219,13 +221,14 @@ log_drop TR-SEALED-FWD "tr-drop sealed:"
 jump DOCKER-USER -i br-tr-sealed -j TR-SEALED-FWD
 input_guard br-tr-sealed TR-SEALED-INPUT
 
-# --- The broker: its port on the host, from the gateway's network alone (ADR 0032) -------------------
+# --- The broker and Tendril: their ports on the host, from the gateway's network alone (ADR 0032, 0039)
 # The broker binds the host's address on br-tr-mcp, inside NET_MCP_SUBNET. A missing bridge fails closed:
 # the ACCEPT then matches nothing.
 chain TR-BROKER-INPUT
 r "-A TR-BROKER-INPUT -i br-tr-mcp -d $NET_MCP_SUBNET -j ACCEPT"
 log_drop TR-BROKER-INPUT "tr-drop broker:"
 jump INPUT -p tcp --dport "$BROKER_PORT" -j TR-BROKER-INPUT
+jump INPUT -p tcp --dport "$TENDRIL_PORT" -j TR-BROKER-INPUT
 
 INPUT_RULES=$'*filter\n'"$C$R"$'COMMIT\n'
 if [[ $MODE == dry-run ]]; then
@@ -241,4 +244,4 @@ ip6_guard br-tr-sealed
 (umask 077; our_rules >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE") || die "can't record the applied rules in $STATE"
 
 echo "trellis: firewall applied (web: gateway $TR_WEB_GATEWAY_IP, resolver $TR_WEB_RESOLVER_IP;" \
-     "sealed: gateway $TR_SEALED_GATEWAY_IP; broker: port $BROKER_PORT from br-tr-mcp)"
+     "sealed: gateway $TR_SEALED_GATEWAY_IP; broker and Tendril: ports $BROKER_PORT, $TENDRIL_PORT from br-tr-mcp)"

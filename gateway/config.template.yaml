@@ -14,8 +14,9 @@
 #
 # @AGENT_LLM_KEYS@, @AGENT_MCP_KEYS@ and @AGENT_TELEGRAM_KEYS@ are replaced by trellis with YAML flow lists,
 # built from the agents that exist ([] when there are none; see the examples below). @MCP_RULES@ becomes ["false"]: deny
-# every MCP tool (ADR 0024), then an allow rule for the broker's tools. @BROKER_URL@: the broker, on the host's
-# tr-mcp address (ADR 0032). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
+# every MCP tool (ADR 0024), then an allow rule for the broker's tools, then one per agent with grants.tendril when
+# the site has Tendril (ADR 0039). @MCP_TARGETS@: the broker, and Tendril when the site names TENDRIL_USER, on the
+# host's tr-mcp address (ADR 0032, 0039; render.py mcp_targets). @MODEL_CATALOG@ becomes gateway/model-catalog.json's prices, inline (ADR 0015).
 # @NOTIFY_KEYS@ and @NOTIFY_CHAT_ID@: trellis's notify key and the site's TELEGRAM_USER_ID (ADR 0029).
 # @CLAUDE_AUTH@: the claude-* route's auth (ADR 0034), or null when the gateway has no Claude token.
 # @GITHUB_KEYS@ and @GITHUB_RULES@: the GitHub listener's keys and allow rules, from profiles' grants.git and the
@@ -128,24 +129,27 @@ mcp:
       # target): [] lists and calls the tool; ["false"] lists none and refuses the call; that rule form
       # allows only agent x. TODO: check mcp.tool.name with several targets (prefixed tool names).
       # After it, 'mcp.tool.target == "broker"': every agent sees the broker's tools, and trellis decides what
-      # each call may do (ADR 0032).
+      # each call may do (ADR 0032). Then 'apiKey.user == "<agent>" && mcp.tool.target == "tendril"' for each
+      # agent whose profile has grants.tendril (ADR 0039).
       rules: @MCP_RULES@
+  # Several targets (ADR 0039). failOpen: a target that is down, or doesn't answer within its requestTimeout, is
+  # left out of initialize and tools/list instead of failing every agent's session (the default, failClosed,
+  # fails initialize). prefixMode always: each tool is named <target>_<tool> (broker_spawn, tendril_...)
+  # whether one target is configured or two, so the names agents see never depend on the site. VERIFIED
+  # 2026-12-20 natively (v1.8.1; tests/test_gateway_validate.py BrokerRoute, TendrilRoute).
+  failureMode: failOpen
+  prefixMode: always
   # The broker (ADR 0032, bin/broker.py): agents' lifecycle tools, a host service on the host's address on the
   # tr-mcp bridge (the first address of NET_MCP_SUBNET, port 3100), which the firewall opens to that bridge
-  # alone. The gateway sets x-trellis-agent to the agent its key names, replacing any value the client
-  # sent, and removes the agent's token; the broker trusts that header alone. So nothing but the gateway may
-  # be attached to tr-mcp: fetch/search backends (planned there) need a network of their own, or the broker a
-  # backend key first. requestTimeout: the default is 10s, and spawn and destroy can take minutes.
+  # alone. Tendril (ADR 0039), when the site has it: the same address, port 3101, opened the same way. For each
+  # target the gateway sets x-trellis-agent to the agent its key names, replacing any value the client
+  # sent, and removes the agent's token; the target trusts that header alone. So nothing but the gateway may
+  # be attached to tr-mcp: fetch/search backends (planned there) need a network of their own, or the targets a
+  # backend key first. requestTimeout: the broker's is 900s (spawn and destroy can take minutes); Tendril's is
+  # 10s, because a stalled target delays every connect by its timeout (agentgateway#4652).
   # VERIFIED 2026-12-19 natively (v1.8.1; tests/test_gateway_validate.py BrokerRoute): the header on every
   # request, forged ones replaced; no Unix-socket backends in v1.8.1 (unix: hosts fail validation).
-  targets:
-  - name: broker
-    mcp: {host: @BROKER_URL@}
-    policies:
-      transformations:
-        request:
-          set: {x-trellis-agent: 'apiKey.user'}
-      http: {requestTimeout: 900s}
+  targets: @MCP_TARGETS@
 
 # ---------------------------------------------------------------- Telegram :4100 (ADR 0007, 0024)
 # Agents use api_base_url=http://<name>:<agent token>@gateway:4100 and bot_token=000000:DUMMY. The gateway

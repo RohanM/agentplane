@@ -1036,7 +1036,8 @@ class Status(TrellisCase):
         self.assertEqual(agents["pw"], {"name": "pw", "kind": "pi", "profile": "pi-web", "complete": True,
                                         "unit": "active", "container": "pi-pw", "state": "running",
                                         "owner": "operator", "grants": {"spawn": [], "spawn_max": 0, "control": [],
-                                                                        "git": {}, "notify": False}})
+                                                                        "git": {}, "notify": False,
+                                                                        "tendril": False}})
         self.assertEqual((agents["zz"]["kind"], agents["zz"]["state"]), ("zeroclaw", "stopped"))
         self.assertEqual((agents["half"]["complete"], agents["half"]["profile"], agents["half"]["state"]),
                          (False, None, "absent"))
@@ -1133,7 +1134,7 @@ class AsAgent(PolicyCase):
         self.assertEqual((agents["lead-impl"]["owner"], agents["lead-impl"]["profile"]), ("lead", "pi-dev"))
         self.assertEqual(agents["lead"]["owner"], "operator")
         self.assertEqual(agents["lead"]["grants"], {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
-                                                    "git": {"trellis": "merge"}, "notify": True})
+                                                    "git": {"trellis": "merge"}, "notify": True, "tendril": False})
         # what it owns, it controls
         m = self.ap.mark()
         self.ap.run("--as", "lead", "run", "lead-impl", stdin=b"do it", check=True)

@@ -11,15 +11,16 @@ render_gateway_config() {
 
 # The normal config, whatever the kill switch says (resume checks it before lifting the switch). It holds
 # trellis's notify key and the site's Telegram ID for the notify route (ADR 0029), the claude-* route's
-# auth if the gateway gets the Claude token (ADR 0034), the broker's address from NET_MCP_SUBNET, and the
-# GitHub repos grants may name (GITHUB_REPOS, ADR 0032).
+# auth if the gateway gets the Claude token (ADR 0034), the broker's address from NET_MCP_SUBNET, the
+# GitHub repos grants may name (GITHUB_REPOS, ADR 0032), and Tendril's MCP target if the site has Tendril
+# (TENDRIL_USER, ADR 0039).
 render_normal_gateway_config() {
   load_site
   ensure_notify_key
   local claude=no
   claude_token_stored && claude=yes
   render gateway "$TR_OPT/gateway/config.template.yaml" "$AGENTS_DIR" "$TR_OPT/profiles" "$NOTIFY_KEY" \
-    "${TELEGRAM_USER_ID:-}" "$claude" "${NET_MCP_SUBNET:-}" "${GITHUB_REPOS:-}"
+    "${TELEGRAM_USER_ID:-}" "$claude" "${NET_MCP_SUBNET:-}" "${GITHUB_REPOS:-}" "${TENDRIL_USER:-}"
 }
 
 # The operator's Claude token (ADR 0017, 0034), from bin/claude-token. Only the gateway gets it: mounted

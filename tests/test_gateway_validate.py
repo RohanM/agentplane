@@ -76,7 +76,7 @@ class AgwCase(unittest.TestCase):
         (self.github / "git_basic").write_text(base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode())
         self.tls = gateway_tls(self.tmp)
 
-    def rendered(self, agents, raw=False, claude="yes", profiles=PROFILES):
+    def rendered(self, agents, raw=False, claude="yes", profiles=PROFILES, tendril=""):
         d = self.tmp / "agents"
         d.mkdir()
         self.tokens = {}
@@ -89,7 +89,7 @@ class AgwCase(unittest.TestCase):
         (self.tmp / "notify_key").write_text(self.notify_key)
         p = subprocess.run(["python3", "-I", str(REPO / "bin" / "render.py"), "gateway",
                             str(REPO / "gateway" / "config.template.yaml"), str(d), str(profiles),
-                            str(self.tmp / "notify_key"), CHAT_ID, claude, MCP_SUBNET, GITHUB_REPOS],
+                            str(self.tmp / "notify_key"), CHAT_ID, claude, MCP_SUBNET, GITHUB_REPOS, tendril],
                            capture_output=True, text=True, check=True)
         # Files the gateway reads at load time; /run/secrets, /tmp/github and /data don't exist here.
         text = (p.stdout.replace("/run/secrets/opencode_go_api_key", str(self.key))
@@ -121,6 +121,12 @@ class GatewayValidate(AgwCase):
 
     def test_no_agents(self):
         p = self.validate(self.rendered([]))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_with_tendril(self):
+        # ADR 0039: the second target and its rules, for every profile
+        profiles = sorted(p.stem for p in PROFILES.glob("*.yaml"))
+        p = self.validate(self.rendered([(f"agent-{i}", prof) for i, prof in enumerate(profiles)], tendril="tendril"))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_without_claude_token(self):
@@ -375,16 +381,19 @@ class ClaudeRoute(AgwCase):
         self.assertNotIn(CLAUDE_TOKEN[13:], (self.tmp / "agw.log").read_text())
 
 
-@unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
-class BrokerRoute(AgwCase):
-    """ADR 0032: the rendered MCP listener in front of the real broker (bin/broker.py, with a stub trellis). Only
-    the target's address and the ports change, so this exercises the real keys, rules, header and timeout."""
+BROKER_TOOLS = [f"broker_{t}" for t in ("spawn", "run", "result", "status", "destroy", "send-in", "fetch-out", "notify")]
 
-    def serve(self, agents):
+
+class McpCase(AgwCase):
+    """ADR 0032: the rendered MCP listener in front of the real broker (bin/broker.py, with a stub trellis). Only
+    the targets' addresses and the ports change, so this exercises the real keys, rules, header and timeout."""
+
+    def serve(self, agents, profiles=PROFILES, tendril=None):
         """The broker (stub trellis answering from responses.json) behind the rendered MCP listener of the pinned
-        gateway, for agents [(name, profile)]: (the gateway's port, the agents' keys, the gateway process)."""
+        gateway, for agents [(name, profile)]: (the gateway's port, the agents' keys, the gateway process).
+        tendril (ADR 0039): None, no Tendril on the site; else the address (host, port) its target points at."""
         import test_broker   # its stub trellis and fresh-module loader; a module, so its tests don't run here
-        cfg = yaml.safe_load(self.rendered(agents))
+        cfg = yaml.safe_load(self.rendered(agents, profiles=profiles, tendril="tendril" if tendril else ""))
         keys = {k["metadata"]["user"]: k["key"] for k in cfg["mcp"]["policies"]["apiKey"]["keys"]}
         stub = self.tmp / "trellis"
         stub.write_text(test_broker.STUB)
@@ -399,9 +408,14 @@ class BrokerRoute(AgwCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         mcp = cfg["mcp"]
-        target, = mcp["targets"]
+        target, *rest = mcp["targets"]
         self.assertEqual(target["mcp"]["host"], "http://172.30.30.1:3100/mcp")
         target["mcp"]["host"] = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+        if tendril:
+            t, = rest
+            self.assertEqual(t["mcp"]["host"], "http://172.30.30.1:3101/mcp")
+            t["mcp"]["host"] = f"http://{tendril[0]}:{tendril[1]}/mcp"
+            t["policies"]["http"]["requestTimeout"] = "1s"   # 10s rendered: the stalled case, faster
         # A free port can be taken by a parallel test before the gateway binds it: the gateway then exits, and
         # gets new ports.
         for _ in range(3):
@@ -425,13 +439,12 @@ class BrokerRoute(AgwCase):
                     time.sleep(0.1)
         self.fail("the gateway didn't listen: " + (self.tmp / "agw.log").read_text())
 
-    def test_broker_route(self):
-        port, keys, gw = self.serve([("aa", "pi-web"), ("bb", "pi-claude")])
+    def client(self, port, keys):
+        """rpc(method, params, key, **headers) -> (HTTP status, the JSON-RPC message or None): one request through
+        the gateway, in key's session (initialize starts one); and init(key), which starts it."""
         sessions = {}   # key: the gateway's Mcp-Session-Id for it
 
         def rpc(method, params=None, key="aa", **headers):
-            """(HTTP status, the JSON-RPC message or None) of one request through the gateway, in key's session
-            (initialize starts one)."""
             h = {"content-type": "application/json", "accept": "application/json, text/event-stream", **headers}
             if key:
                 h["authorization"] = f"Bearer {keys[key]}"
@@ -455,25 +468,37 @@ class BrokerRoute(AgwCase):
                 data = next(l[5:] for l in data.splitlines() if l.startswith("data:"))
             return 200, json.loads(data)
 
-        for key in keys:
-            status, msg = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                             "clientInfo": {"name": "t", "version": "0"}}, key)
+        def init(key):
+            status, _ = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                           "clientInfo": {"name": "t", "version": "0"}}, key)
             self.assertEqual(status, 200, (self.tmp / "agw.log").read_text())
             self.assertIn(key, sessions)
             self.assertEqual(rpc("notifications/initialized", key=key)[0], 202)
+
+        return rpc, init
+
+
+
+@unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
+class BrokerRoute(McpCase):
+    def test_broker_route(self):
+        port, keys, gw = self.serve([("aa", "pi-web"), ("bb", "pi-claude")])
+        rpc, init = self.client(port, keys)
+        for key in keys:
+            init(key)
         tools = rpc("tools/list")[1]["result"]["tools"]
-        self.assertEqual(sorted(t["name"] for t in tools),
-                         sorted(["spawn", "run", "result", "status", "destroy", "send-in", "fetch-out", "notify"]))
+        # ADR 0039: prefixMode always, so the names don't depend on whether the site has Tendril
+        self.assertEqual(sorted(t["name"] for t in tools), sorted(BROKER_TOOLS))
 
         def call(name, args, key="aa", **headers):
             return rpc("tools/call", {"name": name, "arguments": args}, key, **headers)
 
-        self.assertFalse(call("status", {})[1]["result"]["isError"])
+        self.assertFalse(call("broker_status", {})[1]["result"]["isError"])
         # a client's own header is replaced by the gateway's, whatever its case or count
-        call("status", {}, key="bb", **{"x-trellis-agent": "aa", "X-Trellis-Agent": "operator"})
-        job = json.loads(call("run", {"agent": "aa-impl", "input": "task text"})[1]["result"]["content"][0]["text"])
+        call("broker_status", {}, key="bb", **{"x-trellis-agent": "aa", "X-Trellis-Agent": "operator"})
+        job = json.loads(call("broker_run", {"agent": "aa-impl", "input": "task text"})[1]["result"]["content"][0]["text"])
         for _ in range(100):
-            r = json.loads(call("result", {"job": job["job"]})[1]["result"]["content"][0]["text"])
+            r = json.loads(call("broker_result", {"job": job["job"]})[1]["result"]["content"][0]["text"])
             if r["state"] != "running":
                 break
             time.sleep(0.05)
@@ -513,7 +538,7 @@ class BrokerRoute(AgwCase):
         with urllib.request.urlopen(req, timeout=20) as r:
             session = r.headers["mcp-session-id"]
         req.data = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-            "name": "run", "arguments": {"agent": "lead-impl", "input": "task", "repo": "web"}}}).encode()
+            "name": "broker_run", "arguments": {"agent": "lead-impl", "input": "task", "repo": "web"}}}).encode()
         req.add_header("mcp-session-id", session)
         with urllib.request.urlopen(req, timeout=20) as r:
             data = r.read().decode()
@@ -527,6 +552,82 @@ class BrokerRoute(AgwCase):
         self.assertEqual((self.tmp / "job.out").read_text(), "the answer\n")
         calls = [json.loads(c.read_text())["argv"] for c in sorted((self.tmp / "calls").glob("*.json"))]
         self.assertEqual(calls, [["--as", "lead", "run", "lead-impl", "--in", "web"]])
+
+
+@unittest.skipUnless(BIN, "no agentgateway binary (tests/run.sh fetches it; offline or --offline: skipped)")
+class TendrilRoute(McpCase):
+    """ADR 0039: Tendril as a second MCP target. A second bin/broker.py stands in for it: it is a real MCP server
+    that trusts x-trellis-agent alone, as Tendril must, and its stub trellis records who called."""
+
+    def setUp(self):
+        super().setUp()
+        profiles = self.tmp / "profiles"
+        shutil.copytree(PROFILES, profiles)
+        g = yaml.safe_load((PROFILES / "pi-web.yaml").read_text())
+        g["grants"] = {"tendril": True}
+        (profiles / "gardener.yaml").write_text(yaml.safe_dump(g))
+        self.profiles = profiles
+        self.agents = [("aa", "pi-web"), ("gg", "gardener")]
+
+    def tendril(self):
+        """A stand-in Tendril: its address, and its calls directory."""
+        import test_broker
+        d = self.tmp / "tendril"
+        (d / "calls").mkdir(parents=True)
+        (d / "responses.json").write_text(json.dumps({"status": {"stdout": '{"agents": []}\n'}}))
+        stub = self.tmp / "trellis"   # serve() writes it too; the same script
+        stub.write_text(test_broker.STUB)
+        stub.chmod(0o755)
+        mod = test_broker.load_broker()
+        server = mod.Server(("127.0.0.1", 0), mod.Broker(str(d / "t.db"), trellis=(str(stub), str(d)),
+                                                          log=lambda **f: None))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address, d / "calls"
+
+    def names(self, rpc, key):
+        return sorted(t["name"] for t in rpc("tools/list", key=key)[1]["result"]["tools"])
+
+    def test_tendril_tools_reach_tendril_as_the_caller(self):
+        addr, calls = self.tendril()
+        port, keys, _ = self.serve(self.agents, self.profiles, tendril=addr)
+        rpc, init = self.client(port, keys)
+        init("aa")
+        init("gg")
+        tendril_tools = [t.replace("broker_", "tendril_") for t in BROKER_TOOLS]
+        self.assertEqual(self.names(rpc, "gg"), sorted(BROKER_TOOLS + tendril_tools))
+        self.assertEqual(self.names(rpc, "aa"), sorted(BROKER_TOOLS))   # no grants.tendril: none of its tools
+        r = rpc("tools/call", {"name": "tendril_status", "arguments": {}}, "gg", **{"x-trellis-agent": "aa"})[1]
+        self.assertFalse(r["result"]["isError"], r)
+        status, r = rpc("tools/call", {"name": "tendril_status", "arguments": {}}, "aa")
+        self.assertTrue(status != 200 or "error" in r or r["result"]["isError"], r)
+        # one call reached Tendril, as gg whatever the client said; the broker's own calls stay the broker's
+        self.assertEqual([json.loads(c.read_text())["argv"] for c in calls.glob("*.json")],
+                         [["--as", "gg", "status", "--json"]])
+        self.assertFalse(rpc("tools/call", {"name": "broker_status", "arguments": {}}, "gg")[1]["result"]["isError"])
+
+    def test_tendril_down_leaves_the_broker(self):
+        # failOpen: nothing listens on Tendril's port, and gg still connects and uses the broker
+        port, keys, _ = self.serve(self.agents, self.profiles, tendril=("127.0.0.1", free_port()))
+        rpc, init = self.client(port, keys)
+        init("gg")
+        self.assertEqual(self.names(rpc, "gg"), sorted(BROKER_TOOLS))
+        self.assertFalse(rpc("tools/call", {"name": "broker_status", "arguments": {}}, "gg")[1]["result"]["isError"])
+
+    def test_tendril_stalled_costs_its_timeout(self):
+        # agentgateway#4652: a Tendril that accepts and never answers delays connecting by its requestTimeout
+        # (1s here, 10s rendered), then is left out
+        ls = socket.socket()
+        ls.bind(("127.0.0.1", 0))
+        ls.listen()
+        self.addCleanup(ls.close)
+        port, keys, _ = self.serve(self.agents, self.profiles, tendril=ls.getsockname())
+        rpc, init = self.client(port, keys)
+        t0 = time.monotonic()
+        init("gg")
+        self.assertEqual(self.names(rpc, "gg"), sorted(BROKER_TOOLS))
+        self.assertLess(time.monotonic() - t0, 8)
 
 
 class MockGitHub(BaseHTTPRequestHandler):
