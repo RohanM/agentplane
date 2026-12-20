@@ -1,6 +1,6 @@
 # Tendril design
 
-Status: draft, 2026-12-20. Nothing is built. The operator chose the names, the frontend, and Tailscale on 2026-12-20.
+Status: draft, 2026-12-20. Phases 1 and 2 of the build order are built. The operator chose the names, the frontend, and Tailscale on 2026-12-20.
 
 Tendril runs agents toward goals. You give it a goal. An agent holds that goal over days or weeks, splits it into tasks, and starts agents to do the tasks. You watch and steer all of it from a web UI.
 
