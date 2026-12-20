@@ -62,8 +62,8 @@ impl App {
         goal["id"].as_str().unwrap().to_owned()
     }
 
-    async fn create_task(&self, fields: Value) -> String {
-        let mut body = json!({ "title": "A task", "brief": "Do the thing.", "profile": "sprout" });
+    async fn create_task(&self, goal: &str, fields: Value) -> String {
+        let mut body = task_body(goal);
         body.as_object_mut()
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
@@ -102,6 +102,10 @@ impl App {
     }
 }
 
+fn task_body(goal: &str) -> Value {
+    json!({ "goal": goal, "title": "A task", "brief": "Do the thing.", "profile": "sprout" })
+}
+
 fn ids(items: &Value) -> Vec<String> {
     items
         .as_array()
@@ -119,13 +123,9 @@ fn claim(agent: &str) -> Value {
 async fn ready_set_follows_blockers_through_a_goal() {
     let app = App::new().await;
     let goal = app.create_goal().await;
-    let t1 = app.create_task(json!({ "goal": goal })).await;
-    let t2 = app
-        .create_task(json!({ "goal": goal, "blocked_by": [t1] }))
-        .await;
-    let t3 = app
-        .create_task(json!({ "goal": goal, "blocked_by": [t1] }))
-        .await;
+    let t1 = app.create_task(&goal, json!({})).await;
+    let t2 = app.create_task(&goal, json!({ "blocked_by": [t1] })).await;
+    let t3 = app.create_task(&goal, json!({ "blocked_by": [t1] })).await;
 
     assert_eq!(app.ready().await, [t1.as_str()]);
 
@@ -150,32 +150,34 @@ async fn ready_set_follows_blockers_through_a_goal() {
 async fn tasks_are_ready_only_while_their_goal_is_active() {
     let app = App::new().await;
     let goal = app.create_goal().await;
-    let task = app.create_task(json!({ "goal": goal })).await;
-    let loose = app.create_task(json!({})).await;
+    let task = app.create_task(&goal, json!({})).await;
+    let other_goal = app.create_goal().await;
+    let other = app.create_task(&other_goal, json!({})).await;
     let commands = format!("/api/goals/{goal}/commands");
 
     app.post(&commands, json!({ "kind": "Pause" })).await;
-    assert_eq!(app.ready().await, [loose.as_str()]);
+    assert_eq!(app.ready().await, [other.as_str()]);
     assert_eq!(
         app.command(&task, claim("sprout-1")).await,
         StatusCode::CONFLICT
     );
 
     app.post(&commands, json!({ "kind": "Resume" })).await;
-    assert_eq!(app.ready().await, [task.as_str(), loose.as_str()]);
+    assert_eq!(app.ready().await, [task.as_str(), other.as_str()]);
 
     app.post(
         &commands,
         json!({ "kind": "Close", "outcome": "Abandoned" }),
     )
     .await;
-    assert_eq!(app.ready().await, [loose.as_str()]);
+    assert_eq!(app.ready().await, [other.as_str()]);
 }
 
 #[tokio::test]
 async fn only_one_of_two_concurrent_claims_wins() {
     let app = App::new().await;
-    let task = app.create_task(json!({})).await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({})).await;
 
     let (a, b) = tokio::join!(
         app.command(&task, claim("sprout-a")),
@@ -201,7 +203,8 @@ async fn only_one_of_two_concurrent_claims_wins() {
 #[tokio::test]
 async fn invalid_transition_is_a_conflict_and_appends_no_event() {
     let app = App::new().await;
-    let task = app.create_task(json!({})).await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({})).await;
     let seq = app.last_seq().await;
 
     let finish = json!({ "kind": "Finish", "outcome": "skipped the work" });
@@ -214,7 +217,8 @@ async fn invalid_transition_is_a_conflict_and_appends_no_event() {
 #[tokio::test]
 async fn proposed_task_is_not_ready_until_accepted() {
     let app = App::new().await;
-    let task = app.create_task(json!({ "proposed": true })).await;
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({ "proposed": true })).await;
 
     assert_eq!(app.task_state(&task).await, "Proposed");
     assert_eq!(app.ready().await, Vec::<String>::new());
@@ -234,7 +238,7 @@ async fn proposed_task_is_not_ready_until_accepted() {
 async fn events_after_a_seq_are_only_the_later_events_in_order() {
     let app = App::new().await;
     let goal = app.create_goal().await;
-    let task = app.create_task(json!({ "goal": goal })).await;
+    let task = app.create_task(&goal, json!({})).await;
     let goal_created = app.events_after(0).await[0]["seq"].as_i64().unwrap();
     let (status, _) = app
         .post(
@@ -262,7 +266,7 @@ async fn events_after_a_seq_are_only_the_later_events_in_order() {
 async fn comments_are_listed_on_their_item_and_change_no_state() {
     let app = App::new().await;
     let goal = app.create_goal().await;
-    let task = app.create_task(json!({ "goal": goal })).await;
+    let task = app.create_task(&goal, json!({})).await;
 
     let (status, _) = app
         .post(
@@ -318,14 +322,17 @@ async fn goal_commands_move_the_goal_through_its_states() {
 #[tokio::test]
 async fn bad_requests_and_unknown_ids_get_their_status_codes() {
     let app = App::new().await;
-    let task = app.create_task(json!({})).await;
-    let task_body = |extra: Value| {
-        let mut body = json!({ "title": "t", "brief": "b", "profile": "sprout" });
+    let goal = app.create_goal().await;
+    let task = app.create_task(&goal, json!({})).await;
+    let body_with = |extra: Value| {
+        let mut body = task_body(&goal);
         body.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         body
     };
+    let mut goalless = body_with(json!({}));
+    goalless.as_object_mut().unwrap().remove("goal");
 
     let cases = [
         (app.get("/api/tasks/T-999").await, StatusCode::NOT_FOUND),
@@ -337,22 +344,26 @@ async fn bad_requests_and_unknown_ids_get_their_status_codes() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            app.post("/api/tasks", task_body(json!({ "profile": "Not A Name" })))
+            app.post("/api/tasks", body_with(json!({ "profile": "Not A Name" })))
                 .await,
             StatusCode::BAD_REQUEST,
         ),
         (
-            app.post("/api/tasks", task_body(json!({ "blocked_by": ["T-999"] })))
+            app.post("/api/tasks", body_with(json!({ "blocked_by": ["T-999"] })))
                 .await,
             StatusCode::BAD_REQUEST,
         ),
         (
-            app.post("/api/tasks", task_body(json!({ "goal": "G-999" })))
+            app.post("/api/tasks", body_with(json!({ "goal": "G-999" })))
                 .await,
             StatusCode::BAD_REQUEST,
         ),
         (
-            app.post("/api/tasks", task_body(json!({ "priority": 1 })))
+            app.post("/api/tasks", goalless).await,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            app.post("/api/tasks", body_with(json!({ "priority": 1 })))
                 .await,
             StatusCode::BAD_REQUEST,
         ),

@@ -12,7 +12,7 @@ CREATE TABLE goals (
 
 CREATE TABLE tasks (
     id INTEGER PRIMARY KEY,
-    goal_id INTEGER REFERENCES goals (id),
+    goal_id INTEGER NOT NULL REFERENCES goals (id),
     title TEXT NOT NULL,
     brief TEXT NOT NULL,
     profile TEXT NOT NULL,
@@ -34,9 +34,9 @@ CREATE TABLE task_blockers (
 CREATE VIEW ready_tasks AS
 SELECT t.id
 FROM tasks t
-LEFT JOIN goals g ON g.id = t.goal_id
+JOIN goals g ON g.id = t.goal_id
 WHERE t.state_kind = 'Open'
-  AND (t.goal_id IS NULL OR g.state_kind = 'Active')
+  AND g.state_kind = 'Active'
   AND NOT EXISTS (
     SELECT 1
     FROM task_blockers b

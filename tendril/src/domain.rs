@@ -157,7 +157,7 @@ pub enum GoalCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Task {
     pub id: TaskId,
-    pub goal: Option<GoalId>,
+    pub goal: GoalId,
     pub title: String,
     pub brief: String,
     pub profile: ProfileName,
@@ -211,7 +211,7 @@ pub struct NewGoal {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewTask {
-    pub goal: Option<GoalId>,
+    pub goal: GoalId,
     pub title: String,
     pub brief: String,
     pub profile: ProfileName,

@@ -129,11 +129,8 @@ impl Store {
     pub async fn create_task(&self, actor: &Actor, new: NewTask) -> Result<Task> {
         let mut tx = self.begin().await?;
         let tasks = new.blocked_by.iter().chain(&new.discovered_from);
-        let references = new
-            .goal
-            .map(ItemRef::Goal)
-            .into_iter()
-            .chain(tasks.map(|&id| ItemRef::Task(id)));
+        let references =
+            std::iter::once(ItemRef::Goal(new.goal)).chain(tasks.map(|&id| ItemRef::Task(id)));
         for item in references {
             if !exists(&mut *tx, item).await? {
                 return Err(StoreError::UnknownReference(item));
@@ -148,7 +145,7 @@ impl Store {
             "INSERT INTO tasks (goal_id, title, brief, profile, repo, discovered_from, state) \
              VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
-        .bind(new.goal.map(|g| g.0))
+        .bind(new.goal.0)
         .bind(&new.title)
         .bind(&new.brief)
         .bind(new.profile.as_str())
@@ -358,7 +355,7 @@ impl FromRow<'_, SqliteRow> for Task {
         let blocked_by: Json<Vec<i64>> = row.try_get("blocked_by")?;
         Ok(Task {
             id: TaskId(row.try_get("id")?),
-            goal: row.try_get::<Option<i64>, _>("goal_id")?.map(GoalId),
+            goal: GoalId(row.try_get("goal_id")?),
             title: row.try_get("title")?,
             brief: row.try_get("brief")?,
             profile: parse(row, "profile")?,
