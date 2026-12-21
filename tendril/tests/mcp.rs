@@ -544,3 +544,28 @@ async fn one_agent_gardens_one_goal() {
         .await;
     assert!(taken.is_err(), "{taken:?}");
 }
+
+#[tokio::test]
+async fn a_closed_goals_gardener_can_do_nothing() {
+    let (host, g1, t1, ..) = two_goals().await;
+    host.store
+        .apply_goal_command(
+            &Actor::Operator,
+            g1,
+            tendril::domain::GoalCommand::Close {
+                outcome: tendril::domain::GoalOutcome::Abandoned,
+            },
+        )
+        .await
+        .unwrap();
+    for (tool, args) in [
+        ("read_goal", json!({})),
+        ("set_journal", json!({"journal": "still here"})),
+        ("comment", json!({"item": g1.to_string(), "body": "hi"})),
+        ("cancel_task", json!({"task": t1.to_string()})),
+    ] {
+        host.call("gardener-1", tool, args)
+            .await
+            .refused("neither holds a goal nor runs a task");
+    }
+}

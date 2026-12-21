@@ -214,13 +214,15 @@ impl Store {
         Ok(Goal { journal, ..goal })
     }
 
-    /// What `agent` is right now, or `None` when it neither gardens a goal
-    /// nor runs a task.
+    /// What `agent` is right now, or `None` when it neither gardens an open
+    /// goal nor runs a task. A closed goal's gardener has nothing left to do.
     pub async fn caller(&self, agent: &AgentName) -> Result<Option<Caller>> {
-        let goal: Option<i64> = sqlx::query_scalar("SELECT id FROM goals WHERE gardener = ?")
-            .bind(agent.as_str())
-            .fetch_optional(&self.pool)
-            .await?;
+        let goal: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM goals WHERE gardener = ? AND state_kind != 'Closed'",
+        )
+        .bind(agent.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
         if let Some(goal) = goal {
             return Ok(Some(Caller::Gardener {
                 agent: agent.clone(),

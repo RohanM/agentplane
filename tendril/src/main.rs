@@ -17,9 +17,9 @@ struct Serve {
     db: PathBuf,
     listen: SocketAddr,
     allowed: AllowedLogins,
-    /// Where agents reach Tendril's MCP server, on the host's `tr-mcp`
-    /// address. Unlike `listen`, it need not be loopback: the Trellis
-    /// firewall opens it to the gateway alone.
+    /// Where the Trellis gateway reaches Tendril's MCP server: the host's
+    /// `tr-mcp` address. Unlike `listen`, it need not be loopback, because
+    /// Trellis attaches nothing but the gateway to `tr-mcp` (ADR 0039).
     mcp_listen: Option<SocketAddr>,
 }
 
@@ -70,10 +70,16 @@ fn parse_args(args: &[&str]) -> Result<Serve, String> {
                 listen = Some(addr);
             }
             ["--mcp-listen", addr] => {
-                mcp_listen = Some(
-                    addr.parse()
-                        .map_err(|e| format!("--mcp-listen {addr}: {e}"))?,
-                );
+                let addr: SocketAddr = addr
+                    .parse()
+                    .map_err(|e| format!("--mcp-listen {addr}: {e}"))?;
+                if addr.ip().is_unspecified() {
+                    return Err(format!(
+                        "--mcp-listen {addr}: anyone who reaches it can name any agent, so give \
+                         the host's tr-mcp address, which only the Trellis gateway reaches"
+                    ));
+                }
+                mcp_listen = Some(addr);
             }
             ["--allow-login", login] => logins.push((*login).to_owned()),
             _ => return Err(format!("unexpected arguments {pair:?}")),
