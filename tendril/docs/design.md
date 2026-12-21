@@ -1,6 +1,6 @@
 # Tendril design
 
-Status: draft, 2026-12-20. Phases 1 and 2 of the build order are built. The operator chose the names, the frontend, and Tailscale on 2026-12-20.
+Status: 2026-12-21. Phases 1 and 2 of the build order are built, and the UI runs on the host behind Tailscale. The Trellis changes are being deployed. "Build order" has progress and next steps.
 
 Tendril runs agents toward goals. You give it a goal. An agent holds that goal over days or weeks, splits it into tasks, and starts agents to do the tasks. You watch and steer all of it from a web UI.
 
@@ -177,7 +177,9 @@ Trellis can also drop two planned items. The mailbox and the message triggers fr
 
 One binary, `tendril serve`, holds the server, the dispatcher, the wake scheduler, and the UI. It listens on `127.0.0.1` only.
 
-You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. Tendril has no login page. `tailscale serve` adds a `Tailscale-User-Login` header to each request, and Tendril accepts a request only when that header names an allowed login. Tendril trusts the header because it listens on loopback alone, where only `tailscale serve` can reach it. `TODO`: confirm that `tailscale serve` on the host's pinned Tailscale version sets the header, and strips one sent by the client.
+You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. On the host, another service's own foreground `tailscale serve` holds port 443, so Tendril is served on 8443 with `sudo tailscale serve --bg --https=8443 7777`, at `https://<host>.<tailnet>.ts.net:8443`. The live feed works through it (operator, 2026-12-21).
+
+Tendril has no login page. `tailscale serve` adds a `Tailscale-User-Login` header to each request, and Tendril will accept a request only when that header names an allowed login. This check is not built yet, so any device on the tailnet that can reach the host can open the UI. It is next in the build order. Tendril trusts the header because it listens on loopback alone, where only `tailscale serve` can reach it. `TODO`: confirm that `tailscale serve` on the host's pinned Tailscale version sets the header, and strips one sent by the client.
 
 ### Frontend
 
@@ -205,16 +207,36 @@ Kanban, cost charts, and editing grants wait until the loop works end to end.
 
 ## Build order
 
-Each phase ends in a check you can run.
+Each phase ends in a check you can run. `scripts/check.sh` runs every automated check.
+
+| Phase | State |
+|---|---|
+| 1. Tracker core | Built 2026-12-20 |
+| 2. Read-only UI with a live feed | Built 2026-12-20. Running on the host behind Tailscale since 2026-12-21. |
+| 2b. Login check | Next |
+| 3. Agents reach Tendril | Next after 2b. The Tendril side needs nothing from Trellis. |
+| 4. The dispatcher | Waits on Trellis changes 3 and 4 |
+| 5. Gardeners | Waits on Trellis change 5 |
+| 6. Review and the inbox actions | After 4, so there is work to review |
 
 1. **Tracker core.** Types, SQLite schema and its first migration, both state machines, the ready query, and the HTTP API. Check: tests drive the API through a goal with three tasks, one blocking the others, and assert the ready set at each step.
-2. **Read-only UI with a live feed.** Inbox, goals, goal page, task page. Check: a change made through the API appears in an open browser without a reload.
-3. **Agents reach Tendril.** The MCP server and Trellis changes 1 and 2. Check: a pi agent on the host lists its task and posts a comment, and the comment shows the agent's name, which came from the gateway.
-4. **The dispatcher.** Trellis changes 3 and 4. Check: an operator-filed task runs on the host from `Open` to `Review`, with a branch on GitHub and a live transcript in the UI. Restarting Tendril during the run leaves one sprout and not two.
+2. **Read-only UI with a live feed.** Inbox, goals, goal page, task page. Check: a change made through the API appears in an open browser without a reload. A Playwright test does this against the real binary.
+   - **2b. Login check.** `tendril serve --allow-login <login>`, repeatable. Every request needs a `Tailscale-User-Login` header that names an allowed login, or it gets 403. Check: tests for an allowed login, another login, and no header. On the host, confirm that `tailscale serve` replaces a `Tailscale-User-Login` header sent by the client. This must land before phase 6, which adds actions that change state.
+3. **Agents reach Tendril.** Tendril's MCP server, then Trellis changes 1 and 2.
+   - **3a. The MCP server** in Tendril. It reads the caller from `x-trellis-agent`. A gardener may read and edit its own goal's tasks and journal, and comment. A sprout may read its own task, comment on it, ask a question, and propose a task under its goal. Every other call is refused. Check: tests that send requests with the header as the gateway will, one per rule, including a refusal for each role.
+   - **3b. On the host.** Check: a pi agent lists its task and posts a comment through the gateway, and the comment shows the agent's name, which came from the gateway.
+4. **The dispatcher.** Trellis changes 3 and 4. Check: a task the operator files under a goal runs on the host from `Open` to `Review`, with a branch on GitHub and a live transcript in the UI. Restarting Tendril during the run leaves one sprout and not two.
 5. **Gardeners.** Wakes, the journal, and chat. Trellis change 5. Check: a goal with the charter "add a `--version` flag to Trellis" produces tasks, runs them, and answers a comment.
 6. **Review and the inbox actions.** Approve, reject with a comment, and answer a question from the UI.
 
+### Next steps
+
+1. Build 2b, the login check.
+2. Build 3a, the MCP server.
+3. When Trellis changes 1 and 2 are deployed, run the 3b check on the host.
+4. When Trellis changes 3 and 4 are deployed, start phase 4.
+
 ## Decisions for the operator
 
-The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. `docs/trellis-handover.md` is the brief for the Trellis agent.
+The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. `docs/trellis-handover.md` is the brief for the Trellis agent. The operator passed it on, and the changes were being deployed on 2026-12-21.
 
