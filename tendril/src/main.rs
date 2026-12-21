@@ -1,17 +1,24 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
 use tendril::api::{self, AllowedLogins};
+use tendril::dispatch::{self, Dispatcher};
+use tendril::domain::{AgentName, RepoName};
 use tendril::mcp;
 use tendril::store::Store;
+use tendril::trellis::Trellis;
 
 const USAGE: &str = "usage: tendril serve --db <path> --listen 127.0.0.1:<port> --allow-login <login>... \
-     [--mcp-listen <addr>:<port>]";
+     [--mcp-listen <addr>:<port>] \
+     [--trellis <command> [--principal <name>] [--repo <name>=<url>]... [--max-sprouts <n>]]";
 
 struct Serve {
     db: PathBuf,
@@ -21,6 +28,9 @@ struct Serve {
     /// `tr-mcp` address. Unlike `listen`, it need not be loopback, because
     /// Trellis attaches nothing but the gateway to `tr-mcp` (ADR 0039).
     mcp_listen: Option<SocketAddr>,
+    /// The `trellis` command and the dispatcher's settings. Without
+    /// `--trellis`, Tendril runs no sprouts.
+    dispatch: Option<(Trellis, dispatch::Config)>,
 }
 
 #[tokio::main]
@@ -56,6 +66,7 @@ fn parse_args(args: &[&str]) -> Result<Serve, String> {
         return Err("expected the serve command".to_owned());
     };
     let (mut db, mut listen, mut logins, mut mcp_listen) = (None, None, Vec::new(), None);
+    let (mut trellis, mut principal, mut repos, mut max_runs) = (None, None, BTreeMap::new(), None);
     for pair in flags.chunks(2) {
         match pair {
             ["--db", path] => db = Some(PathBuf::from(path)),
@@ -82,19 +93,77 @@ fn parse_args(args: &[&str]) -> Result<Serve, String> {
                 mcp_listen = Some(addr);
             }
             ["--allow-login", login] => logins.push((*login).to_owned()),
+            ["--trellis", command] => {
+                let words: Vec<OsString> = command.split_whitespace().map(OsString::from).collect();
+                if words.is_empty() {
+                    return Err("--trellis: give the command, such as \
+                         'sudo -n -u trellis /usr/local/bin/trellis'"
+                        .to_owned());
+                }
+                trellis = Some(Trellis::new(words));
+            }
+            ["--principal", name] => {
+                principal = Some(
+                    AgentName::try_from((*name).to_owned())
+                        .map_err(|e| format!("--principal: {e}"))?,
+                );
+            }
+            ["--repo", pair] => {
+                let (name, url) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("--repo {pair}: expected <name>=<url>"))?;
+                let name = RepoName::try_from(name.to_owned())
+                    .map_err(|e| format!("--repo {pair}: {e}"))?;
+                repos.insert(name, url.to_owned());
+            }
+            ["--max-sprouts", n] => {
+                max_runs = Some(
+                    n.parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("--max-sprouts {n}: expected a positive number"))?,
+                );
+            }
             _ => return Err(format!("unexpected arguments {pair:?}")),
         }
     }
+    let dispatch = match trellis {
+        Some(trellis) => Some((
+            trellis,
+            dispatch::Config {
+                principal: match principal {
+                    Some(name) => name,
+                    None => AgentName::try_from("td".to_owned()).expect("td is a valid name"),
+                },
+                repos,
+                max_runs: max_runs.unwrap_or(2),
+                poll: Duration::from_secs(5),
+            },
+        )),
+        None if principal.is_some() || !repos.is_empty() || max_runs.is_some() => {
+            return Err("--principal, --repo and --max-sprouts need --trellis".to_owned());
+        }
+        None => None,
+    };
     Ok(Serve {
         db: db.ok_or("missing --db")?,
         listen: listen.ok_or("missing --listen")?,
         allowed: AllowedLogins::new(logins).map_err(|e| e.to_string())?,
         mcp_listen,
+        dispatch,
     })
 }
 
 async fn run(serve: Serve) -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(&serve.db).await?;
+    if let Some((trellis, config)) = serve.dispatch {
+        tracing::info!(
+            "dispatching as {} with at most {} sprouts",
+            config.principal,
+            config.max_runs
+        );
+        tokio::spawn(Dispatcher::new(store.clone(), trellis, config).run());
+    }
     let listener = tokio::net::TcpListener::bind(serve.listen).await?;
     tracing::info!("operator UI and API on {}", listener.local_addr()?);
     let operator = axum::serve(listener, api::router(store.clone(), serve.allowed));

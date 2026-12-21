@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,19 +10,38 @@ const ui = join(root, "web/dist/index.html");
 export const login = "e2e@example.com";
 
 /**
- * Starts the real `tendril serve` on a fresh database and a free port, and
- * hands its URL to the tests in TENDRIL_URL. It builds nothing.
+ * Starts two real `tendril serve`s, each on a fresh database and a free port.
+ * TENDRIL_URL runs no sprouts. TENDRIL_DISPATCH_URL dispatches to the fake
+ * Trellis host in tests/fixtures, whose runs print the lines in
+ * e2e/fake-run.sh. It builds nothing.
  */
-export default async function startTendril() {
+export default async function startTendrils() {
   for (const [path, build] of [
     [binary, "cargo build"],
     [ui, "pnpm build"],
   ]) {
     if (!existsSync(path!)) throw new Error(`${path} is missing. Run \`${build}\` first.`);
   }
+  const plain = await startTendril([]);
+  const fake = mkdtempSync(join(tmpdir(), "tendril-e2e-fake-"));
+  copyFileSync(join(root, "web/e2e/fake-run.sh"), join(fake, "on-run"));
+  const trellis = `env FAKE_DIR=${fake} ${join(root, "tests/fixtures/fake-trellis-host")}`;
+  const dispatching = await startTendril(["--trellis", trellis]);
+  process.env.TENDRIL_URL = plain.url;
+  process.env.TENDRIL_DISPATCH_URL = dispatching.url;
+
+  return async () => {
+    await plain.stop();
+    await dispatching.stop();
+    rmSync(fake, { recursive: true, force: true });
+  };
+}
+
+async function startTendril(extra: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "tendril-e2e-"));
   const url = `http://127.0.0.1:${await freePort()}`;
-  const server = spawn(binary, ["serve", "--db", join(dir, "tendril.db"), "--listen", url.slice("http://".length), "--allow-login", login], {
+  const args = ["serve", "--db", join(dir, "tendril.db"), "--listen", url.slice("http://".length), "--allow-login", login];
+  const server = spawn(binary, [...args, ...extra], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -40,11 +59,13 @@ export default async function startTendril() {
     if (Date.now() > deadline) throw new Error(`tendril serve did not answer within 10 s:\n${output}`);
     await new Promise((done) => setTimeout(done, 100));
   }
-  process.env.TENDRIL_URL = url;
 
-  return async () => {
-    server.kill();
-    rmSync(dir, { recursive: true, force: true });
+  return {
+    url,
+    stop: async () => {
+      server.kill();
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 

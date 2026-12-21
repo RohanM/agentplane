@@ -4,6 +4,7 @@ import type { Event, Task, TaskDetail, TaskId, TaskStateKind } from "../api";
 import { ActorName, Comments } from "../components/Comments";
 import { TaskStateBadge } from "../components/StateBadge";
 import { StateDetails } from "../components/StateDetails";
+import { Transcripts } from "../components/Transcript";
 import { Code, Muted, Pending, Prose, Section, useTitle } from "../components/ui";
 import { fullTime, timeAgo, useNow } from "../format";
 import { goalQuery, taskQuery } from "../queries";
@@ -44,6 +45,9 @@ function TaskView({ task }: { task: TaskDetail }) {
         <div>
           <Section title="Brief">
             <Prose text={task.brief} />
+          </Section>
+          <Section title="Transcript">
+            <Transcripts runs={task.runs} />
           </Section>
           <Section title="Comments" count={task.comments.length}>
             <Comments comments={task.comments} />
@@ -132,6 +136,9 @@ const EVENT_VERBS: Record<string, string> = {
   Finish: "finished it",
   Fail: "marked it failed",
   Cancel: "cancelled it",
+  SproutSpawned: "spawned the sprout",
+  RunSettled: "recorded the run's outcome",
+  SproutDestroyed: "destroyed the sprout",
 };
 
 function Events({ events }: { events: Event[] }) {

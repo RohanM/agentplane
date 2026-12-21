@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stands in for trellis in tests/dispatch.rs, keeping state in $FAKE_DIR as
+# Stands in for trellis in tests/dispatch.rs and web/e2e, keeping state in $FAKE_DIR as
 # Trellis keeps it on the host: agents/<name> exist until destroyed, and a
 # run (ADR 0042) is started once, runs detached from the reader, logs to
 # runs/<id>/log, and can be reattached from any line.

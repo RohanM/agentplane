@@ -418,7 +418,7 @@ pub struct InvalidStage(String);
 
 /// One sprout's run of a task: `gardener` spawned `sprout`, which runs as
 /// `id` in Trellis.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct RunRecord {
     pub id: RunId,
     pub task: TaskId,
@@ -430,6 +430,7 @@ pub struct RunRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct RunLine {
+    #[ts(type = "number")]
     pub line: i64,
     pub text: String,
 }

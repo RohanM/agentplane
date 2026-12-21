@@ -18,7 +18,7 @@ use ts_rs::TS;
 
 use crate::domain::{
     Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalSummary, InboxItem, ItemRef, NewGoal,
-    NewTask, Task, TaskCommand, TaskId,
+    NewTask, RunId, RunLine, RunRecord, Task, TaskCommand, TaskId,
 };
 use crate::store::{Store, StoreError};
 use crate::web;
@@ -78,6 +78,7 @@ pub fn router(store: Store, allowed: AllowedLogins) -> Router {
         .route("/tasks/{id}", get(task))
         .route("/tasks/{id}/commands", post(task_command))
         .route("/tasks/{id}/comments", post(task_comment))
+        .route("/runs/{run}/lines", get(run_lines))
         .route("/ready", get(ready))
         .route("/inbox", get(inbox))
         .route("/events", get(events))
@@ -187,6 +188,8 @@ pub(crate) struct TaskDetail {
     task: Task,
     comments: Vec<Comment>,
     events: Vec<Event>,
+    /// Newest first.
+    runs: Vec<RunRecord>,
 }
 
 const EVENT_LIMITS: std::ops::RangeInclusive<i64> = 1..=1000;
@@ -253,10 +256,12 @@ async fn task(State(store): State<Store>, Path(id): Path<TaskId>) -> Reply<TaskD
     let task = store.task(id).await?;
     let comments = store.comments(ItemRef::Task(id)).await?;
     let events = store.item_events(ItemRef::Task(id)).await?;
+    let runs = store.task_runs(id).await?;
     Ok(Json(TaskDetail {
         task,
         comments,
         events,
+        runs,
     }))
 }
 
@@ -289,15 +294,34 @@ async fn inbox(State(store): State<Store>) -> Reply<Vec<InboxItem>> {
     Ok(Json(store.inbox().await?))
 }
 
-async fn events(State(store): State<Store>, Query(query): Query<EventsQuery>) -> Reply<Vec<Event>> {
-    if !EVENT_LIMITS.contains(&query.limit) {
-        return Err(ApiError::BadRequest(format!(
-            "limit must be between {} and {}, got {}",
-            EVENT_LIMITS.start(),
-            EVENT_LIMITS.end(),
-            query.limit
-        )));
+/// A run's log lines after `after`, as Trellis printed them. Every line is
+/// untrusted agent output: the UI shows it as text.
+async fn run_lines(
+    State(store): State<Store>,
+    Path(run): Path<String>,
+    Query(query): Query<EventsQuery>,
+) -> Reply<Vec<RunLine>> {
+    check_limit(query.limit)?;
+    Ok(Json(
+        store
+            .run_lines(&RunId(run), query.after, query.limit)
+            .await?,
+    ))
+}
+
+fn check_limit(limit: i64) -> Result<(), ApiError> {
+    if EVENT_LIMITS.contains(&limit) {
+        return Ok(());
     }
+    Err(ApiError::BadRequest(format!(
+        "limit must be between {} and {}, got {limit}",
+        EVENT_LIMITS.start(),
+        EVENT_LIMITS.end(),
+    )))
+}
+
+async fn events(State(store): State<Store>, Query(query): Query<EventsQuery>) -> Reply<Vec<Event>> {
+    check_limit(query.limit)?;
     Ok(Json(store.events_after(query.after, query.limit).await?))
 }
 

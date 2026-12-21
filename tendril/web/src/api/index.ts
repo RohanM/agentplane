@@ -15,6 +15,12 @@ export type RepoName = string;
 
 export type RunId = string;
 
+export type RunStage = "Claimed" | "Spawned" | "Settled" | "Destroyed";
+
+export type RunRecord = { id: RunId, task: TaskId, goal: GoalId, gardener: AgentName, sprout: AgentName, stage: RunStage, };
+
+export type RunLine = { line: number, text: string, };
+
 export type NonBlank = string;
 
 export type Actor = "operator" | "tendril" | `agent:${string}`;
@@ -41,7 +47,11 @@ export type TaskStateKind = "Proposed" | "Open" | "Running" | "Waiting" | "Revie
 
 export type Party = "Operator" | "Gardener";
 
-export type TaskDetail = { comments: Array<Comment>, events: Array<Event>, id: TaskId, goal: GoalId, title: string, brief: string, profile: ProfileName, repo: RepoName | null, blocked_by: Array<TaskId>, discovered_from: TaskId | null, state: TaskState, };
+export type TaskDetail = { comments: Array<Comment>, events: Array<Event>, 
+/**
+ * Newest first.
+ */
+runs: Array<RunRecord>, id: TaskId, goal: GoalId, title: string, brief: string, profile: ProfileName, repo: RepoName | null, blocked_by: Array<TaskId>, discovered_from: TaskId | null, state: TaskState, };
 
 export type InboxItem = { goal_title: string, 
 /**
