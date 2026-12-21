@@ -490,6 +490,8 @@ pub struct WakeRecord {
     #[ts(type = "string")]
     pub started_at: Timestamp,
     pub stage: WakeStage,
+    /// Whether the gardener finished cleanly, once the wake has settled.
+    pub ok: Option<bool>,
     /// How the run ended, once it has.
     pub outcome: Option<String>,
 }

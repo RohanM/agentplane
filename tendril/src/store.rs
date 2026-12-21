@@ -37,6 +37,8 @@ pub enum StoreError {
     NoRun(RunId),
     #[error("schedule {0:?} is not a number and a unit (m, h, d or w), such as 6h")]
     BadSchedule(String),
+    #[error("a title is one line of text, with no newlines or control characters")]
+    BadTitle,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -101,6 +103,7 @@ impl Store {
     }
 
     pub async fn create_goal(&self, actor: &Actor, new: NewGoal) -> Result<Goal> {
+        check_title(&new.title)?;
         if let Some(schedule) = &new.schedule
             && crate::garden::parse_schedule(schedule).is_none()
         {
@@ -270,6 +273,7 @@ impl Store {
     }
 
     pub async fn create_task(&self, actor: &Actor, new: NewTask) -> Result<Task> {
+        check_title(&new.title)?;
         let mut tx = self.begin().await?;
         let goal = match fetch_goal(&mut *tx, new.goal).await {
             Err(StoreError::NotFound(item)) => Err(StoreError::UnknownReference(item)),
@@ -480,6 +484,26 @@ impl Store {
         self.commit(tx).await
     }
 
+    /// The task branch's commit before the run started: `None` until it is
+    /// recorded, then `Some(None)` when the branch did not exist.
+    pub async fn run_base(&self, run: &RunId) -> Result<Option<Option<String>>> {
+        let base: Option<String> = sqlx::query_scalar("SELECT base FROM runs WHERE id = ?")
+            .bind(run_key(run))
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        Ok(base.map(|b| Some(b).filter(|b| !b.is_empty())))
+    }
+
+    pub async fn set_run_base(&self, run: &RunId, head: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE runs SET base = ? WHERE id = ?")
+            .bind(head.unwrap_or(""))
+            .bind(run_key(run))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Stores line `line` of a run's log. A line already stored is kept, so
     /// a reattach that repeats lines changes nothing. It does not tick the
     /// event feed: run lines are not events.
@@ -603,8 +627,9 @@ impl Store {
     pub async fn settle_wake(&self, wake: &RunId, ok: bool, outcome: String) -> Result<()> {
         let mut tx = self.begin().await?;
         let record = fetch_wake(&mut *tx, wake_key(wake)).await?;
-        sqlx::query("UPDATE wakes SET stage = ?, outcome = ? WHERE id = ?")
+        sqlx::query("UPDATE wakes SET stage = ?, ok = ?, outcome = ? WHERE id = ?")
             .bind(WakeStage::Settled.as_str())
+            .bind(ok)
             .bind(&outcome)
             .bind(wake_key(wake))
             .execute(&mut *tx)
@@ -698,6 +723,15 @@ impl Store {
                 .await?,
         )
     }
+}
+
+/// Titles go into agents' prompts unquoted, in task lists and digests, so a
+/// title can't carry a line of its own.
+fn check_title(title: &str) -> Result<()> {
+    if title.chars().any(char::is_control) {
+        return Err(StoreError::BadTitle);
+    }
+    Ok(())
 }
 
 fn busy_if_taken(error: sqlx::Error, state: &TaskState) -> StoreError {
@@ -970,6 +1004,7 @@ impl FromRow<'_, SqliteRow> for WakeRecord {
             through_seq: row.try_get("through_seq")?,
             started_at: parse(row, "started_at")?,
             stage: parse(row, "stage")?,
+            ok: row.try_get("ok")?,
             outcome: row.try_get("outcome")?,
         })
     }

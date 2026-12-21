@@ -46,8 +46,6 @@ pub enum DispatchError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Trellis(#[from] TrellisError),
-    #[error("{0} is half made in Trellis: destroy it, and Tendril spawns it again")]
-    HalfMade(AgentName),
     #[error("git ls-remote {url}: {message}")]
     Git { url: String, message: String },
 }
@@ -271,7 +269,9 @@ fn was_cancelled(exit_line: Option<&str>) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
     pub name: String,
-    pub exists: bool,
+    /// The branch exists and points somewhere new since the run started. A
+    /// branch an earlier sprout pushed doesn't count until this one adds to it.
+    pub pushed: bool,
 }
 
 /// How a run ends a task that is still running it.
@@ -292,7 +292,7 @@ pub fn verdict(end: RunEnd, ending: &Ending, branch: Option<Branch>) -> TaskComm
                     .map(|e| format!(": {e}"))
                     .unwrap_or_default()
             )),
-            (Some(_), Some(Branch { name, exists: true })) => TaskCommand::SubmitForReview {
+            (Some(_), Some(Branch { name, pushed: true })) => TaskCommand::SubmitForReview {
                 branch: name,
                 pr: None,
             },
@@ -300,9 +300,9 @@ pub fn verdict(end: RunEnd, ending: &Ending, branch: Option<Branch>) -> TaskComm
                 Some(_),
                 Some(Branch {
                     name,
-                    exists: false,
+                    pushed: false,
                 }),
-            ) => fail(format!("the sprout finished without pushing {name}")),
+            ) => fail(format!("the sprout finished without pushing to {name}")),
             (Some(answer), None) => TaskCommand::Finish {
                 outcome: answer.text.clone(),
             },
@@ -310,9 +310,10 @@ pub fn verdict(end: RunEnd, ending: &Ending, branch: Option<Branch>) -> TaskComm
     }
 }
 
-/// Whether `branch` exists at `url`, from `git ls-remote`. Tendril runs git
-/// with its own credentials, so the remote must be readable by its user.
-pub async fn branch_exists(url: &str, branch: &str) -> Result<bool> {
+/// The commit `branch` points at in `url`, or `None` when it doesn't exist,
+/// from `git ls-remote`. Tendril runs git with its own credentials, so the
+/// remote must be readable by its user.
+pub async fn branch_head(url: &str, branch: &str) -> Result<Option<String>> {
     let output = Command::new("git")
         .args(["ls-remote", "--exit-code", "--heads", url])
         .arg(format!("refs/heads/{branch}"))
@@ -325,8 +326,11 @@ pub async fn branch_exists(url: &str, branch: &str) -> Result<bool> {
             message: e.to_string(),
         })?;
     match output.status.code() {
-        Some(0) => Ok(true),
-        Some(2) => Ok(false),
+        Some(0) => Ok(String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .next()
+            .map(str::to_owned)),
+        Some(2) => Ok(None),
         _ => Err(DispatchError::Git {
             url: url.to_owned(),
             message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -445,12 +449,20 @@ impl Dispatcher {
             if goal.state != GoalState::Active || wakes.iter().any(|w| w.goal == goal.id) {
                 continue;
             }
-            let last = self.store.goal_wakes(goal.id).await?.into_iter().next();
-            let after = last.as_ref().map_or(0, |w| w.through_seq);
+            let wakes = self.store.goal_wakes(goal.id).await?;
+            let last = wakes.first();
+            // New events since any wake trigger one; the digest goes back to
+            // the last wake that ended ok, so a failed wake's events are shown
+            // again rather than lost.
+            let seen = last.map_or(0, |w| w.through_seq);
+            let after = wakes
+                .iter()
+                .find(|w| w.ok == Some(true))
+                .map_or(0, |w| w.through_seq);
             let gardener = gardener_name(&self.config.principal, goal.id);
             let events = self
                 .store
-                .wake_events(goal.id, &gardener, after, through)
+                .wake_events(goal.id, &gardener, seen, through)
                 .await?;
             let scheduled = garden::schedule_due(
                 goal.schedule.as_deref(),
@@ -534,24 +546,16 @@ impl Dispatcher {
         let gardener = gardener_name(&self.config.principal, goal.id);
         match agents.get(&gardener) {
             Some(true) => {}
-            Some(false) => return Err(DispatchError::HalfMade(gardener)),
-            None => {
-                let goal_tag = goal.id.to_string();
-                let name = self
-                    .trellis
-                    .spawn(
-                        &self.config.principal,
-                        &goal.gardener_profile,
-                        &gardener_suffix(goal.id),
-                        &[Tag("goal", &goal_tag)],
-                    )
+            // A spawn that stopped part-way. Its token was never written, so
+            // it never ran and owns nothing: destroy it and spawn it again.
+            Some(false) => {
+                self.trellis
+                    .destroy(&self.config.principal, &gardener)
                     .await?;
-                if name != gardener {
-                    return Err(TrellisError::BadName(name.to_string()).into());
-                }
-                // Later steps in this pass share the gardener.
-                agents.insert(name, true);
+                agents.remove(&gardener);
+                self.spawn_gardener(goal, &gardener, agents).await?;
             }
+            None => self.spawn_gardener(goal, &gardener, agents).await?,
         }
         if goal.gardener.is_none() {
             self.store
@@ -561,10 +565,40 @@ impl Dispatcher {
         Ok(())
     }
 
+    async fn spawn_gardener(
+        &self,
+        goal: &Goal,
+        gardener: &AgentName,
+        agents: &mut BTreeMap<AgentName, bool>,
+    ) -> Result<()> {
+        let goal_tag = goal.id.to_string();
+        let name = self
+            .trellis
+            .spawn(
+                &self.config.principal,
+                &goal.gardener_profile,
+                &gardener_suffix(goal.id),
+                &[Tag("goal", &goal_tag)],
+            )
+            .await?;
+        if name != *gardener {
+            return Err(TrellisError::BadName(name.to_string()).into());
+        }
+        // Later steps in this pass share the gardener.
+        agents.insert(name, true);
+        Ok(())
+    }
+
     /// Makes sure the goal's gardener and the run's sprout exist, then marks
     /// the run spawned. A refusal from Trellis fails the task.
     async fn spawn(&self, run: &RunRecord, agents: &mut BTreeMap<AgentName, bool>) -> Result<()> {
         let task = self.store.task(run.task).await?;
+        // The operator cancelled the task before its sprout existed: there is
+        // nothing to start, and the run must not hold a slot.
+        if !matches!(&task.state, TaskState::Running { run: r, .. } if *r == run.id) {
+            let reason = "the task left Running before its sprout was spawned".to_owned();
+            return self.fail(run, reason).await;
+        }
         let goal = self.store.goal(run.goal).await?;
         if let Some(repo) = &task.repo
             && !self.config.repos.contains_key(repo)
@@ -625,8 +659,8 @@ impl Dispatcher {
             .await?)
     }
 
-    /// Makes sure a driver is reading the run, and cancels the run once the
-    /// operator has cancelled its task.
+    /// Makes sure a driver is reading the run, and cancels the run once its
+    /// task no longer needs it.
     async fn follow(&mut self, run: &RunRecord) -> Result<()> {
         if !self.drivers.contains_key(&run.id.0) {
             let driver = Driver {
@@ -646,8 +680,16 @@ impl Dispatcher {
         }
         // A driver is reading the run, so it has started, or is starting:
         // Trellis says there is no such run until then, and this is retried.
+        // The task left this run other than by the sprout asking a question:
+        // the operator cancelled it, or finished or failed it by hand. The
+        // sprout should stop. After a question the sprout stops by itself.
         let task = self.store.task(run.task).await?;
-        if task.state == TaskState::Cancelled && !self.cancelled.contains(&run.id.0) {
+        let left = match &task.state {
+            TaskState::Running { run: r, .. } => *r != run.id,
+            TaskState::Waiting { .. } => false,
+            _ => true,
+        };
+        if left && !self.cancelled.contains(&run.id.0) {
             self.trellis
                 .cancel(&run.gardener, &run.sprout, &run.id)
                 .await?;
@@ -712,6 +754,17 @@ impl Driver {
                 .await?;
             return Ok(());
         }
+        // Where the branch was before this sprout, so an earlier sprout's
+        // push is not taken for this one's. Recorded once, before the run.
+        let base = match (url, self.store.run_base(&run.id).await?) {
+            (Some(url), None) => {
+                let head = branch_head(url, &branch).await?;
+                self.store.set_run_base(&run.id, head.as_deref()).await?;
+                head
+            }
+            (_, Some(base)) => base,
+            (None, None) => None,
+        };
         let reader = match self
             .trellis
             .run(&run.gardener, &run.sprout, &run.id, from, None, &prompt)
@@ -733,7 +786,10 @@ impl Driver {
                 .is_some_and(|a| a.stop_reason == "stop");
         let checked = match url {
             Some(url) => Some(Branch {
-                exists: clean && branch_exists(url, &branch).await?,
+                pushed: clean && {
+                    let head = branch_head(url, &branch).await?;
+                    head.is_some() && head != base
+                },
                 name: branch.clone(),
             }),
             None => None,
@@ -804,6 +860,17 @@ struct WakeDriver {
 
 impl WakeDriver {
     async fn drive(self) -> Result<()> {
+        let (ok, outcome) = match self.run().await {
+            Ok(ended) => ended,
+            // Trellis failed or refused: end the wake. Its digest is shown
+            // again on the next wake, so nothing is lost by not retrying.
+            Err(DispatchError::Trellis(error)) => (false, format!("Trellis: {error}")),
+            Err(error) => return Err(error),
+        };
+        Ok(self.store.settle_wake(&self.wake.id, ok, outcome).await?)
+    }
+
+    async fn run(&self) -> Result<(bool, String)> {
         let wake = &self.wake;
         let goal = self.store.goal(wake.goal).await?;
         let tasks = self.store.goal_tasks(goal.id).await?;
@@ -817,21 +884,20 @@ impl WakeDriver {
         };
         let prompt = garden::prompt(&goal, &tasks, &garden::digest(&events, &tasks), &setting);
         let from = self.store.next_run_line(&wake.id).await?;
-        let caller = &self.config.principal;
-        let reader = match self
+        let reader = self
             .trellis
-            .run(caller, &wake.gardener, &wake.id, from, None, &prompt)
-            .await
-        {
-            Ok(reader) => reader,
-            Err(error) => return self.refused_or(error).await,
-        };
-        let end = match read_to_end(&self.store, &wake.id, reader).await? {
-            Ok(end) => end,
-            Err(error) => return self.refused_or(error).await,
-        };
+            .run(
+                &self.config.principal,
+                &wake.gardener,
+                &wake.id,
+                from,
+                None,
+                &prompt,
+            )
+            .await?;
+        let end = read_to_end(&self.store, &wake.id, reader).await??;
         let ending = ending(&self.store, &wake.id).await?;
-        let (ok, outcome) = match verdict(end, &ending, None) {
+        Ok(match verdict(end, &ending, None) {
             TaskCommand::Fail { reason } => (false, reason),
             _ => (
                 true,
@@ -841,22 +907,7 @@ impl WakeDriver {
                     .filter(|t| !t.trim().is_empty())
                     .unwrap_or_else(|| "The gardener finished.".to_owned()),
             ),
-        };
-        Ok(self.store.settle_wake(&wake.id, ok, outcome).await?)
-    }
-
-    async fn refused_or(&self, error: TrellisError) -> Result<()> {
-        match error {
-            TrellisError::Refused(reason) => Ok(self
-                .store
-                .settle_wake(
-                    &self.wake.id,
-                    false,
-                    format!("Trellis refused the run: {reason}"),
-                )
-                .await?),
-            error => Err(error.into()),
-        }
+        })
     }
 }
 
@@ -875,10 +926,10 @@ mod tests {
         }
     }
 
-    fn branch(exists: bool) -> Option<Branch> {
+    fn branch(pushed: bool) -> Option<Branch> {
         Some(Branch {
             name: "td/g1-t2".into(),
-            exists,
+            pushed,
         })
     }
 
@@ -929,7 +980,7 @@ mod tests {
                 RunEnd::Exited,
                 answer("stop", "x"),
                 branch(false),
-                "without pushing td/g1-t2",
+                "without pushing to td/g1-t2",
             ),
             (RunEnd::Exited, error, branch(true), "400: bad request"),
             (RunEnd::Exited, Ending::default(), None, "no answer"),

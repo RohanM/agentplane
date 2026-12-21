@@ -185,3 +185,56 @@ async fn cancel_names_the_run() {
         .unwrap();
     assert_eq!(fake.read("argv"), "--as td run td-g1 --id w7 --cancel\n");
 }
+
+#[tokio::test]
+async fn a_cut_off_last_line_is_not_a_line() {
+    let fake = Fake::new();
+    fake.set("cut", "");
+    let mut run = fake
+        .trellis
+        .run(
+            &name("td-g1"),
+            &name("td-g1-t2"),
+            &RunId("r1".into()),
+            1,
+            None,
+            "x",
+        )
+        .await
+        .unwrap();
+    let mut numbers = Vec::new();
+    while let Some((n, _)) = run.next_line().await.unwrap() {
+        numbers.push(n);
+    }
+    assert_eq!(numbers, [1, 2, 3, 4], "line 5 is read whole on a reattach");
+}
+
+#[tokio::test]
+async fn a_reattach_that_never_reads_a_large_prompt_does_not_hang() {
+    let fake = Fake::new();
+    fake.set("noread", "");
+    let prompt = "p".repeat(4 << 20);
+    let read = async {
+        let mut run = fake
+            .trellis
+            .run(
+                &name("td-g1"),
+                &name("td-g1-t2"),
+                &RunId("r1".into()),
+                7,
+                None,
+                &prompt,
+            )
+            .await
+            .unwrap();
+        let mut count = 0;
+        while run.next_line().await.unwrap().is_some() {
+            count += 1;
+        }
+        count
+    };
+    let count = tokio::time::timeout(std::time::Duration::from_secs(20), read)
+        .await
+        .expect("reading the replayed log must not wait on stdin");
+    assert_eq!(count, 20000);
+}

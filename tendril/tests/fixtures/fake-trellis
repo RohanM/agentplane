@@ -12,11 +12,17 @@ case "$mode:$1" in
   ok:destroy) echo "destroyed $2" ;;
   ok:run)
     if [[ " $* " == *" --cancel "* ]]; then echo "cancelled"; exit 0; fi
+    if [[ -e "$FAKE_DIR/noread" ]]; then
+      # A reattach: Trellis replays the log and never reads stdin.
+      for n in $(seq 1 20000); do printf '{"line":%d,"pad":"%090d"}\n' "$n" 0; done
+      exit 0
+    fi
     cat >"$FAKE_DIR/stdin"
     from=1
     set -- "$@"
     while (( $# )); do [[ "$1" == --from ]] && from=$2; shift; done
     for n in 1 2 3 4; do (( n >= from )) && echo "{\"line\":$n}"; done
+    if [[ -e "$FAKE_DIR/cut" ]]; then printf '{"line":5,"cut'; fi
     echo "run warning" >&2
     exit "$(cat "$FAKE_DIR/exit" 2>/dev/null || echo 0)" ;;
   *) echo "trellis: unexpected $mode:$1" >&2; exit 1 ;;

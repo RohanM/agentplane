@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::process::Stdio;
 
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
@@ -149,17 +149,18 @@ impl Trellis {
             .stderr(Stdio::piped())
             .spawn()?;
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        // Trellis ignores stdin when the run has started, and may exit
-        // without reading it.
-        match stdin.write_all(task.as_bytes()).await {
-            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e.into()),
-            _ => drop(stdin),
-        }
+        // Written from its own task: on a reattach Trellis prints the log and
+        // never reads stdin, so writing a large prompt before reading stdout
+        // would block both sides. A broken pipe means Trellis didn't want it.
+        let task = task.to_owned();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(task.as_bytes()).await;
+        });
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = collect(child.stderr.take().expect("stderr is piped"));
         Ok(Run {
             child,
-            lines: BufReader::new(stdout).lines(),
+            stdout: BufReader::new(stdout),
             next: from,
             stderr,
         })
@@ -191,7 +192,7 @@ fn collect(mut stream: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Jo
 /// A run being read. Every line is untrusted agent output.
 pub struct Run {
     child: Child,
-    lines: Lines<BufReader<ChildStdout>>,
+    stdout: BufReader<ChildStdout>,
     next: u64,
     stderr: JoinHandle<String>,
 }
@@ -200,12 +201,19 @@ impl Run {
     /// The next log line and its number, counted from 1 over the whole run,
     /// so a reader that stops can pass the next number as `from`.
     pub async fn next_line(&mut self) -> Result<Option<(u64, String)>> {
-        let Some(line) = self.lines.next_line().await? else {
+        let mut bytes = Vec::new();
+        self.stdout.read_until(b'\n', &mut bytes).await?;
+        // A last line with no newline was cut off when trellis stopped. It is
+        // not a line yet: a reattach from its number reads it whole.
+        if bytes.pop() != Some(b'\n') {
             return Ok(None);
-        };
+        }
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
         let number = self.next;
         self.next += 1;
-        Ok(Some((number, line)))
+        Ok(Some((number, String::from_utf8_lossy(&bytes).into_owned())))
     }
 
     /// Waits for `trellis run` to exit, after the last line.

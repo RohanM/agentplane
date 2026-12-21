@@ -342,7 +342,7 @@ async fn a_sprout_that_pushes_nothing_or_errors_fails_the_task() {
         other => panic!("expected Failed, got {other:?}"),
     };
     assert!(
-        reason(&first).contains("without pushing td/g1-t1"),
+        reason(&first).contains("without pushing to td/g1-t1"),
         "{}",
         reason(&first)
     );
@@ -680,7 +680,10 @@ async fn what_the_gardener_does_never_wakes_it_but_how_its_tasks_end_does() {
         "cat >/dev/null\necho '{}'",
         answer("it is 42", "stop")
     ));
-    host.on_wake("cat >/dev/null\nif [[ $RUN == w1 ]]; then wait_for planned; fi");
+    host.on_wake(&format!(
+        "cat >/dev/null\nif [[ $RUN == w1 ]]; then wait_for planned; fi\necho '{}'",
+        answer("planned", "stop")
+    ));
     let goal = host.goal(None).await;
     let mut dispatcher = host.dispatcher(2);
     host.until_wakes(&mut dispatcher, goal, |w| w.len() == 1)
@@ -863,4 +866,142 @@ async fn a_schedule_wakes_the_gardener_after_its_period() {
         host.read("runs/w2/task")
             .contains("This is a scheduled wake.")
     );
+}
+
+#[tokio::test]
+async fn a_half_made_gardener_is_rebuilt_not_left_blocking() {
+    let host = Host::new().await;
+    host.on_run(&format!("cat >/dev/null\necho '{}'", answer("ok", "stop")));
+    std::fs::create_dir_all(host.fake().join("agents")).unwrap();
+    std::fs::write(host.fake().join("agents/td-g1"), "false").unwrap();
+    let task = host.task(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    let task = host
+        .until(&mut dispatcher, task.id, |_, s| settled(s))
+        .await;
+    assert!(
+        matches!(task.state, TaskState::Done { .. }),
+        "{:?}",
+        task.state
+    );
+    assert_eq!(host.calls("--as td destroy td-g1"), 1);
+    assert_eq!(host.calls("--as td spawn gardener g1 --tag goal G-1"), 1);
+}
+
+#[tokio::test]
+async fn a_task_cancelled_before_its_sprout_is_spawned_never_spawns_one() {
+    let host = Host::new().await;
+    let task = host.task(None).await;
+    host.store
+        .claim_run(task.id, &name("td-g1"), &name("td-g1-t1"))
+        .await
+        .unwrap();
+    host.store
+        .apply_task_command(&Actor::Operator, task.id, TaskCommand::Cancel)
+        .await
+        .unwrap();
+    let mut dispatcher = host.dispatcher(2);
+    host.until(&mut dispatcher, task.id, |_, s| settled(s))
+        .await;
+    assert_eq!(
+        host.calls("--as td-g1 spawn sprout t1 --tag goal G-1 --tag task T-1"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_sprout_after_review_must_push_something_new() {
+    let host = Host::new().await;
+    // r1 pushes the branch; r2 only says it is done.
+    host.on_run(&format!(
+        "if [[ $RUN == r1 ]]; then {PUSH}\nelse cat >/dev/null; fi\necho '{}'",
+        answer("done", "stop")
+    ));
+    let task = host.task(Some("demo")).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until(&mut dispatcher, task.id, |_, s| settled(s))
+        .await;
+    host.store
+        .apply_task_command(
+            &Actor::Operator,
+            task.id,
+            TaskCommand::Reject {
+                comment: NonBlank::try_from("Add a test.".to_owned()).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let task = host
+        .until(&mut dispatcher, task.id, |_, s| s.len() == 2 && settled(s))
+        .await;
+    match task.state {
+        TaskState::Failed { reason } => {
+            assert!(reason.contains("without pushing to td/g1-t1"), "{reason}")
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_operator_finishing_a_running_task_stops_its_sprout() {
+    let host = Host::new().await;
+    host.on_run("cat >/dev/null\necho '{\"type\":\"turn_start\"}'\nsleep 30");
+    let task = host.task(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    for _ in 0..200 {
+        dispatcher.step().await.unwrap();
+        if host.lines("r1").await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    host.store
+        .apply_task_command(
+            &Actor::Operator,
+            task.id,
+            TaskCommand::Finish {
+                outcome: "Did it myself.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let task = host
+        .until(&mut dispatcher, task.id, |_, s| settled(s))
+        .await;
+    assert_eq!(
+        task.state,
+        TaskState::Done {
+            outcome: "Did it myself.".into()
+        }
+    );
+    assert_eq!(host.calls("--as td-g1 run td-g1-t1 --id r1 --cancel"), 1);
+    assert_eq!(host.agents(), ["td-g1"]);
+}
+
+#[tokio::test]
+async fn what_a_failed_wake_missed_comes_back_in_the_next() {
+    let host = Host::new().await;
+    host.on_wake(&format!(
+        "cat >/dev/null\nif [[ $RUN == w1 ]]; then echo '{}'; else echo '{}'; fi",
+        answer("", "error"),
+        answer("ok", "stop")
+    ));
+    let goal = host.goal(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(1))
+        .await;
+    host.idle(&mut dispatcher).await;
+    assert_eq!(host.read("wakes"), "w1\n", "a failure alone does not retry");
+    host.store
+        .add_comment(&Actor::Operator, ItemRef::Goal(goal), "Try again.".into())
+        .await
+        .unwrap();
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(2))
+        .await;
+    let prompt = host.read("runs/w2/task");
+    assert!(
+        prompt.contains("The operator created this goal."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Try again."), "{prompt}");
 }

@@ -25,6 +25,10 @@ export type WakeStage = "Started" | "Settled";
 
 export type WakeRecord = { id: RunId, goal: GoalId, gardener: AgentName, after_seq: number, through_seq: number, started_at: string, stage: WakeStage, 
 /**
+ * Whether the gardener finished cleanly, once the wake has settled.
+ */
+ok: boolean | null, 
+/**
  * How the run ended, once it has.
  */
 outcome: string | null, };
