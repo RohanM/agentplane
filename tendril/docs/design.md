@@ -183,7 +183,7 @@ Trellis can also drop two planned items. The mailbox and the message triggers fr
 
 One binary, `tendril serve`, holds the server, the dispatcher, the wake scheduler, and the UI. It listens on `127.0.0.1` only.
 
-You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. Another service on the host holds port 443. Tendril was first served on 8443. On 2026-12-21, `tailscale serve status` showed it on 7443 instead, at `https://<host>.<tailnet>.ts.net:7443`. The live feed works through it (operator, 2026-12-21).
+You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. Serve it on any free HTTPS port, such as `sudo tailscale serve --bg --https=8443 7777`, and open `https://<host>.<tailnet>.ts.net:8443`. The live feed works through it (operator, 2026-12-21).
 
 Tendril has no login page. `tailscale serve` adds a `Tailscale-User-Login` header to each request, and `tendril serve --allow-login <login>` (repeatable, required) accepts a request, to the API or the UI, only when that header names an allowed login. Any other request gets 403. Tendril trusts the header because it listens on loopback alone, where only `tailscale serve` can reach it. Tailscale's `addTailscaleIdentityHeaders` deletes every copy of the header a client sent before it proxies, even when it sets none, as for tagged devices (read in source on Tailscale's main branch; the host runs 1.106.6). `TODO`: confirm it on the host, as in 2b's check.
 
