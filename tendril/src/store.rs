@@ -12,9 +12,9 @@ use sqlx::{FromRow, Row, Sqlite, Transaction};
 use tokio::sync::watch;
 
 use crate::domain::{
-    Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalState, GoalSummary, InboxItem, ItemRef,
-    NewGoal, NewTask, Task, TaskCommand, TaskId, TaskState, TransitionError, apply_goal,
-    apply_task,
+    Actor, AgentName, Caller, Comment, Event, Goal, GoalCommand, GoalId, GoalState, GoalSummary,
+    InboxItem, ItemRef, NewGoal, NewTask, Task, TaskCommand, TaskId, TaskState, TransitionError,
+    apply_goal, apply_task,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +31,8 @@ pub enum StoreError {
     GoalClosed(GoalId),
     #[error("blocker {blocker} belongs to {goal}, not to the task's goal")]
     ForeignBlocker { blocker: TaskId, goal: GoalId },
+    #[error("agent {0} already gardens a goal or runs a task")]
+    AgentBusy(AgentName),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -156,6 +158,88 @@ impl Store {
         Ok(Goal { state, ..goal })
     }
 
+    /// Names the agent that holds a goal. Tendril calls this when it spawns
+    /// the gardener, so it is not on the operator's API.
+    pub async fn assign_gardener(
+        &self,
+        actor: &Actor,
+        id: GoalId,
+        agent: AgentName,
+    ) -> Result<Goal> {
+        let mut tx = self.begin().await?;
+        let goal = fetch_goal(&mut *tx, id).await?;
+        sqlx::query("UPDATE goals SET gardener = ? WHERE id = ?")
+            .bind(agent.as_str())
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| match e {
+                sqlx::Error::Database(db) if db.is_unique_violation() => {
+                    StoreError::AgentBusy(agent.clone())
+                }
+                e => e.into(),
+            })?;
+        record(
+            &mut tx,
+            actor,
+            ItemRef::Goal(id),
+            "GardenerAssigned",
+            &agent,
+        )
+        .await?;
+        self.commit(tx).await?;
+        Ok(Goal {
+            gardener: Some(agent),
+            ..goal
+        })
+    }
+
+    pub async fn set_journal(&self, actor: &Actor, id: GoalId, journal: String) -> Result<Goal> {
+        let mut tx = self.begin().await?;
+        let goal = fetch_goal(&mut *tx, id).await?;
+        sqlx::query("UPDATE goals SET journal = ? WHERE id = ?")
+            .bind(&journal)
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        record(
+            &mut tx,
+            actor,
+            ItemRef::Goal(id),
+            "JournalUpdated",
+            &journal,
+        )
+        .await?;
+        self.commit(tx).await?;
+        Ok(Goal { journal, ..goal })
+    }
+
+    /// What `agent` is right now, or `None` when it neither gardens a goal
+    /// nor runs a task.
+    pub async fn caller(&self, agent: &AgentName) -> Result<Option<Caller>> {
+        let goal: Option<i64> = sqlx::query_scalar("SELECT id FROM goals WHERE gardener = ?")
+            .bind(agent.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        if let Some(goal) = goal {
+            return Ok(Some(Caller::Gardener {
+                agent: agent.clone(),
+                goal: GoalId(goal),
+            }));
+        }
+        let task: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT id, goal_id FROM tasks WHERE state_kind = 'Running' AND state ->> '$.agent' = ?",
+        )
+        .bind(agent.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(task.map(|(task, goal)| Caller::Sprout {
+            agent: agent.clone(),
+            task: TaskId(task),
+            goal: GoalId(goal),
+        }))
+    }
+
     pub async fn create_task(&self, actor: &Actor, new: NewTask) -> Result<Task> {
         let mut tx = self.begin().await?;
         let goal = match fetch_goal(&mut *tx, new.goal).await {
@@ -245,7 +329,8 @@ impl Store {
             .bind(Json(&state))
             .bind(id.0)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|e| busy_if_taken(e, &state))?;
         record(&mut tx, actor, ItemRef::Task(id), kind, &state).await?;
         if let Some(body) = answer {
             insert_comment(&mut tx, actor, ItemRef::Task(id), body).await?;
@@ -319,6 +404,17 @@ impl Store {
                 .fetch_all(&self.pool)
                 .await?,
         )
+    }
+}
+
+fn busy_if_taken(error: sqlx::Error, state: &TaskState) -> StoreError {
+    match (error, state) {
+        (sqlx::Error::Database(db), TaskState::Running { agent, .. })
+            if db.is_unique_violation() =>
+        {
+            StoreError::AgentBusy(agent.clone())
+        }
+        (error, _) => error.into(),
     }
 }
 

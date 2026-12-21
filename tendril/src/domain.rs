@@ -336,6 +336,41 @@ impl From<Actor> for String {
 #[error("invalid actor {0:?}")]
 pub struct InvalidActor(String);
 
+/// What an agent is to Tendril, worked out from its name on every call.
+/// A gardener is the agent named in a goal's `gardener`. A sprout is the
+/// agent named in a `Running` task. The unique indexes in migration 0003
+/// keep each name to one goal and one running task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    Gardener {
+        agent: AgentName,
+        goal: GoalId,
+    },
+    Sprout {
+        agent: AgentName,
+        task: TaskId,
+        goal: GoalId,
+    },
+}
+
+impl Caller {
+    pub fn agent(&self) -> &AgentName {
+        match self {
+            Caller::Gardener { agent, .. } | Caller::Sprout { agent, .. } => agent,
+        }
+    }
+
+    pub fn goal(&self) -> GoalId {
+        match self {
+            Caller::Gardener { goal, .. } | Caller::Sprout { goal, .. } => *goal,
+        }
+    }
+
+    pub fn actor(&self) -> Actor {
+        Actor::Agent(self.agent().clone())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Comment {
     pub id: i64,

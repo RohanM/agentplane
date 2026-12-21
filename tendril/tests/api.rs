@@ -854,3 +854,25 @@ async fn a_refused_request_changes_nothing() {
     let (_, goals) = app.get("/api/goals").await;
     assert_eq!(goals, json!([]));
 }
+
+#[tokio::test]
+async fn an_agent_runs_one_task_at_a_time() {
+    let app = App::new().await;
+    let goal = app.create_goal().await;
+    let t1 = app.create_task(&goal, json!({})).await;
+    let t2 = app.create_task(&goal, json!({})).await;
+    let claim = |run: &str| json!({"kind": "Claim", "agent": "sprout-1", "run": run});
+    assert_eq!(app.command(&t1, claim("r1")).await, StatusCode::OK);
+    let (status, reply) = app
+        .post(&format!("/api/tasks/{t2}/commands"), claim("r2"))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(app.task_state(&t2).await, "Open");
+
+    assert_eq!(
+        app.command(&t1, json!({"kind": "Finish", "outcome": "ok"}))
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(app.command(&t2, claim("r2")).await, StatusCode::OK);
+}
