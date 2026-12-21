@@ -4,6 +4,7 @@ import { lazy, Suspense } from "react";
 import type { GoalId } from "../api";
 import { CommentForm, GoalActions } from "../components/Actions";
 import { Comments } from "../components/Comments";
+import { Transcripts, wakeRun } from "../components/Transcript";
 import { GoalStateBadge } from "../components/StateBadge";
 import { Code, Muted, Pending, Prose, Section, useTitle } from "../components/ui";
 import { goalQuery } from "../queries";
@@ -62,6 +63,9 @@ export function GoalPage({ id }: { id: GoalId }) {
           </Section>
           <Section title="Journal">
             <Prose text={goal.journal} empty="The gardener has not written anything yet." />
+          </Section>
+          <Section title="Gardener" count={goal.wakes.length}>
+            <Transcripts runs={goal.wakes.map(wakeRun)} empty="The gardener has not woken yet." />
           </Section>
         </div>
         <div>

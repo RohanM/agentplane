@@ -5,7 +5,7 @@ import { CommentForm, TaskActions } from "../components/Actions";
 import { ActorName, Comments } from "../components/Comments";
 import { TaskStateBadge } from "../components/StateBadge";
 import { StateDetails } from "../components/StateDetails";
-import { Transcripts } from "../components/Transcript";
+import { sproutRun, Transcripts } from "../components/Transcript";
 import { Code, Muted, Pending, Prose, Section, useTitle } from "../components/ui";
 import { fullTime, timeAgo, useNow } from "../format";
 import { goalQuery, taskQuery } from "../queries";
@@ -51,7 +51,7 @@ function TaskView({ task }: { task: TaskDetail }) {
             <Prose text={task.brief} />
           </Section>
           <Section title="Transcript">
-            <Transcripts runs={task.runs} />
+            <Transcripts runs={task.runs.map(sproutRun)} empty="No sprout has run this task yet." />
           </Section>
           <Section title="Comments" count={task.comments.length}>
             <Comments comments={task.comments} />

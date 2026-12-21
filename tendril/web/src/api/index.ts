@@ -21,6 +21,14 @@ export type RunRecord = { id: RunId, task: TaskId, goal: GoalId, gardener: Agent
 
 export type RunLine = { line: number, text: string, };
 
+export type WakeStage = "Started" | "Settled";
+
+export type WakeRecord = { id: RunId, goal: GoalId, gardener: AgentName, after_seq: number, through_seq: number, started_at: string, stage: WakeStage, 
+/**
+ * How the run ended, once it has.
+ */
+outcome: string | null, };
+
 export type NonBlank = string;
 
 export type Actor = "operator" | "tendril" | `agent:${string}`;
@@ -37,7 +45,11 @@ export type GoalSummary = {
  */
 task_counts: { [key in TaskStateKind]?: number }, id: GoalId, title: string, charter: string, journal: string, gardener_profile: ProfileName, gardener: AgentName | null, schedule: string | null, state: GoalState, };
 
-export type GoalDetail = { tasks: Array<Task>, comments: Array<Comment>, id: GoalId, title: string, charter: string, journal: string, gardener_profile: ProfileName, gardener: AgentName | null, schedule: string | null, state: GoalState, };
+export type GoalDetail = { tasks: Array<Task>, comments: Array<Comment>, 
+/**
+ * The gardener's wakes, newest first.
+ */
+wakes: Array<WakeRecord>, id: GoalId, title: string, charter: string, journal: string, gardener_profile: ProfileName, gardener: AgentName | null, schedule: string | null, state: GoalState, };
 
 export type Task = { id: TaskId, goal: GoalId, title: string, brief: string, profile: ProfileName, repo: RepoName | null, blocked_by: Array<TaskId>, discovered_from: TaskId | null, state: TaskState, };
 

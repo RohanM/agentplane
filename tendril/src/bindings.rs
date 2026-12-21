@@ -7,6 +7,7 @@ use crate::domain::{
     Actor, AgentName, Comment, Event, Goal, GoalCommand, GoalId, GoalOutcome, GoalState,
     GoalSummary, InboxItem, ItemRef, NewGoal, NewTask, NonBlank, Party, ProfileName, RepoName,
     RunId, RunLine, RunRecord, RunStage, Task, TaskCommand, TaskId, TaskState, TaskStateKind,
+    WakeRecord, WakeStage,
 };
 
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/web/src/api/index.ts");
@@ -31,6 +32,8 @@ fn typescript() -> String {
         RunStage,
         RunRecord,
         RunLine,
+        WakeStage,
+        WakeRecord,
         NonBlank,
         Actor,
         Goal,

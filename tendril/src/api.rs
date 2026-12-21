@@ -18,7 +18,7 @@ use ts_rs::TS;
 
 use crate::domain::{
     Actor, Comment, Event, Goal, GoalCommand, GoalId, GoalSummary, InboxItem, ItemRef, NewGoal,
-    NewTask, RunId, RunLine, RunRecord, Task, TaskCommand, TaskId,
+    NewTask, RunId, RunLine, RunRecord, Task, TaskCommand, TaskId, WakeRecord,
 };
 use crate::store::{Store, StoreError};
 use crate::web;
@@ -180,6 +180,8 @@ pub(crate) struct GoalDetail {
     goal: Goal,
     tasks: Vec<Task>,
     comments: Vec<Comment>,
+    /// The gardener's wakes, newest first.
+    wakes: Vec<WakeRecord>,
 }
 
 #[derive(Serialize, TS)]
@@ -219,10 +221,12 @@ async fn goal(State(store): State<Store>, Path(id): Path<GoalId>) -> Reply<GoalD
     let goal = store.goal(id).await?;
     let tasks = store.goal_tasks(id).await?;
     let comments = store.comments(ItemRef::Goal(id)).await?;
+    let wakes = store.goal_wakes(id).await?;
     Ok(Json(GoalDetail {
         goal,
         tasks,
         comments,
+        wakes,
     }))
 }
 

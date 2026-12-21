@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { RunId, RunLine, RunRecord } from "../api";
+import type { AgentName, RunId, RunLine, RunRecord, WakeRecord } from "../api";
 import { get } from "../queries";
 import { Muted } from "./ui";
 
@@ -94,11 +94,30 @@ function entry(line: string): Entry | null {
   return null;
 }
 
-/** The task's runs, newest first, and the chosen run's transcript. */
-export function Transcripts({ runs }: { runs: RunRecord[] }) {
+/** One run of an agent in Trellis: a sprout on a task, or a gardener's wake. */
+type AgentRun = { id: RunId; agent: AgentName; stage: string; live: boolean; note: string | null };
+
+export const sproutRun = (run: RunRecord): AgentRun => ({
+  id: run.id,
+  agent: run.sprout,
+  stage: run.stage,
+  live: run.stage === "Claimed" || run.stage === "Spawned",
+  note: null,
+});
+
+export const wakeRun = (wake: WakeRecord): AgentRun => ({
+  id: wake.id,
+  agent: wake.gardener,
+  stage: wake.stage === "Started" ? "Running" : "Ended",
+  live: wake.stage === "Started",
+  note: wake.outcome,
+});
+
+/** Runs, newest first, and the chosen run's transcript. */
+export function Transcripts({ runs, empty }: { runs: AgentRun[]; empty: string }) {
   const [chosen, choose] = useState<RunId | null>(null);
   const run = runs.find((r) => r.id === chosen) ?? runs[0];
-  if (!run) return <Muted>No sprout has run this task yet.</Muted>;
+  if (!run) return <Muted>{empty}</Muted>;
   return (
     <>
       {runs.length > 1 && (
@@ -121,9 +140,8 @@ export function Transcripts({ runs }: { runs: RunRecord[] }) {
   );
 }
 
-function Transcript({ run }: { run: RunRecord }) {
-  const live = run.stage === "Claimed" || run.stage === "Spawned";
-  const lines = useRunLines(run.id, live);
+function Transcript({ run }: { run: AgentRun }) {
+  const lines = useRunLines(run.id, run.live);
   const entries = useMemo(
     () => lines.map((l) => ({ line: l.line, entry: entry(l.text) })).filter((e) => e.entry !== null),
     [lines],
@@ -131,13 +149,15 @@ function Transcript({ run }: { run: RunRecord }) {
   return (
     <div aria-label={`Transcript of ${run.id}`} role="log" className="space-y-3 text-sm">
       <p className="text-xs text-muted">
-        <span className="font-mono">{run.sprout}</span> · {run.id} · {run.stage}
+        <span className="font-mono">{run.agent}</span> · {run.id} · {run.stage}
       </p>
-      {entries.length === 0 && <Muted>{live ? "Waiting for the sprout…" : "Nothing was logged."}</Muted>}
+      {entries.length === 0 && (
+        <Muted>{run.live ? "Waiting for the agent…" : (run.note ?? "Nothing was logged.")}</Muted>
+      )}
       {entries.map(({ line, entry }) => (
         <EntryView key={line} entry={entry!} />
       ))}
-      {live && entries.length > 0 && <Muted>Running…</Muted>}
+      {run.live && entries.length > 0 && <Muted>Running…</Muted>}
     </div>
   );
 }

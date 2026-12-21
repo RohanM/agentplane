@@ -35,4 +35,11 @@ test("a sprout's transcript fills in while it runs, and the task ends Done", asy
   await expect(page.getByText("Done", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("destroyed the sprout")).toBeVisible();
   expect(await page.evaluate(() => window.loadedOnce)).toBe(true);
+
+  // The gardener woke for the new goal, and again when the task ended.
+  await page.goto(`/goals/${goal.id}`);
+  const gardener = page.getByRole("region", { name: "Gardener" });
+  await expect(gardener).toContainText("td-g1");
+  await expect(gardener.getByRole("button", { name: "w2" })).toBeVisible();
+  await expect(gardener.getByRole("log")).toContainText("Nothing to do.");
 });
