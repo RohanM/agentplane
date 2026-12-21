@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { login } from "./e2e/server";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -9,5 +10,6 @@ export default defineConfig({
   use: {
     launchOptions: { executablePath: process.env.CHROMIUM_PATH },
     trace: "retain-on-failure",
+    extraHTTPHeaders: { "Tailscale-User-Login": login },
   },
 });

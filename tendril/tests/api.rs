@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use tendril::api;
+use tendril::api::{self, AllowedLogins};
 use tendril::store::Store;
+
+const OPERATOR: &str = "operator@example.com";
 
 struct App {
     router: Router,
@@ -21,13 +23,16 @@ impl App {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("tendril.db")).await.unwrap();
         App {
-            router: api::router(store),
+            router: api::router(store, AllowedLogins::new([OPERATOR.to_owned()]).unwrap()),
             _dir: dir,
         }
     }
 
     async fn send(&self, method: Method, uri: &str, body: Option<String>) -> (StatusCode, Value) {
-        let request = Request::builder().method(method).uri(uri);
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("tailscale-user-login", OPERATOR);
         let request = match body {
             Some(body) => request
                 .header("content-type", "application/json")
@@ -42,7 +47,15 @@ impl App {
     }
 
     async fn raw(&self, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let request = Request::get(uri).body(Body::empty()).unwrap();
+        self.raw_as(uri, Some(OPERATOR)).await
+    }
+
+    async fn raw_as(&self, uri: &str, login: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::get(uri);
+        if let Some(login) = login {
+            request = request.header("tailscale-user-login", login);
+        }
+        let request = request.body(Body::empty()).unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes();
@@ -50,7 +63,7 @@ impl App {
     }
 
     async fn stream(&self, uri: &str, last_event_id: Option<&str>) -> (StatusCode, EventStream) {
-        let mut request = Request::get(uri);
+        let mut request = Request::get(uri).header("tailscale-user-login", OPERATOR);
         if let Some(id) = last_event_id {
             request = request.header("last-event-id", id);
         }
@@ -807,4 +820,37 @@ async fn other_paths_serve_the_ui_and_unknown_api_paths_are_json_404s() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         assert!(body["error"].is_string(), "{path}: {body}");
     }
+}
+
+#[tokio::test]
+async fn only_an_allowed_login_reaches_the_api_and_the_ui() {
+    let app = App::new().await;
+    for uri in ["/api/goals", "/", "/goals/G-1"] {
+        let (status, _, _) = app.raw_as(uri, Some(OPERATOR)).await;
+        assert_eq!(status, StatusCode::OK, "{uri} as the operator");
+
+        for login in [Some("intruder@example.com"), None] {
+            let (status, headers, body) = app.raw_as(uri, login).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} as {login:?}");
+            assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert!(body["error"].is_string(), "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_request_changes_nothing() {
+    let app = App::new().await;
+    let request = Request::post("/api/goals")
+        .header("tailscale-user-login", "intruder@example.com")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"title": "t", "charter": "c", "gardener_profile": "gardener"}).to_string(),
+        ))
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let (_, goals) = app.get("/api/goals").await;
+    assert_eq!(goals, json!([]));
 }

@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, "../..");
 const binary = process.env.TENDRIL_BIN ?? join(root, "target/debug/tendril");
 const ui = join(root, "web/dist/index.html");
+export const login = "e2e@example.com";
 
 /**
  * Starts the real `tendril serve` on a fresh database and a free port, and
@@ -21,7 +22,7 @@ export default async function startTendril() {
   }
   const dir = mkdtempSync(join(tmpdir(), "tendril-e2e-"));
   const url = `http://127.0.0.1:${await freePort()}`;
-  const server = spawn(binary, ["serve", "--db", join(dir, "tendril.db"), "--listen", url.slice("http://".length)], {
+  const server = spawn(binary, ["serve", "--db", join(dir, "tendril.db"), "--listen", url.slice("http://".length), "--allow-login", login], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -31,7 +32,7 @@ export default async function startTendril() {
   const deadline = Date.now() + 10_000;
   while (true) {
     if (server.exitCode !== null) throw new Error(`tendril serve exited early:\n${output}`);
-    const ready = await fetch(`${url}/api/goals`).then(
+    const ready = await fetch(`${url}/api/goals`, { headers: { "Tailscale-User-Login": login } }).then(
       (response) => response.ok,
       () => false,
     );

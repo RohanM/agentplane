@@ -5,7 +5,13 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    proxy: { "/api": "http://127.0.0.1:7777" },
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:7777",
+        // Stands in for tailscale serve. Start tendril with --allow-login set to the same login.
+        headers: { "Tailscale-User-Login": process.env.TENDRIL_LOGIN ?? "dev@localhost" },
+      },
+    },
   },
   build: {
     rolldownOptions: {

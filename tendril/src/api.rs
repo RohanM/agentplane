@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{FromRequest, FromRequestParts, State};
+use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -20,7 +23,52 @@ use crate::domain::{
 use crate::store::{Store, StoreError};
 use crate::web;
 
-pub fn router(store: Store) -> Router {
+/// The logins `tailscale serve` may name in `Tailscale-User-Login`. Never
+/// empty, so a server always has someone it lets in and nobody else.
+#[derive(Debug, Clone)]
+pub struct AllowedLogins(Arc<BTreeSet<String>>);
+
+#[derive(Debug, thiserror::Error)]
+#[error("at least one --allow-login is required")]
+pub struct NoLogins;
+
+impl AllowedLogins {
+    pub fn new(logins: impl IntoIterator<Item = String>) -> Result<AllowedLogins, NoLogins> {
+        let logins: BTreeSet<String> = logins.into_iter().collect();
+        if logins.is_empty() {
+            return Err(NoLogins);
+        }
+        Ok(AllowedLogins(Arc::new(logins)))
+    }
+}
+
+pub const LOGIN_HEADER: &str = "tailscale-user-login";
+
+/// Tendril trusts this header because it listens on loopback alone, where
+/// only `tailscale serve` reaches it, and `tailscale serve` replaces any
+/// copy a client sends.
+async fn require_login(
+    State(allowed): State<AllowedLogins>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let login = request.headers().get(LOGIN_HEADER).map(|v| v.to_str());
+    match login {
+        Some(Ok(login)) if allowed.0.contains(login) => next.run(request).await,
+        Some(Ok(login)) => {
+            ApiError::Forbidden(format!("login {login:?} is not allowed")).into_response()
+        }
+        Some(Err(_)) => {
+            ApiError::Forbidden(format!("{LOGIN_HEADER} is not valid text")).into_response()
+        }
+        None => ApiError::Forbidden(format!(
+            "no {LOGIN_HEADER} header; reach Tendril through tailscale serve"
+        ))
+        .into_response(),
+    }
+}
+
+pub fn router(store: Store, allowed: AllowedLogins) -> Router {
     let api = Router::new()
         .route("/goals", post(create_goal).get(goals))
         .route("/goals/{id}", get(goal))
@@ -36,13 +84,18 @@ pub fn router(store: Store) -> Router {
         .route("/stream", get(stream))
         .fallback(no_route)
         .with_state(store);
-    Router::new().nest("/api", api).fallback(web::serve)
+    Router::new()
+        .nest("/api", api)
+        .fallback(web::serve)
+        .layer(middleware::from_fn_with_state(allowed, require_login))
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Forbidden(String),
     #[error("no such API route")]
     NoRoute,
     #[error(transparent)]
@@ -62,6 +115,7 @@ impl IntoResponse for ApiError {
             | ApiError::Store(S::UnknownReference(_) | S::ForeignBlocker { .. }) => {
                 StatusCode::BAD_REQUEST
             }
+            ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
             ApiError::NoRoute | ApiError::Store(S::NotFound(_)) => StatusCode::NOT_FOUND,
             ApiError::Store(S::Transition(_) | S::NotReady(_) | S::GoalClosed(_)) => {
                 StatusCode::CONFLICT

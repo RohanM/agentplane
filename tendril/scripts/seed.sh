@@ -4,11 +4,12 @@
 # and some comments. Needs curl and jq.
 set -euo pipefail
 
-base="${1:?usage: scripts/seed.sh <base-url>, such as http://127.0.0.1:7777}"
+base="${1:?usage: scripts/seed.sh <base-url> <login>, such as http://127.0.0.1:7777 you@example.com}"
+login="${2:?usage: scripts/seed.sh <base-url> <login>, a login tendril serve was given with --allow-login}"
 base="${base%/}"
 
 post() {
-  curl -fsS -X POST -H 'content-type: application/json' --data "$2" "$base$1"
+  curl -fsS -X POST -H 'content-type: application/json' -H "Tailscale-User-Login: $login" --data "$2" "$base$1"
 }
 
 goal() {
