@@ -55,7 +55,7 @@ case "$1" in
     rm -f "$agents/$2" "$agents/$2"-* ;;
   run)
     agent=$2; shift 2
-    id= from=1 cancel=false
+    id='' from=1 cancel=false
     while (( $# )); do
       case "$1" in
         --id) id=$2; shift ;;

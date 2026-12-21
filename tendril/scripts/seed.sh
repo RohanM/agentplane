@@ -53,8 +53,8 @@ read_version=$(task "$version" "Read the version at build time" \
   "Add a build script that records CARGO_PKG_VERSION and the short git commit, and expose both as constants.")
 print_flag=$(task "$version" "Print the version with --version" \
   "Wire --version into the CLI parser so it prints \"trellis <version> (<commit>)\" and exits 0." "$read_version")
-ci_check=$(task "$version" "Check --version in CI" \
-  "Add a CI step that runs the built binary with --version and fails unless the output matches the tag." "$print_flag")
+task "$version" "Check --version in CI" \
+  "Add a CI step that runs the built binary with --version and fails unless the output matches the tag." "$print_flag" >/dev/null
 task "$version" "Document --version in the README" \
   "Add the flag to the usage section of the README." "$print_flag" >/dev/null
 proposed "$version" "Print the version in trellis status --json" \

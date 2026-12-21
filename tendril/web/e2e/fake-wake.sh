@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # A scripted gardener on the fake Trellis host. It acts only on goals whose
 # charter says PLAN-WITH-TOOLS, through Tendril's MCP server, sending its name
 # in x-trellis-agent as the Trellis gateway does.

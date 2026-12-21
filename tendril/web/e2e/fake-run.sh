@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2028 # the \n is meant literally: JSON escapes, as pi prints them
 # What each run on the fake Trellis host prints, as pi would: a reply with a
 # tool call, the tool's result, then a final answer. The pauses let the test
 # watch the transcript grow.

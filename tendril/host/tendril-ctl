@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# tendril-ctl: what the operator may do to the Tendril service as root, without a password (docs/host.md).
+# scripts/host-setup.sh installs it to /usr/local/sbin with a sudoers rule that allows exactly these forms:
+#   sudo tendril-ctl install          install the binary the operator built (SOURCE in /etc/tendril/ctl.env), restart
+#   sudo tendril-ctl rollback         put back the binary installed before the last install, restart
+#   sudo tendril-ctl restart
+#   sudo tendril-ctl add-repo <name>  let tasks name <name>: https://github.com/<OWNER>/<name>; restart.
+#                                     Trellis must map it too: sudo trellis-deploy add-repo <name>
+set -euo pipefail
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ETC=/etc/tendril
+LIB=/usr/local/lib/tendril
+UNIT=tendril.service
+
+die() { echo "tendril-ctl: $*" >&2; exit 1; }
+usage() { sed -n '4,8p' "$0" >&2; exit 2; }
+
+# KEY=VALUE from a root-owned file, without running it.
+setting() { sed -n "s/^$1=//p" "$2" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
+
+[[ $EUID -eq 0 ]] || die "run as root: sudo tendril-ctl $*"
+SOURCE=$(setting SOURCE "$ETC/ctl.env")
+OPERATOR=$(setting OPERATOR "$ETC/ctl.env")
+OWNER=$(setting OWNER "$ETC/ctl.env")
+[[ "$SOURCE" == /* && "$OPERATOR" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$OWNER" =~ ^[A-Za-z0-9-]{1,39}$ ]] \
+  || die "$ETC/ctl.env needs SOURCE (an absolute path), OPERATOR and OWNER"
+
+restart() { systemctl restart "$UNIT"; systemctl --no-pager --lines=0 status "$UNIT" | head -3; }
+
+case "$*" in
+  install)
+    # Read as the operator, never as root: SOURCE is in the operator's checkout, and a link there must not let
+    # root copy out a file the operator can't read.
+    tmp=$(mktemp "$LIB/.new.XXXXXX")
+    runuser -u "$OPERATOR" -- cat "$SOURCE" >"$tmp" || { rm -f "$tmp"; die "can't read $SOURCE as $OPERATOR"; }
+    [[ "$(head -c 4 "$tmp" | od -An -c | tr -d ' ')" == '177ELF' ]] || { rm -f "$tmp"; die "$SOURCE is not a program"; }
+    chmod 0755 "$tmp"
+    [[ -e "$LIB/tendril" ]] && cp -p "$LIB/tendril" "$LIB/tendril.prev"
+    mv -f "$tmp" "$LIB/tendril"
+    restart ;;
+  rollback)
+    [[ -e "$LIB/tendril.prev" ]] || die "no earlier binary to put back"
+    cp -p "$LIB/tendril.prev" "$LIB/tendril"
+    restart ;;
+  restart) restart ;;
+  add-repo\ *)
+    [[ $# -eq 2 && "$2" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || usage
+    pair="--repo $2=https://github.com/$OWNER/$2"
+    repos=$(setting TENDRIL_REPOS "$ETC/tendril.env")
+    if [[ " $repos " == *" --repo $2="* ]]; then echo "$2 is already a repo"; exit 0; fi
+    repos="${repos:+$repos }$pair"
+    tmp=$(mktemp "$ETC/.tendril.env.XXXXXX")
+    grep -v '^TENDRIL_REPOS=' "$ETC/tendril.env" >"$tmp" || true
+    printf 'TENDRIL_REPOS="%s"\n' "$repos" >>"$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$ETC/tendril.env"
+    restart ;;
+  *) usage ;;
+esac

@@ -1,0 +1,28 @@
+# Tendril as a host service, under its own user (docs/host.md). Installed by scripts/host-setup.sh; its settings are
+# in /etc/tendril/tendril.env. ${X} is one argument, $X is split on spaces (TENDRIL_REPOS holds --repo pairs).
+[Unit]
+Description=Tendril: decides what Trellis agents work on
+# --mcp-listen binds the host's address on Trellis's tr-mcp bridge, which Docker creates.
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=tendril
+Group=tendril
+EnvironmentFile=/etc/tendril/tendril.env
+ExecStart=/usr/local/lib/tendril/tendril serve --db /var/lib/tendril/tendril.db --listen 127.0.0.1:7777 \
+  --allow-login ${ALLOW_LOGIN} --mcp-listen ${MCP_LISTEN} \
+  --trellis "sudo -n -u trellis /usr/local/sbin/trellis" --principal ${PRINCIPAL} \
+  --sprout-profile ${SPROUT_PROFILE} --max-sprouts ${MAX_SPROUTS} $TENDRIL_REPOS
+StateDirectory=tendril
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/tendril
+Restart=on-failure
+RestartSec=5
+# Not NoNewPrivileges: Tendril reaches Trellis through sudo (ADR 0040 in Trellis).
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

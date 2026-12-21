@@ -4,15 +4,14 @@ Kept by the unattended runs of 2026-12-21. Phases 4 to 6 found no Trellis code c
 
 ## Configuration on the host
 
-- **Tendril's principal.** `trellis principal add td <profile>`, with `TENDRIL_USER` and `TENDRIL_PRINCIPAL=td` in the site config. The principal's profile needs a `spawn` grant for the gardener profile.
-- **The gardener profile** needs:
-  - a `spawn` grant for the sprout profile, since sprouts are spawned `--as td-g<goal>`;
-  - `grants.tendril`, so the gardener sees the `tendril_*` tools.
-- **The sprout profile** needs:
-  - `grants.tendril`, for `tendril_ask`, `tendril_comment` and `tendril_propose_task`;
-  - `grants.git` for each repo Tendril is given with `--repo`.
-- **Repos.** Every repo name passed to Tendril's `--repo` must be in `GITHUB_REPOS`.
-- **Sudoers.** Tendril's user runs `trellis --as td` and `--as td-*` with `spawn`, `run`, `status --json` and `destroy` (ADR 0040).
+Trellis ADR 0044 (pull request open on 2026-12-21) does all of this, and `scripts/host-setup.sh` applies it (`docs/host.md`):
+
+- **Tendril's principal** `td`, with the `tendril` profile, and `TENDRIL_USER=tendril` and `TENDRIL_PRINCIPAL=td` in the site config. The principal's profile spawns `gardener` and `sprout`.
+- **The gardener profile** spawns `sprout`, and holds `grants.tendril` and push on each sprout repo, so it dominates `sprout`.
+- **The `sprout` profile**, Tendril's `--sprout-profile`: pi-claude's agent with `grants.tendril` and `git: {trellis: push}`. Its own profile, because a grant on `pi-claude` would break `pi-lead`, which spawns `pi-claude` and has no Tendril grant.
+- **Repos.** Every repo name passed to Tendril's `--repo` must be in `GITHUB_REPOS`, and the GitHub App installed on it.
+- **Sudoers.** The `tendril` user runs `trellis --as td` and `--as td-*` with `spawn`, `run`, `status --json` and `destroy` (ADR 0040). Trellis's command is `/usr/local/sbin/trellis`.
+- **A Rust toolchain in the agent image**, before sprouts can work on Tendril itself. Not done.
 
 ## Behaviour Tendril relies on, not yet seen on the host
 
