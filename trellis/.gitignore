@@ -1,0 +1,18 @@
+# Never commit secrets or site specifics
+/site/
+*.secret
+*.key
+*.env.local
+secrets/
+!site.example/
+
+# Local scratch / build output
+/build/
+/tmp/
+*.tar
+*.tar.gz
+*.log
+__pycache__/
+
+# Claude Code's local worktrees
+/.claude/

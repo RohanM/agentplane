@@ -1,18 +1,11 @@
-# Never commit secrets or site specifics
-/site/
+# Each project has its own .gitignore too (trellis/, tendril/). Here: what must never be committed anywhere.
 *.secret
 *.key
 *.env.local
 secrets/
-!site.example/
-
-# Local scratch / build output
-/build/
+!trellis/site.example/
+# Local folders of a checkout made before trellis/ moved down a level: site config and scratch.
+/site/
 /tmp/
-*.tar
-*.tar.gz
-*.log
-__pycache__/
-
 # Claude Code's local worktrees
 /.claude/
