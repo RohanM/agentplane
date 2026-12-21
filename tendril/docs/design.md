@@ -1,6 +1,6 @@
 # Tendril design
 
-Status: 2026-12-21. Phases 1 and 2 of the build order are built, and the UI runs on the host behind Tailscale. The Trellis changes are being deployed. "Build order" has progress and next steps.
+Status: 2026-12-21. Phases 1, 2, 2b and 3a of the build order are built, and the UI runs on the host behind Tailscale. All five Trellis changes are merged in Trellis (ADRs 0039 to 0043). "Build order" has progress and next steps.
 
 Tendril runs agents toward goals. You give it a goal. An agent holds that goal over days or weeks, splits it into tasks, and starts agents to do the tasks. You watch and steer all of it from a web UI.
 
@@ -130,8 +130,8 @@ agents ── gateway :3000 ──┘  MCP tools: tasks, comments, journal (call
 
 Tendril is a host service under its own system user, like the Trellis broker. It reaches Trellis in two ways.
 
-1. **Tendril drives agents through the `trellis` command**, always with `--as <agent>`. When a gardener's task goes to a sprout, Tendril runs `trellis --as <gardener> spawn <profile> <name>`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. Every task belongs to a goal, so every sprout has a gardener to act as. Tendril never gets the operator's full `trellis` access, which would make it root-equivalent through the `docker` group.
-2. **Agents reach Tendril through the gateway**, as a second MCP target next to the broker. The gateway sets the caller's name in a header, as it already does for the broker. Tendril trusts no other identity. A gardener may edit only its own goal's tasks. A sprout may comment on its task, ask a question, or propose a task.
+1. **Tendril drives agents through the `trellis` command**, always with `--as`. Tendril has its own **principal** in Trellis (ADR 0040), `td`: an identity with a profile's grants and no container. Tendril spawns and runs gardeners as it, so `trellis --as td spawn <gardener-profile> g12` makes `td-g12`. When a gardener's task goes to a sprout, Tendril runs `trellis --as td-g12 spawn <profile> t345`, which makes `td-g12-t345`. Trellis then checks the gardener's `spawn` grant and the no-escalation rule, and records the gardener as owner. Trellis stays the one place where policy is enforced. Tendril never copies a grant check. Every task belongs to a goal, so every sprout has a gardener to act as. Tendril's sudoers rule allows `--as td` and `--as td-*` alone, so it is confined to its own tree. Tendril never gets the operator's full `trellis` access, which would make it root-equivalent through the `docker` group.
+2. **Agents reach Tendril through the gateway**, as a second MCP target next to the broker. The gateway sets the caller's name in a header, as it already does for the broker. Tendril trusts no other identity. A gardener may edit only its own goal's tasks. A sprout may comment on its task, ask a question, or propose a task. Only agents whose profile has `grants.tendril` see Tendril's tools (ADR 0039). They see them prefixed, as `tendril_read_task` and so on. Each call must answer within the gateway's 10 s timeout for Tendril.
 
 ### The two loops
 
@@ -152,7 +152,13 @@ Chat with a gardener is comments on its goal. You write a comment, the gardener 
 
 ## What Trellis gains
 
-You said Trellis can change in whatever way helps. These are the changes Tendril needs, smallest first.
+You said Trellis can change in whatever way helps. These are the changes Tendril needs, smallest first. All five are merged in Trellis (2026-12-20, ADRs 0039 to 0043). Where Trellis built something different from the list below, the ADR wins:
+
+- Change 1 (ADR 0039): tools are named `<target>_<tool>` on every site, and a per-agent grant, `grants.tendril`, decides who sees Tendril's tools, in place of one rule for every agent. A Tendril that is down drops out of `tools/list` and does not break the broker.
+- Change 2 (ADR 0040): Tendril acts as a principal, `td`, and as agents named `td-*`, for `spawn`, `run`, `status --json`, `destroy`, `bundle-in` and `bundle-out`.
+- Change 3 (ADR 0041): tags are two arguments, `--tag goal G-12`, at most 8 per agent.
+- Change 4 (ADR 0042): `run --json --id <run> [--from <line>]` exits 0 when pi exited 0, 5 when the run ended otherwise, and 4 when it is lost. `run --id <run> --cancel` cancels a run.
+- Change 5 (ADR 0043): no Trellis change. An idle pi container used about 140 MiB.
 
 1. **Tendril as a second MCP target on the gateway.** The gateway's MCP listener on `:3000` already combines targets into one MCP server for agents, and the broker is its only target today. Tendril becomes a second target next to it, with the same `x-trellis-agent` header and a `mcp.tool.target == "tendril"` allow rule. Agents see one MCP server, Trellis's, with the broker's tools and Tendril's tools side by side. Tendril listens on the host's `tr-mcp` address on its own port, as the broker does on 3100.
 2. **A sudoers entry for the Tendril user** to run the agent-facing `trellis` subcommands with `--as`, the same entry the broker has.
@@ -177,9 +183,11 @@ Trellis can also drop two planned items. The mailbox and the message triggers fr
 
 One binary, `tendril serve`, holds the server, the dispatcher, the wake scheduler, and the UI. It listens on `127.0.0.1` only.
 
-You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. On the host, another service's own foreground `tailscale serve` holds port 443, so Tendril is served on 8443 with `sudo tailscale serve --bg --https=8443 7777`, at `https://<host>.<tailnet>.ts.net:8443`. The live feed works through it (operator, 2026-12-21).
+You reach the UI over Tailscale (operator, 2026-12-20). `tailscale serve` proxies the tailnet's HTTPS address to `127.0.0.1`, so Tendril opens no port to the LAN and needs no TLS certificate of its own. Another service on the host holds port 443. Tendril was first served on 8443. On 2026-12-21, `tailscale serve status` showed it on 7443 instead, at `https://<host>.<tailnet>.ts.net:7443`. The live feed works through it (operator, 2026-12-21).
 
-Tendril has no login page. `tailscale serve` adds a `Tailscale-User-Login` header to each request, and Tendril will accept a request only when that header names an allowed login. This check is not built yet, so any device on the tailnet that can reach the host can open the UI. It is next in the build order. Tendril trusts the header because it listens on loopback alone, where only `tailscale serve` can reach it. `TODO`: confirm that `tailscale serve` on the host's pinned Tailscale version sets the header, and strips one sent by the client.
+Tendril has no login page. `tailscale serve` adds a `Tailscale-User-Login` header to each request, and `tendril serve --allow-login <login>` (repeatable, required) accepts a request, to the API or the UI, only when that header names an allowed login. Any other request gets 403. Tendril trusts the header because it listens on loopback alone, where only `tailscale serve` can reach it. Tailscale's `addTailscaleIdentityHeaders` deletes every copy of the header a client sent before it proxies, even when it sets none, as for tagged devices (read in source on Tailscale's main branch; the host runs 1.106.6). `TODO`: confirm it on the host, as in 2b's check.
+
+Tagged devices get no identity header, so they cannot open the UI.
 
 ### Frontend
 
@@ -213,10 +221,10 @@ Each phase ends in a check you can run. `scripts/check.sh` runs every automated 
 |---|---|
 | 1. Tracker core | Built 2026-12-20 |
 | 2. Read-only UI with a live feed | Built 2026-12-20. Running on the host behind Tailscale since 2026-12-21. |
-| 2b. Login check | Next |
-| 3. Agents reach Tendril | Next after 2b. The Tendril side needs nothing from Trellis. |
-| 4. The dispatcher | Waits on Trellis changes 3 and 4 |
-| 5. Gardeners | Waits on Trellis change 5 |
+| 2b. Login check | Built 2026-12-21. The host check is open. |
+| 3. Agents reach Tendril | 3a built 2026-12-21. 3b waits on the host: Trellis deployed with `TENDRIL_USER`, and a profile with `grants.tendril`. |
+| 4. The dispatcher | Trellis changes 3 and 4 are merged. Waits on deploying them to the host. |
+| 5. Gardeners | Trellis change 5 needs no code. After 4. |
 | 6. Review and the inbox actions | After 4, so there is work to review |
 
 1. **Tracker core.** Types, SQLite schema and its first migration, both state machines, the ready query, and the HTTP API. Check: tests drive the API through a goal with three tasks, one blocking the others, and assert the ready set at each step.
@@ -224,6 +232,8 @@ Each phase ends in a check you can run. `scripts/check.sh` runs every automated 
    - **2b. Login check.** `tendril serve --allow-login <login>`, repeatable. Every request needs a `Tailscale-User-Login` header that names an allowed login, or it gets 403. Check: tests for an allowed login, another login, and no header. On the host, confirm that `tailscale serve` replaces a `Tailscale-User-Login` header sent by the client. This must land before phase 6, which adds actions that change state.
 3. **Agents reach Tendril.** Tendril's MCP server, then Trellis changes 1 and 2.
    - **3a. The MCP server** in Tendril. It reads the caller from `x-trellis-agent`. A gardener may read and edit its own goal's tasks and journal, and comment. A sprout may read its own task, comment on it, ask a question, and propose a task under its goal. Every other call is refused. Check: tests that send requests with the header as the gateway will, one per rule, including a refusal for each role.
+
+     Built as `tendril serve --mcp-listen <addr>`, a second listener that serves only `/mcp`, with no login check and none of the operator's API. On the host it is `<gateway-ip>:3101`, the `tr-mcp` address. A caller is a gardener when a goal names it in `gardener`, and a sprout when a `Running` task names it. Unique indexes keep each name to one goal and one running task. The tools are `read_goal`, `set_journal`, `create_task`, `accept_task`, `cancel_task` and `answer` for gardeners, `ask` and `propose_task` for sprouts, and `read_task` and `comment` for both. A refusal is a tool error, so the agent reads why. `tests/mcp.rs` has the check.
    - **3b. On the host.** Check: a pi agent lists its task and posts a comment through the gateway, and the comment shows the agent's name, which came from the gateway.
 4. **The dispatcher.** Trellis changes 3 and 4. Check: a task the operator files under a goal runs on the host from `Open` to `Review`, with a branch on GitHub and a live transcript in the UI. Restarting Tendril during the run leaves one sprout and not two.
 5. **Gardeners.** Wakes, the journal, and chat. Trellis change 5. Check: a goal with the charter "add a `--version` flag to Trellis" produces tasks, runs them, and answers a comment.
@@ -231,12 +241,12 @@ Each phase ends in a check you can run. `scripts/check.sh` runs every automated 
 
 ### Next steps
 
-1. Build 2b, the login check.
-2. Build 3a, the MCP server.
-3. When Trellis changes 1 and 2 are deployed, run the 3b check on the host.
-4. When Trellis changes 3 and 4 are deployed, start phase 4.
+1. **2b on the host.** Restart Tendril with `--allow-login <your login>`. Then, as a forgery check, start a second Tendril with only `--allow-login forged@example.com` behind a spare `tailscale serve` port, and curl it with `-H 'Tailscale-User-Login: forged@example.com'`. A 403 means Tailscale replaced the header. Both steps need `sudo tailscale serve`.
+2. **Deploy Trellis** with `TENDRIL_USER` and `TENDRIL_PRINCIPAL` set, add the principal with `trellis principal add td <profile>`, and give a test profile `grants.tendril`.
+3. **3b on the host.** Run Tendril with `--mcp-listen <gateway-ip>:3101`. Assign a test agent `td-*` as a goal's gardener, then have it list its goal and post a comment through the gateway.
+4. **Phase 4.** It needs a Trellis adapter that runs `sudo -n -u trellis trellis --as ...`, a table for run log lines so `--from` can resume, and a way for Tendril to learn a sprout's branch. That last one is not designed yet.
 
 ## Decisions for the operator
 
-The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. `docs/trellis-handover.md` is the brief for the Trellis agent. The operator passed it on, and the changes were being deployed on 2026-12-21.
+The operator accepted the Trellis changes above on 2026-12-20, including waiting on the mailbox and message triggers. `docs/trellis-handover.md` is the brief for the Trellis agent. The operator passed it on, and all five changes were merged in Trellis by 2026-12-21. Whether they are deployed on the host is not checked: `/etc/trellis` is not readable without sudo.
 
