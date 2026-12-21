@@ -8,7 +8,9 @@ publish = false
 axum = { version = "0.8.9", features = ["macros"] }
 futures-util = { version = "0.3.34", default-features = false }
 jiff = { version = "1.1.1", features = ["serde"] }
+rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+schemars = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "json"] }
