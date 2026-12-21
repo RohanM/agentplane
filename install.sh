@@ -248,6 +248,33 @@ install_tendril_sudoers() {
   rm -f "$tmp"
 }
 
+# Deploying from GitHub (ADR 0044): when the site has deploy.env, the operator may run trellis-deploy as root
+# without a password. It installs only what an approver merged to main on GitHub, after the required check passed,
+# from its own root-owned clone. Without deploy.env neither the command nor its rule is installed.
+DEPLOY_ENV=$TR_ETC/deploy.env
+DEPLOY_BIN=/usr/local/sbin/trellis-deploy
+DEPLOY_SUDOERS=/etc/sudoers.d/trellis-deploy
+install_deploy() {
+  if [[ ! -f "$DEPLOY_ENV" ]]; then
+    if [[ -e "$DEPLOY_SUDOERS" || -e "$DEPLOY_BIN" ]]; then
+      log "trellis-deploy: no $DEPLOY_ENV"
+      run rm -f "$DEPLOY_SUDOERS" "$DEPLOY_BIN"
+    fi
+    return 0
+  fi
+  log "trellis-deploy: $HUMAN_USER may deploy main as root (ADR 0044)"
+  if cmp -s "$REPO_DIR/host/trellis-deploy" "$DEPLOY_BIN" 2>/dev/null; then ok "$DEPLOY_BIN up to date"; else
+    run install -m 0755 -o root -g root "$REPO_DIR/host/trellis-deploy" "$DEPLOY_BIN"
+  fi
+  local tmp; tmp="$(mktemp)"
+  sed "s/@OPERATOR@/$HUMAN_USER/" "$REPO_DIR/host/sudoers.d/trellis-deploy" >"$tmp"
+  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "the trellis-deploy sudoers template failed validation"; }
+  if cmp -s "$tmp" "$DEPLOY_SUDOERS" 2>/dev/null; then ok "sudoers up to date"; else
+    run install -m 0440 -o root -g root "$tmp" "$DEPLOY_SUDOERS"
+  fi
+  rm -f "$tmp"
+}
+
 create_networks() {
   log "Docker networks"
   # Network options can't be changed after creation, so an existing network must match exactly, never
@@ -427,6 +454,7 @@ main() {
   install_files
   install_sudoers
   install_tendril_sudoers
+  install_deploy
   create_networks
   install_firewall
   install_units

@@ -1,0 +1,27 @@
+# Profile: a Tendril sprout (ADR 0039), spawned by a gardener to do one task: pi-claude's agent, plus what a task
+# needs. It clones the task's repo, pushes the branch Tendril names (td/g<goal>-t<task>) and asks or reports through
+# Tendril's tools. push, not merge: main takes a pull request, which the operator merges. Its own profile, not a
+# grant on pi-claude, so pi-lead, which spawns pi-claude and has no Tendril grant, still dominates what it spawns.
+kind: pi
+network: web               # tr-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+memory: 2g                 # pi + the Claude Code process the bridge runs alongside it
+pids: 1024
+subagents: 4               # each subagent runs a Claude Code process too (guess: ~300-400 MiB each in 2g). TODO: measure
+models:                    # OpenCode Go, still configured: the gateway key allows it, and /model can switch to it
+  model: deepseek-v4.1-flash
+claude_code:
+  enabled: true
+  model: claude-opus-5-5   # pi starts on claude-bridge/<model>; must be one the bridge lists
+budget:                    # ADR 0015: a guard against runaway agents (429 when hit), not a bill
+  usd_per_day: 300         # Claude is charged at API list prices from the gateway's built-in catalog
+                           # (TODO: confirm from the first live call's agw.ai.usage.cost.total), though the
+                           # subscription is what's paid: this caps a runaway loop, not normal work
+  tokens_per_day: 500000000  # backstop; counts cache reads in full, and Claude Code caches heavily
+mcp_tools: []
+skills:                    # ADR 0033: from images/pi/skills/; grill-me runs only as /skill:grill-me
+  - grilling
+  - grill-me
+  - deslop                 # pstack's poteto-mode runs it before each commit (images/pi/pstack-pi.md)
+grants:                    # ADR 0032
+  git: {trellis: push}
+  tendril: true
