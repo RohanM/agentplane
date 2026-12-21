@@ -28,6 +28,20 @@ export async function get<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** Sends a write. The live feed refetches what it changed. */
+export async function post<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(`/api${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = (await response.json().catch(() => null)) as ErrorBody | null;
+    throw new ApiError(response.status, error?.error ?? response.statusText);
+  }
+  return (await response.json()) as T;
+}
+
 export const keys = {
   inbox: ["inbox"],
   /** Every goal query starts with this key, the list and each goal page. */

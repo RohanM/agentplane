@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import type { GoalId } from "../api";
+import { CommentForm, GoalActions } from "../components/Actions";
 import { Comments } from "../components/Comments";
 import { GoalStateBadge } from "../components/StateBadge";
 import { Code, Muted, Pending, Prose, Section, useTitle } from "../components/ui";
@@ -26,6 +27,9 @@ export function GoalPage({ id }: { id: GoalId }) {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">{goal.title}</h1>
         <GoalStateBadge state={goal.state} />
+        <div className="ml-auto">
+          <GoalActions goal={goal.id} kind={goal.state.kind} />
+        </div>
       </div>
       <p className="mt-2 text-xs text-muted">
         Gardener {goal.gardener ? <Code>{goal.gardener}</Code> : "none yet"}
@@ -63,6 +67,7 @@ export function GoalPage({ id }: { id: GoalId }) {
         <div>
           <Section title="Comments" count={goal.comments.length}>
             <Comments comments={goal.comments} />
+            <CommentForm item={goal.id} />
           </Section>
         </div>
       </div>

@@ -876,3 +876,29 @@ async fn an_agent_runs_one_task_at_a_time() {
     );
     assert_eq!(app.command(&t2, claim("r2")).await, StatusCode::OK);
 }
+
+/// A page on another site can make the browser send a form post, with the
+/// operator's Tailscale login added on the way in. A form cannot send
+/// application/json without a CORS preflight, which Tendril never answers,
+/// so refusing every other body is what stops it.
+#[tokio::test]
+async fn a_write_without_a_json_body_is_refused() {
+    let app = App::new().await;
+    for content_type in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+    ] {
+        let request = Request::post("/api/goals")
+            .header("tailscale-user-login", OPERATOR)
+            .header("content-type", content_type)
+            .body(Body::from(
+                json!({"title": "t", "charter": "c", "gardener_profile": "gardener"}).to_string(),
+            ))
+            .unwrap();
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert!(response.status().is_client_error(), "{content_type}");
+    }
+    let (_, goals) = app.get("/api/goals").await;
+    assert_eq!(goals, json!([]));
+}

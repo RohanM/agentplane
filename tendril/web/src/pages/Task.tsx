@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { Event, Task, TaskDetail, TaskId, TaskStateKind } from "../api";
+import { CommentForm, TaskActions } from "../components/Actions";
 import { ActorName, Comments } from "../components/Comments";
 import { TaskStateBadge } from "../components/StateBadge";
 import { StateDetails } from "../components/StateDetails";
@@ -38,7 +39,10 @@ function TaskView({ task }: { task: TaskDetail }) {
 
       <div className="mt-4 flex flex-col gap-2 rounded-lg border border-line bg-surface px-4 py-3 sm:flex-row sm:items-start sm:gap-4">
         <TaskStateBadge kind={task.state.kind} />
-        {details && <div className="min-w-0 flex-1">{details}</div>}
+        <div className="min-w-0 flex-1 space-y-3">
+          {details}
+          <TaskActions task={task} cancel />
+        </div>
       </div>
 
       <div className="mt-8 grid gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1fr)_16rem]">
@@ -51,6 +55,7 @@ function TaskView({ task }: { task: TaskDetail }) {
           </Section>
           <Section title="Comments" count={task.comments.length}>
             <Comments comments={task.comments} />
+            <CommentForm item={task.id} />
           </Section>
           <Section title="Events" count={task.events.length}>
             <Events events={task.events} />
@@ -136,6 +141,7 @@ const EVENT_VERBS: Record<string, string> = {
   Finish: "finished it",
   Fail: "marked it failed",
   Cancel: "cancelled it",
+  Reject: "sent it back",
   SproutSpawned: "spawned the sprout",
   RunSettled: "recorded the run's outcome",
   SproutDestroyed: "destroyed the sprout",

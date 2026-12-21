@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { InboxItem, TaskStateKind } from "../api";
+import { TaskActions } from "../components/Actions";
 import { StateDetails } from "../components/StateDetails";
 import { Pending, Section, useTitle } from "../components/ui";
 import { fullTime, timeAgo, useNow } from "../format";
@@ -56,6 +57,9 @@ function Row({ item }: { item: InboxItem }) {
         </Link>
         <div className="mt-1">
           <StateDetails state={item.state} />
+        </div>
+        <div className="mt-3">
+          <TaskActions task={item} />
         </div>
       </div>
       <div className="w-60 shrink-0 text-right text-xs leading-5 text-muted">
