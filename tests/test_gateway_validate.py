@@ -80,9 +80,11 @@ class AgwCase(unittest.TestCase):
         d = self.tmp / "agents"
         d.mkdir()
         self.tokens = {}
-        for name, profile in agents:
+        for name, profile, *tags in agents:
             (d / name).mkdir()
             (d / name / "profile").write_text(profile + "\n")
+            if tags:   # ADR 0041: KEY=VALUE lines, as trellis spawn writes them
+                (d / name / "tags").write_text("".join(f"{k}={v}\n" for k, v in tags[0].items()))
             self.tokens[name] = token()
             (d / name / "token").write_text(self.tokens[name] + "\n")
         self.notify_key = token()
@@ -312,7 +314,7 @@ class ClaudeRoute(AgwCase):
     so the test exercises the real key list, auth and authorization rule."""
 
     def test_claude_route(self):
-        cfg = yaml.safe_load(self.rendered([("cl", "pi-claude"), ("go", "pi-web")]))
+        cfg = yaml.safe_load(self.rendered([("cl", "pi-claude", {"goal": "G-12", "task": "T-345"}), ("go", "pi-web")]))
         llm = cfg["llm"]
         keys = {k["metadata"]["name"]: k["key"] for k in llm["policies"]["apiKey"]["keys"]}
         mock = ThreadingHTTPServer(("127.0.0.1", 0), MockAnthropic)
@@ -326,7 +328,7 @@ class ClaudeRoute(AgwCase):
         test_cfg = {"config": {**{f"{k}Addr": f"127.0.0.1:{free_port()}" for k in ("admin", "readiness", "stats")},
                                "database": {"url": f"sqlite://{self.tmp}/gateway.db"},   # the keys' budgets
                                "logging": {"format": "json"}},
-                    "llm": llm}
+                    "llm": llm, "frontendPolicies": cfg["frontendPolicies"]}
         (self.tmp / "claude.yaml").write_text(yaml.safe_dump(test_cfg))
         log = open(self.tmp / "agw.log", "w")
         self.addCleanup(log.close)
@@ -379,6 +381,13 @@ class ClaudeRoute(AgwCase):
         gw.wait(10)
         self.assertNotIn(CLAUDE_TOKEN, (self.tmp / "agw.log").read_text())
         self.assertNotIn(CLAUDE_TOKEN[13:], (self.tmp / "agw.log").read_text())
+        # ADR 0041: each LLM call's access-log line carries its agent's tags
+        lines = [json.loads(l) for l in (self.tmp / "agw.log").read_text().splitlines() if l.startswith("{")]
+        calls = [l for l in lines if l.get("http.path") == "/v1/messages"]
+        self.assertTrue(calls, (self.tmp / "agw.log").read_text())
+        by_status = {(l.get("http.status"), str(l.get("tags"))) for l in calls}
+        self.assertIn((200, str({"goal": "G-12", "task": "T-345"})), by_status, calls[0])
+        self.assertIn((403, str({})), by_status, calls)
 
 
 BROKER_TOOLS = [f"broker_{t}" for t in ("spawn", "run", "result", "status", "destroy", "send-in", "fetch-out", "notify")]

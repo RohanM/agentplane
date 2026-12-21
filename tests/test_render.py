@@ -568,7 +568,7 @@ class Gateway(RenderCase):
             prof = yaml.safe_load((PROFILES / f"{(self.tmp / 'agents' / name / 'profile').read_text().strip()}.yaml").read_text())
             with self.subTest(agent=name):
                 self.assertEqual(k["key"], toks[name])
-                self.assertEqual(k["metadata"], {"name": name, "user": name})
+                self.assertEqual(k["metadata"], {"name": name, "user": name, "tags": {}})
                 want = [prof["models"]["model"]] + (["claude-*"] if (prof.get("claude_code") or {}).get("enabled") else [])
                 self.assertEqual(k["allowedModels"], want)
                 self.assertEqual(k["budgets"], [
@@ -964,18 +964,20 @@ class Formatting(RenderCase):
 class StatusJson(RenderCase):
     def test_fields_and_bad_lines_skipped(self):
         lines = ["service\tgateway\tactive", "service\tresolver\t", "service\tevil\tactive",
-                 "agent\tok\tpi\tpi-lead\ttrue\tactive\tpi-ok\ttrue\toperator",
-                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent\tok",
-                 "agent\tbadowner\tpi\tpi-web\ttrue\tactive\tpi-badowner\ttrue\t../x",
-                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue\toperator",
-                 "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue\toperator",
-                 "agent\told\tpi\tpi-web\ttrue\tactive\tpi-old\ttrue", "agent\tshort\tpi", "garbage"]
+                 "agent\tok\tpi\tpi-lead\ttrue\tactive\tpi-ok\ttrue\toperator\tgoal=G-12 task=T-345",
+                 "agent\tnoprof\tzeroclaw\t../../etc/passwd\tfalse\t\tzc-noprof\tabsent\tok\t",
+                 "agent\tbadowner\tpi\tpi-web\ttrue\tactive\tpi-badowner\ttrue\t../x\tGoal=x bad=a=b ok=1",
+                 "agent\t../evil\tpi\tpi-web\ttrue\tactive\tpi-x\ttrue\toperator\t",
+                 "agent\tx\tdocker\t-\ttrue\ta\tc\ttrue\toperator\t",
+                 "agent\told\tpi\tpi-web\ttrue\tactive\tpi-old\ttrue\toperator", "agent\tshort\tpi", "garbage"]
         out = json.loads(self.call(self.render.cmd_status_json, PROFILES, "-", stdin="\n".join(lines) + "\n"))
         self.assertEqual(out["services"], {"gateway": {"unit": "active"}, "resolver": {"unit": "unknown"}})
         self.assertEqual([a["name"] for a in out["agents"]], ["ok", "noprof", "badowner"])
         self.assertEqual(out["agents"][1], {"name": "noprof", "kind": "zeroclaw", "profile": None, "complete": False,
                                             "unit": "unknown", "container": "zc-noprof", "state": "absent",
-                                            "owner": "ok", "grants": None})
+                                            "owner": "ok", "grants": None, "tags": {}})
+        # ADR 0041: the tags, the malformed ones left out
+        self.assertEqual([a["tags"] for a in out["agents"]], [{"goal": "G-12", "task": "T-345"}, {}, {"ok": "1"}])
         # ADR 0032: the owner, and the grants of the agent's profile
         self.assertEqual((out["agents"][0]["owner"], out["agents"][0]["grants"]),
                          ("operator", {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],

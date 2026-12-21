@@ -1037,7 +1037,7 @@ class Status(TrellisCase):
                                         "unit": "active", "container": "pi-pw", "state": "running",
                                         "owner": "operator", "grants": {"spawn": [], "spawn_max": 0, "control": [],
                                                                         "git": {}, "notify": False,
-                                                                        "tendril": False}})
+                                                                        "tendril": False}, "tags": {}})
         self.assertEqual((agents["zz"]["kind"], agents["zz"]["state"]), ("zeroclaw", "stopped"))
         self.assertEqual((agents["half"]["complete"], agents["half"]["profile"], agents["half"]["state"]),
                          (False, None, "absent"))
@@ -1164,6 +1164,47 @@ class Principal(PolicyCase):
         self.refused("--as", "plain", "spawn", "t-mid", "x", match="plain may not spawn t-mid")
         # no agent may act on a principal: it is the operator's
         self.refused("--as", "plain", "destroy", "td", match="plain doesn't control td")
+
+
+class Tags(PolicyCase):
+    """ADR 0041: tags at spawn, inherited from the owner, in status --json."""
+
+    def tags(self, name, *caller):
+        agent, = [a for a in self.status(*caller)["agents"] if a["name"] == name]
+        return agent["tags"]
+
+    def test_tags_are_kept_and_inherited(self):
+        self.ap.run("spawn", "t-boss", "boss", "--tag", "goal", "G-12", "--tag", "task", "T-345", check=True)
+        self.assertEqual(self.tags("boss"), {"goal": "G-12", "task": "T-345"})
+        self.assertEqual((self.ap.agents / "boss" / "tags").read_text(), "goal=G-12\ntask=T-345\n")
+        mid = self.as_spawn("boss", "t-mid", "m")                        # inherits both
+        self.assertEqual(self.tags(mid, "boss"), {"goal": "G-12", "task": "T-345"})
+        p = self.ap.run("--as", mid, "spawn", "pi-web", "s", "--tag", "task", "T-9", "--tag", "role", "fix", check=True)
+        self.assertEqual(p.stdout, "boss-m-s\n")
+        self.assertEqual(self.tags("boss-m-s"), {"goal": "G-12", "task": "T-9", "role": "fix"})   # given ones win
+        self.spawn("pi-web", "plain")
+        self.assertEqual(self.tags("plain"), {})
+
+    def test_malformed_tags_are_refused_before_docker(self):
+        for args, match in ((("--tag", "goal"), "usage: trellis spawn"),
+                            (("--tag", "Goal", "G-1"), "invalid tag key"),
+                            (("--tag", "goal", "G 1"), "invalid tag value"),
+                            (("--tag", "goal", "x" * 65), "invalid tag value"),
+                            (("--tag", "k" * 33, "v"), "invalid tag key"),
+                            (("--tag", "goal", "a", "--tag", "goal", "b"), "tag goal given twice"),
+                            (("--tag", "goal", "G=1"), "invalid tag value"),
+                            (("--label", "goal", "G-1"), "usage: trellis spawn"),
+                            (tuple(a for i in range(9) for a in ("--tag", f"k{i}", "v")), "at most 8")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                p = self.ap.run("spawn", "pi-web", "x", *args, check=False)
+                self.assertIn(match, p.stderr)
+                self.assertFalse(self.ap.docker("create", m) + self.ap.docker("run", m))
+                self.assertFalse((self.ap.agents / "x").exists())
+        self.ap.run("spawn", "t-boss", "boss", check=True)
+        p = self.ap.run("--as", "boss", "spawn", "t-mid", "m", "--tag", "goal", "G 1", check=False)
+        self.assertIn("invalid tag value", p.stderr)
+        self.assertFalse((self.ap.agents / "boss-m").exists())
 
 
 class AsAgent(PolicyCase):

@@ -482,6 +482,22 @@ def skip(msg):
     print(f"render: skipping {msg}", file=sys.stderr)
 
 
+# Tags (ADR 0041): lib/trellis/lifecycle.sh TAG_KEY_RE and TAG_VALUE_RE, as one KEY=VALUE line.
+TAG_RE = re.compile(r"^([a-z][a-z0-9_-]{0,31})=([A-Za-z0-9._-]{1,64})$")
+
+
+def parse_tags(lines):
+    """KEY=VALUE lines -> {key: value}. Lines that don't match are left out: trellis wrote them all, checked."""
+    return dict(m.groups() for m in map(TAG_RE.match, lines) if m)
+
+
+def agent_tags(d):
+    try:
+        return parse_tags((d / "tags").read_text().splitlines())
+    except OSError:
+        return {}
+
+
 def agent_entry(d, profiles_dir):
     """(name, profile, token) for an agent directory whose key belongs on the gateway, or None.
 
@@ -633,7 +649,7 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
         models = [p["model"]] + (["claude-*"] if p["claude_model"] and claude else [])
         llm_keys.append({
             "key": token,
-            "metadata": {"name": name, "user": name},
+            "metadata": {"name": name, "user": name, "tags": agent_tags(d)},
             "allowedModels": models,
             # Windows are fixed 24h periods from midnight UTC, not rolling (agentgateway's `rolling` field).
             "budgets": [{"name": "usd-24h", "limit": {"unit": "USD", "amount": p["usd_per_day"]},
@@ -964,12 +980,13 @@ def cmd_status_json(profiles_dir, killed_since):
         f = line.split("\t")
         if f[0] == "service" and len(f) == 3 and f[1] in ("gateway", "resolver"):
             services[f[1]] = {"unit": f[2] or "unknown"}
-        elif f[0] == "agent" and len(f) == 9 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi", "principal"):
-            _, name, kind, prof, complete, unit, container, running, owner = f
+        elif f[0] == "agent" and len(f) == 10 and NAME_RE.match(f[1]) and f[2] in ("zeroclaw", "pi", "principal"):
+            _, name, kind, prof, complete, unit, container, running, owner, tags = f
             agents.append({"name": name, "kind": kind, "profile": prof if NAME_RE.match(prof) else None,
                            "complete": complete == "true", "unit": unit or "unknown", "container": container or None,
                            "state": {"true": "running", "false": "stopped"}.get(running, "absent"),
-                           "owner": owner if NAME_RE.match(owner) else None, "grants": grants(prof)})
+                           "owner": owner if NAME_RE.match(owner) else None, "grants": grants(prof),
+                           "tags": parse_tags(tags.split(" "))})
     profiles = sorted(p.stem for p in Path(profiles_dir).glob("*.yaml") if NAME_RE.match(p.stem))
     killed = killed_since != "-"
     json.dump({"schema": 1, "killed": killed, "killed_since": killed_since if killed else None,

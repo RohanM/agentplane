@@ -46,9 +46,44 @@ spawn_failed() {
   echo "trellis: spawn of $SPAWNING failed part-way; clean up with: trellis destroy $SPAWNING.$registered" >&2
 }
 
+# Tags (ADR 0041): key/value pairs on an agent, for Tendril to find a goal's agents and add up its cost. Kept in
+# the agent's directory as KEY=VALUE lines, in the gateway key's metadata (so the access log carries them with
+# each LLM call's cost) and in status --json. An agent spawned by an agent inherits its owner's tags; a tag
+# given at spawn overrides an inherited one with the same key.
+TAG_KEY_RE='^[a-z][a-z0-9_-]{0,31}$'
+TAG_VALUE_RE='^[A-Za-z0-9._-]{1,64}$'
+MAX_TAGS=8
+declare -A TAGS=()
+# spawn_tags ARGS...: --tag KEY VALUE, repeated, into TAGS, over the owner's ($OWNER) tags. Dies on anything
+# else, before anything is done.
+spawn_tags() {
+  local -A given=()
+  local k v line
+  while (( $# )); do
+    [[ "$1" == --tag && $# -ge 3 ]] || die "usage: trellis spawn <profile> [name] [--tag <key> <value>]... (unexpected: $1)"
+    [[ "$2" =~ $TAG_KEY_RE ]] || die "invalid tag key: $2 (a lowercase letter, then up to 31 of a-z 0-9 _ -)"
+    [[ "$3" =~ $TAG_VALUE_RE ]] || die "invalid tag value for $2: $3 (1 to 64 of A-Z a-z 0-9 . _ -)"
+    [[ ! -v "given[$2]" ]] || die "tag $2 given twice"
+    given[$2]=$3
+    shift 3
+  done
+  if [[ "$OWNER" != operator && -r "$AGENTS_DIR/$OWNER/tags" ]]; then
+    while IFS= read -r line; do
+      k=${line%%=*} v=${line#*=}
+      [[ "$k" =~ $TAG_KEY_RE && "$v" =~ $TAG_VALUE_RE ]] && TAGS[$k]=$v
+    done <"$AGENTS_DIR/$OWNER/tags"
+  fi
+  for k in "${!given[@]}"; do TAGS[$k]=${given[$k]}; done
+  (( ${#TAGS[@]} <= MAX_TAGS )) || die "${#TAGS[@]} tags, inherited ones included; at most $MAX_TAGS"
+}
+
 cmd_spawn() {
-  [[ $# -ge 1 && $# -le 2 ]] || die "usage: trellis spawn <profile> [name]"
-  local profile=$1 name=${2:-$1}
+  local usage="usage: trellis spawn <profile> [name] [--tag <key> <value>]..."
+  [[ $# -ge 1 ]] || die "$usage"
+  local profile=$1 name=$1
+  shift
+  if [[ $# -gt 0 && "$1" != --tag ]]; then name=$1; shift; fi
+  spawn_tags "$@"
   valid_profile "$profile"; valid_name "$name"; reserved_name "$name"
   refuse_if_killed spawn
   load_site
@@ -81,6 +116,8 @@ cmd_spawn() {
   printf '%s\n' "$profile" >"$dir/profile"
   printf '%s\n' "${P[kind]}" >"$dir/kind"
   printf '%s\n' "$OWNER" >"$dir/owner"   # ADR 0032; policy.sh
+  local k; rm -f "$dir/tags"
+  for k in "${!TAGS[@]}"; do printf '%s=%s\n' "$k" "${TAGS[$k]}"; done | LC_ALL=C sort >"$dir/tags"
   (umask 022; printf '%s\n' "$resolv" >"$dir/resolv.conf")
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$dir/token.new")
   agent_chown "$dir"
@@ -235,7 +272,7 @@ destroy_one() {
   fi
   [[ -d "$dir" ]] || { say "agent $name destroyed"; return; }
   rm -f "$dir/token.new" "$dir/config.toml" "$dir/models.json" "$dir/mcp.json" "$dir/profile" "$dir/kind" \
-        "$dir/resolv.conf" "$dir/owner" "$dir/destroying" "$dir/principal"
+        "$dir/resolv.conf" "$dir/owner" "$dir/destroying" "$dir/principal" "$dir/tags"
   local subs=(state) wipe=() s
   (( keep )) || subs+=(workspace)
   for s in "${subs[@]}"; do

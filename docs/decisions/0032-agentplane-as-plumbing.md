@@ -74,8 +74,8 @@ is a workflow and belongs in a skill. A feature request is first sorted: primiti
    destroyed with it, depth-first (amended 2026-12-19; this first said orphans pass to the operator, as
    orphaned processes pass to init). Ownership is a record,
    not a group: there are no accounts, and no tree is enforced. Per-agent budgets (ADR 0015) stay as they
-   are. **Labels** (tags set at spawn, inherited by what an agent spawns) are for later: summed cost and
-   stopping a group without `kill-all`. A group concept (accounts) waits until a budget has to be enforced
+   are. **Tags** (set at spawn, inherited by what an agent spawns; called labels here until ADR 0041 built
+   them) are for summed cost and stopping a group without `kill-all`. A group concept (accounts) waits until a budget has to be enforced
    across a group.
 
 ### Capabilities
@@ -140,7 +140,7 @@ The operator stays unrestricted: `sudo -u agentplane agentctl` keeps every subco
 
 ### What stays as it is
 Sandboxing (ADR 0001), per-agent identity and budgets, the gateway as the only holder of secrets, network
-modes, bundles and quarantine refs, `kill-all`, `status --json` (gaining `owner`, `labels` and
+modes, bundles and quarantine refs, `kill-all`, `status --json` (gaining `owner`, `tags` and
 `grants` fields, schema 1 additions).
 
 ### Workflows become skills
@@ -267,7 +267,7 @@ grants on `assistant` plus a ZeroClaw prompt (ZeroClaw doesn't read Agent Skills
   (the next to add if debugging children is hard), `push`/`pull`, and the operator's commands (`recreate`,
   `attach`, `diag`, `ps`, `kill-all`, `resume`, `up`, `down`, `reload`).
 - **`status`** shows the caller, what it owns at any depth, and what its `control` grants name. Nothing
-  else. `status --json` gains `owner` and `grants` (schema 1 additions; `labels` later).
+  else. `status --json` gains `owner` and `grants` (schema 1 additions; `tags` in ADR 0041).
 - **`run` returns at once** (mine): the broker starts `agentctl --as <caller> run <agent> [--in <repo>]`
   with the input on stdin, stores the output in a job, and returns its id; `result(job)` gives state and
   output, size-capped. One running job per caller and target agent; input size-limited.
@@ -573,7 +573,7 @@ winning where they differ.
 ## Open questions
 - ~~**Broker transport**~~: a listener on the host's ap-mcp address, firewalled to that bridge; agentgateway
   v1.8.1 has no Unix-socket backend (step 3, 2026-12-19; "The broker" above).
-- **Group budgets (when labels land):** agentgateway budgets are per key. Can a budget be keyed on label
+- **Group budgets (tags, ADR 0041):** agentgateway budgets are per key. Can a budget be keyed on tag
   metadata, so the gateway enforces a summed cap? `TODO`: check with the pinned binary. Otherwise the
   broker sums from the access log and refuses new spawns past the cap (soft). If neither works well, that
   is the signal to revisit accounts.

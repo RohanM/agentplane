@@ -42,6 +42,8 @@ frontendPolicies:
     add:
       tool_args: 'mcp.tool.arguments'       # null on non-MCP requests. VERIFIED 2026-12-19 natively: a
                                             # tools/call logs its arguments (a broker run's input included).
+      tags: 'apiKey.tags'                   # the agent's tags (ADR 0041), from its LLM key's metadata: each
+                                            # LLM call's line carries them with its cost. Not on other routes.
 
 # ---------------------------------------------------------------- LLM :4000
 llm:

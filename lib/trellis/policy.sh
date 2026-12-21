@@ -125,10 +125,11 @@ spawn_lock() {
   flock -w 300 "$fd" || die "another agent's spawn has held $f for 5 minutes; see: ps -u trellis -f"
 }
 
-# as_spawn PROFILE SUFFIX: spawn <caller>-<suffix> from a profile in the caller's grants.spawn, owned by the
-# caller. stdout: the new agent's name alone; everything else goes to stderr.
+# as_spawn PROFILE SUFFIX [--tag KEY VALUE]...: spawn <caller>-<suffix> from a profile in the caller's
+# grants.spawn, owned by the caller, with the caller's tags and these (ADR 0041). stdout: the new agent's name
+# alone; everything else goes to stderr.
 as_spawn() {
-  [[ $# -eq 2 ]] || die "usage: trellis --as <agent> spawn <profile> <suffix>"
+  [[ $# -ge 2 ]] || die "usage: trellis --as <agent> spawn <profile> <suffix> [--tag <key> <value>]..."
   local profile=$1 name=$AS-$2 c now list=() live
   local -a kids
   valid_name "$profile"
@@ -150,6 +151,6 @@ as_spawn() {
   live=$(find "$AGENTS_DIR" -mindepth 2 -maxdepth 2 -name profile | wc -l)
   (( live < MAX_AGENTS )) || refuse "the host has $live live agents, and MAX_AGENTS (site.env) is $MAX_AGENTS"
   OWNER=$AS
-  cmd_spawn "$profile" "$name" >&2
+  cmd_spawn "$profile" "$name" "${@:3}" >&2
   echo "$name"
 }
