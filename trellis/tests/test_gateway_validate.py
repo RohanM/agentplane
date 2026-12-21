@@ -33,7 +33,7 @@ CHAT_ID = "123456789"
 MCP_SUBNET = "172.30.30.0/24"
 CLAUDE_TOKEN = "sk-ant-oat01-" + "R" * 60   # the operator's token, as the gateway reads it from its file
 PLACEHOLDER = "sk-ant-oat01-trellis-placeholder-not-a-token"   # images/pi/Dockerfile
-GITHUB_REPOS = "trellis=acme/trellis tools=acme/tools"
+GITHUB_REPOS = "pergola=acme/pergola tools=acme/tools"
 GITHUB_TOKEN = "ghs_" + "R-r.R" * 77           # the App's installation token, as the gateway reads it from its files
 
 
@@ -713,12 +713,12 @@ class GitHubRoute(AgwCase):
         shutil.copytree(PROFILES, profiles)
         base = yaml.safe_load((PROFILES / "pi-web.yaml").read_text())
         for level in ("read", "push"):
-            (profiles / f"g-{level}.yaml").write_text(yaml.safe_dump({**base, "grants": {"git": {"trellis": level}}}))
+            (profiles / f"g-{level}.yaml").write_text(yaml.safe_dump({**base, "grants": {"git": {"pergola": level}}}))
         # lead: pi-lead, merge on trellis; none: no git grant
         cfg = yaml.safe_load(self.rendered([("r", "g-read"), ("p", "g-push"), ("lead", "pi-lead"), ("none", "pi-web")],
                                            profiles=profiles))
         self.root = self.tmp / "repos"
-        for repo in ("trellis", "other", "trellisx"):
+        for repo in ("pergola", "other", "pergolax"):
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / "acme" / f"{repo}.git")], check=True)
         seed = self.tmp / "seed"
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(seed)]
@@ -726,7 +726,7 @@ class GitHubRoute(AgwCase):
         (seed / "README").write_text("hello\n")
         subprocess.run(git + ["add", "README"], check=True)
         subprocess.run(git + ["commit", "-qm", "seed"], check=True)
-        for repo in ("trellis", "other"):
+        for repo in ("pergola", "other"):
             subprocess.run(git + ["push", "-q", str(self.root / "acme" / f"{repo}.git"), "main"], check=True)
         MockGitHub.root, MockGitHub.seen = self.root, []
         mock = ThreadingHTTPServer(("127.0.0.1", 0), MockGitHub)
@@ -778,28 +778,28 @@ class GitHubRoute(AgwCase):
         return status
 
     def test_levels(self):
-        refs = "/acme/trellis.git/info/refs?service=git-"
-        api = "/api/v3/repos/acme/trellis"
+        refs = "/acme/pergola.git/info/refs?service=git-"
+        api = "/api/v3/repos/acme/pergola"
         cases = [
             # who, method, path, status
             (None, "GET", refs + "upload-pack", 401),
             ("none", "GET", refs + "upload-pack", 401),          # no git grant: no key here
             ("none", "GET", api, 401),
             ("r", "GET", refs + "upload-pack", 200),
-            ("r", "GET", "/acme/trellis/info/refs?service=git-upload-pack", 200),
-            ("r", "GET", "/api/v3/repos/ACME/Trellis", 200),   # GitHub ignores case
+            ("r", "GET", "/acme/pergola/info/refs?service=git-upload-pack", 200),
+            ("r", "GET", "/api/v3/repos/ACME/Pergola", 200),   # GitHub ignores case
             ("r", "GET", refs + "receive-pack", 403),
             ("r", "GET", refs + "receive-pack&x=?service=git-upload-pack", 403),
-            ("r", "POST", "/acme/trellis.git/git-receive-pack", 403),
+            ("r", "POST", "/acme/pergola.git/git-receive-pack", 403),
             ("r", "GET", "/acme/other.git/info/refs?service=git-upload-pack", 403),
-            ("r", "GET", "/acme/trellisx.git/info/refs?service=git-upload-pack", 403),
+            ("r", "GET", "/acme/pergolax.git/info/refs?service=git-upload-pack", 403),
             ("r", "GET", api, 200),
             ("r", "GET", api + "/pulls?state=open", 200),
             ("r", "GET", "/api/v3/user", 200),
             ("r", "GET", "/api/v3/rate_limit", 200),
             ("r", "GET", "/api/v3/meta", 200),
             ("r", "GET", "/api/v3/repos/acme/other", 403),
-            ("r", "GET", "/api/v3/repos/acme/trellisx", 403),
+            ("r", "GET", "/api/v3/repos/acme/pergolax", 403),
             ("r", "GET", api + "/../../acme/other", 403),        # dot segments, sent as they are
             ("r", "GET", api + "/%2e%2e/%2e%2e/acme/other", 403),
             ("r", "GET", api + "/..%2f..%2facme/other", 403),
@@ -846,7 +846,7 @@ class GitHubRoute(AgwCase):
                 else:
                     self.assertEqual((auth, host), ([basic], ["github.com"]))
                 self.assertFalse([v for _, v in headers if any(a in v for a in agent_values)])
-        self.assertIn(("GET", "/repos/acme/trellis/pulls?state=open"), [(m, p) for m, p, _ in MockGitHub.seen])
+        self.assertIn(("GET", "/repos/acme/pergola/pulls?state=open"), [(m, p) for m, p, _ in MockGitHub.seen])
         # a new token takes effect without a restart (trellis github-token)
         new = "ghs_" + "N-n.N" * 77
         (self.github / "api_token").write_text(new)
@@ -929,7 +929,7 @@ class GitHubRoute(AgwCase):
 
     def test_git(self):
         (self.tmp / "home").mkdir()
-        url = "https://github.com/acme/trellis.git"
+        url = "https://github.com/acme/pergola.git"
         r, p = self.agent_git("r"), self.agent_git("p")
         c = r("clone", "-q", url, str(self.tmp / "r"))
         self.assertEqual(c.returncode, 0, c.stderr + self.log.read_text()[-2000:])
@@ -950,7 +950,7 @@ class GitHubRoute(AgwCase):
         p("-C", str(self.tmp / "p"), "commit", "-qm", "g", check=True)
         c = p("-C", str(self.tmp / "p"), "push", "-q", "origin", "HEAD:refs/heads/agents/p")
         self.assertEqual(c.returncode, 0, c.stderr)
-        heads = subprocess.run(["git", "-C", str(self.root / "acme" / "trellis.git"), "for-each-ref",
+        heads = subprocess.run(["git", "-C", str(self.root / "acme" / "pergola.git"), "for-each-ref",
                                 "--format=%(refname)"], capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(sorted(heads), ["refs/heads/agents/p", "refs/heads/main"])
 
@@ -964,7 +964,7 @@ class GitHubRoute(AgwCase):
         fake.mkdir()
         (fake / "fake-gh").write_text(test_orchestrate_skill.FAKE_GH)
         (fake / "state.json").write_text(json.dumps({
-            "repo": "acme/trellis", "default_branch": "main", "remote": str(self.root / "acme" / "trellis.git"),
+            "repo": "acme/pergola", "default_branch": "main", "remote": str(self.root / "acme" / "pergola.git"),
             "pulls": [], "mergeable": ["blocked", "clean"]}))
         MockGitHub.fake_gh = fake
         self.addCleanup(setattr, MockGitHub, "fake_gh", None)
@@ -1018,7 +1018,7 @@ class GitHubRoute(AgwCase):
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         work = self.tmp / "work"
         git = lambda *a: subprocess.run(["git", *a], cwd=self.tmp, env=env, capture_output=True, text=True, timeout=60)
-        c = git("clone", "-q", "https://github.com/acme/trellis", str(work))
+        c = git("clone", "-q", "https://github.com/acme/pergola", str(work))
         self.assertEqual(c.returncode, 0, c.stderr + self.log.read_text()[-2000:])
         git("-C", str(work), "commit", "-q", "--allow-empty", "-m", "the change")
         sha = git("-C", str(work), "rev-parse", "HEAD").stdout.strip()
@@ -1026,18 +1026,18 @@ class GitHubRoute(AgwCase):
         (self.tmp / "body").write_text("    the issue\n")
         branch = "agents/lead/fix-the-thing"
         p = subprocess.run([str(REPO / "images" / "pi" / "skills" / "orchestrate" / "scripts" / "land"), "merge",
-                            "acme/trellis", branch, sha, str(self.tmp / "title"), str(self.tmp / "body"),
+                            "acme/pergola", branch, sha, str(self.tmp / "title"), str(self.tmp / "body"),
                             "--every", "0", "--max", "30"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr + self.log.read_text()[-3000:])
         self.assertEqual(json.loads(p.stdout)["outcome"], "merged")
-        head = subprocess.run(["git", "-C", str(self.root / "acme" / "trellis.git"), "rev-parse", branch],
+        head = subprocess.run(["git", "-C", str(self.root / "acme" / "pergola.git"), "rev-parse", branch],
                               capture_output=True, text=True).stdout.strip()
         self.assertEqual(head, sha)
         calls = [json.loads(l) for l in (fake / "calls.jsonl").read_text().splitlines()]
         self.assertEqual([(c["method"], c["path"].split("?")[0]) for c in calls], [
-            ("GET", "repos/acme/trellis/pulls"), ("GET", "repos/acme/trellis"),
-            ("POST", "repos/acme/trellis/pulls"), ("GET", "repos/acme/trellis/pulls/1"),
-            ("GET", "repos/acme/trellis/pulls/1"), ("PUT", "repos/acme/trellis/pulls/1/merge")])
+            ("GET", "repos/acme/pergola/pulls"), ("GET", "repos/acme/pergola"),
+            ("POST", "repos/acme/pergola/pulls"), ("GET", "repos/acme/pergola/pulls/1"),
+            ("GET", "repos/acme/pergola/pulls/1"), ("PUT", "repos/acme/pergola/pulls/1/merge")])
         self.assertEqual(calls[-1]["body"], {"sha": sha})
         # every request reached "GitHub" with the gateway's credential, none with the agent's
         rest = [h for m, path, h in MockGitHub.seen if path.startswith("/repos/")]

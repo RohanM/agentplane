@@ -20,4 +20,4 @@ grants:
   spawn: [gardener, pi-dev, pi-claude, sprout]
   spawn_max: 100           # the highest trellis takes: MAX_AGENTS (site.env), which counts sprouts too, is the cap
   tendril: true
-  git: {trellis: push}     # dominates gardener's, as above
+  git: {pergola: push}     # dominates gardener's, as above

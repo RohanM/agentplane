@@ -72,7 +72,7 @@ class CheckConfig(unittest.TestCase):
 
     def check_config(self, repos):
         (self.data / "site" / "site.env").write_text(
-            SITE_ENV.replace('GITHUB_REPOS="trellis=acme/trellis"', f'GITHUB_REPOS="{repos}"'))
+            SITE_ENV.replace('GITHUB_REPOS="pergola=acme/pergola"', f'GITHUB_REPOS="{repos}"'))
         script = 'source "$1" --check --site "$2"; TR_HOME=$3; load_site; check_config'
         return subprocess.run(["bash", "-c", script, "_", str(REPO / "install.sh"), str(self.data / "site"),
                                str(self.data / "home")],
@@ -84,10 +84,10 @@ class CheckConfig(unittest.TestCase):
         self.agent("lead", "pi-lead")
         p = self.check_config("other=acme/other")
         self.assertEqual(p.returncode, 1)
-        self.assertIn("profile pi-lead, used by an agent, grants git on trellis, which isn't in GITHUB_REPOS",
+        self.assertIn("profile pi-lead, used by an agent, grants git on pergola, which isn't in GITHUB_REPOS",
                       p.stderr)
         self.assertEqual(self.check_config("").returncode, 1)
-        p = self.check_config("trellis=acme/trellis")
+        p = self.check_config("pergola=acme/pergola")
         self.assertEqual(p.returncode, 0, p.stderr)
 
 

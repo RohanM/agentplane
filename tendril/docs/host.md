@@ -44,7 +44,7 @@ It:
 | `sudo trellis-deploy [--check]` | installs Trellis's `main`, once an approver merged every commit since the last deploy and `tests` passed |
 | `sudo trellis-deploy add-repo <name>` | maps `<name>` in Trellis's `GITHUB_REPOS`, then deploys |
 
-Tendril and Trellis share one repo (Trellis ADR 0045), which tasks name `trellis`, so sprouts already work on both.
+Tendril and Trellis share one repo (Trellis ADR 0045), which tasks name `pergola`, so sprouts already work on both.
 Another repo for sprouts takes both `add-repo`s, push grants for it on the `sprout`, `gardener` and `tendril` profiles,
 and the GitHub App installed on it.
 

@@ -61,7 +61,7 @@ class Profiles(RenderCase):
             "P_SPAWN=", "P_SPAWN_MAX=0", "P_CONTROL=", "P_NOTIFY=false", "P_GIT="])
         out = self.call(self.render.cmd_profile, PROFILES / "pi-lead.yaml")
         self.assertEqual(out.splitlines()[-5:], ["P_SPAWN=pi-dev pi-claude", "P_SPAWN_MAX=3", "P_CONTROL=",
-                                                 "P_NOTIFY=true", "P_GIT=trellis=merge"])
+                                                 "P_NOTIFY=true", "P_GIT=pergola=merge"])
         out = self.call(self.render.cmd_profile, PROFILES / "web.yaml")
         self.assertIn("P_KIND=zeroclaw", out)          # kind defaults to zeroclaw
         self.assertIn("P_CLAUDE_MODEL=\n", out + "\n")
@@ -484,7 +484,7 @@ class Gateway(RenderCase):
     TEMPLATE = REPO / "gateway" / "config.template.yaml"
     NOTIFY_KEY = token(99)
 
-    REPOS = "trellis=Acme/agent.plane tools=acme/tools"
+    REPOS = "trellis=Acme/agent.plane pergola=Acme/agent.plane tools=acme/tools"   # pergola: the real profiles' repo
 
     def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24", repos=REPOS, tendril=""):
         """cmd_gateway's last six arguments: trellis's notify key file and the site's Telegram ID (ADR 0029),
@@ -795,7 +795,7 @@ class Gateway(RenderCase):
         self.assertEqual(self.github(cfg), ({}, ["false"]))
         (self.tmp / "agents" / "aa" / "profile").write_text("pi-lead\n")
         cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                                       *self.notify_args(repos="trellis=acme/trellis")))
+                                       *self.notify_args(repos="pergola=acme/pergola")))
         self.assertEqual(len(self.github(cfg)[1]), 2)
 
     def test_github_rules_per_level(self):
@@ -851,7 +851,7 @@ class Gateway(RenderCase):
         self.dies(self.render.cmd_github_grants, profiles / "g-x.yaml", self.REPOS,
                   match=r"^profile g-x grants git on other, which isn't in GITHUB_REPOS")
         self.dies(self.render.cmd_github_grants, PROFILES / "pi-lead.yaml", "",
-                  match="grants git on trellis, which isn't in GITHUB_REPOS")
+                  match="grants git on pergola, which isn't in GITHUB_REPOS")
         for bad in ("trellis", "trellis=acme", "trellis=acme/", "Trellis=acme/x", "a=-acme/x",
                     "a=acme/x/y", "a=acme/..", "a=acme/.", "a=ac me/x", "a=acme/x a=acme/y", "a=acme/x;rm",
                     "a=acme/" + "x" * 101):
@@ -981,7 +981,7 @@ class StatusJson(RenderCase):
         # ADR 0032: the owner, and the grants of the agent's profile
         self.assertEqual((out["agents"][0]["owner"], out["agents"][0]["grants"]),
                          ("operator", {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
-                                       "git": {"trellis": "merge"}, "notify": True, "tendril": False}))
+                                       "git": {"pergola": "merge"}, "notify": True, "tendril": False}))
         self.assertIsNone(out["agents"][2]["owner"])
         self.assertIn("pi-dev", out["profiles"])
         self.assertEqual((out["killed"], out["killed_since"]), (False, None))

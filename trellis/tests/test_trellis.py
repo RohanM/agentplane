@@ -1262,7 +1262,7 @@ class AsAgent(PolicyCase):
         self.assertEqual((agents["lead-impl"]["owner"], agents["lead-impl"]["profile"]), ("lead", "pi-dev"))
         self.assertEqual(agents["lead"]["owner"], "operator")
         self.assertEqual(agents["lead"]["grants"], {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
-                                                    "git": {"trellis": "merge"}, "notify": True, "tendril": False})
+                                                    "git": {"pergola": "merge"}, "notify": True, "tendril": False})
         # what it owns, it controls
         m = self.ap.mark()
         self.ap.run("--as", "lead", "run", "lead-impl", stdin=b"do it", check=True)
@@ -1696,16 +1696,16 @@ class GitHub(TrellisCase):
 
     def test_unmapped_repo_refuses_spawn(self):
         self.up()
-        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="trellis=acme/trellis"',
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="pergola=acme/pergola"',
                                                                'GITHUB_REPOS="other=acme/other"')
         (self.ap.etc / "site.env").write_text(text)
         m = self.ap.mark()
         p = self.ap.run("spawn", "pi-lead", "lead", check=False)
-        self.assertIn("grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertIn("grants git on pergola, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(self.creates("pi-lead", m), [])
 
     def unmap_trellis(self):
-        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="trellis=acme/trellis"',
+        text = (self.ap.etc / "site.env").read_text().replace('GITHUB_REPOS="pergola=acme/pergola"',
                                                                'GITHUB_REPOS="other=acme/other"')
         (self.ap.etc / "site.env").write_text(text)
 
@@ -1715,7 +1715,7 @@ class GitHub(TrellisCase):
         self.unmap_trellis()
         m = self.ap.mark()
         p = self.ap.run("recreate", "lead", check=False)
-        self.assertIn("grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertIn("grants git on pergola, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(self.creates("pi-lead", m), [])
 
     def test_unmapped_repo_does_not_block_other_agents(self):
@@ -1727,7 +1727,7 @@ class GitHub(TrellisCase):
         self.unmap_trellis()
         p = self.ap.run("destroy", "plain", check=True)
         self.assertIn("gateway key for plain revoked", p.stdout)
-        self.assertIn("agent lead's profile pi-lead grants git on trellis, which isn't in GITHUB_REPOS", p.stderr)
+        self.assertIn("agent lead's profile pi-lead grants git on pergola, which isn't in GITHUB_REPOS", p.stderr)
         self.assertEqual(sorted(self.gateway_keys()), ["lead"])
         cfg = yaml.safe_load((self.ap.gw_dir / "config.yaml").read_text())
         self.assertEqual(cfg["gateways"]["github"]["apiKey"]["keys"], [])
@@ -1757,7 +1757,7 @@ class GitHub(TrellisCase):
         self.assertEqual(curl.args[-1], "https://api.github.com/app/installations/678/access_tokens")
         self.assertIn("--fail-with-body", curl.args)
         body = json.loads(opt(curl.args, "--data-binary")[0])
-        self.assertEqual(body, {"repositories": ["trellis"], "permissions": {
+        self.assertEqual(body, {"repositories": ["pergola"], "permissions": {
             "contents": "write", "pull_requests": "write", "metadata": "read"}})
         # the JWT reached curl on stdin, never its arguments: RS256, the App as issuer, under 10 minutes
         cfg = (self.ap.state / "curl.stdin").read_text()
