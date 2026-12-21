@@ -57,7 +57,10 @@ second one. Its research (`docs/research/live-output.md` in the Tendril repo) fo
 - `TODO`s, on the host (from Tendril's research):
   1. Capture a live pi-claude stream, to confirm it matches pi's format.
   2. What today's `run` does when its client dies or stalls, under `runsc`.
-  3. That `setsid`, `flock` and `tail -f --pid` work under gVisor: start a run, kill the reader, reattach
-     with `--from`; restart the container during a run, and the next `run --id` exits 4.
+  3. VERIFIED 2026-12-21 on the host (a one-off script, on a throwaway pi-sealed agent): `setsid`, `flock` and
+     `tail -f --pid` work under gVisor. A reader killed after 3 lines; `--from 4` gave the rest, pi ran
+     once, exit 0. A `recreate` during a run: the next attach exits 4, not restarted. `--cancel`: the
+     waiting reader exits 5 within 1 s.
   4. That sudo allocates no pty when Tendril runs it.
-  5. The real size of run logs.
+  5. The real size of run logs. Measured once: a short run (one bash tool call, about 20 s) was 51 KB in
+     81 lines, about 630 bytes a line. `TODO`: measure a real Tendril task.
