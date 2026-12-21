@@ -983,7 +983,7 @@ class Workspace(TrellisCase):
         for args, msg in ((("--in",), "usage"), (("--in", "../etc"), "invalid name"),
                           (("--in", "Repo"), "invalid name"), (("--in", "a b"), "invalid name"),
                           (("--in", "-w"), "invalid name"), (("--in", "x", "--bogus"), "unknown option"),
-                          (("--in", "x", "--json", "--in"), "usage"), (("--json", "--json", "--in", "x", "y"), "usage")):
+                          (("--in", "x", "--json", "--in"), "usage"), (("--json", "--json", "--in", "x", "y"), "unknown option")):
             with self.subTest(args=args):
                 m = self.ap.mark()
                 self.assertIn(msg, self.ap.run("run", "ws", *args, stdin=b"x", check=False).stderr)
@@ -993,6 +993,34 @@ class Workspace(TrellisCase):
         p = self.ap.run("run", "ws", "--in", "nothere", stdin=b"x", check=False)
         self.assertIn("has no /workspace/nothere", p.stderr)
         self.assertEqual(len(self.ap.docker("exec", m)), 1)   # only the check; pi never started
+
+    def test_run_with_an_id(self):
+        # ADR 0042: images/pi/trellis-run attaches to (and starts once) a run that outlives its reader
+        for args, want in ((("--json", "--id", "r7k2m9"), ["trellis-run", "attach", "r7k2m9", "1", "ws"]),
+                           (("--json", "--id", "r7k2m9", "--from", "42"), ["trellis-run", "attach", "r7k2m9", "42", "ws"])):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                self.ap.run("run", "ws", *args, stdin=b"do a thing", check=True)
+                self.assertEqual(self.ap.docker("exec", m)[-1].args, ["exec", "-i", "pi-ws", *want])
+        m = self.ap.mark()
+        self.ap.run("run", "ws", "--json", "--id", "r1", "--in", "trellis", stdin=b"x", check=True)
+        self.assertEqual(self.ap.docker("exec", m)[-1].args,
+                         ["exec", "-i", "-w", "/workspace/trellis", "pi-ws", "trellis-run", "attach", "r1", "1", "ws"])
+        m = self.ap.mark()
+        self.ap.run("run", "ws", "--id", "r1", "--cancel", check=True)
+        self.assertEqual(self.ap.docker("exec", m)[-1].args, ["exec", "pi-ws", "trellis-run", "cancel", "r1"])
+        for args, msg in ((("--id", "r1"), "--id needs --json"), (("--json", "--from", "2"), "need --id"),
+                          (("--cancel",), "need --id"), (("--json", "--id", "R1"), "invalid run id"),
+                          (("--json", "--id", "a" * 33), "invalid run id"), (("--json", "--id", "../x"), "invalid run id"),
+                          (("--json", "--id", "r1", "--from", "0"), "invalid --from"),
+                          (("--json", "--id", "r1", "--from", "-1"), "invalid --from"),
+                          (("--json", "--id", "r1", "--from", "1x"), "invalid --from"),
+                          (("--json", "--id", "r1", "--cancel"), "usage"), (("--id", "r1", "--cancel", "--in", "x"), "usage"),
+                          (("--json", "--id"), "usage")):
+            with self.subTest(args=args):
+                m = self.ap.mark()
+                self.assertIn(msg, self.ap.run("run", "ws", *args, stdin=b"x", check=False).stderr)
+                self.assertFalse(self.ap.docker("exec", m))
 
     def test_push_to_stopped_agent(self):
         self.ap.set_container("pi-ws", running=False)
