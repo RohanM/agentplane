@@ -318,8 +318,10 @@ impl Store {
         let kind = cmd.kind();
         let claim = matches!(cmd, TaskCommand::Claim { .. });
         let accept = matches!(cmd, TaskCommand::Accept);
-        let answer = match &cmd {
+        // An answer or a rejection is also a comment, so the thread reads in order.
+        let comment = match &cmd {
             TaskCommand::Answer { answer } => Some(String::from(answer.clone())),
+            TaskCommand::Reject { comment } => Some(String::from(comment.clone())),
             _ => None,
         };
         let state = apply_task(&task.state, cmd)?;
@@ -336,7 +338,7 @@ impl Store {
             .await
             .map_err(|e| busy_if_taken(e, &state))?;
         record(&mut tx, actor, ItemRef::Task(id), kind, &state).await?;
-        if let Some(body) = answer {
+        if let Some(body) = comment {
             insert_comment(&mut tx, actor, ItemRef::Task(id), body).await?;
         }
         self.commit(tx).await?;

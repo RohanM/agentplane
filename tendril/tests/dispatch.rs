@@ -510,3 +510,58 @@ async fn no_more_than_max_runs_sprouts_at_once() {
     host.until(&mut dispatcher, second.id, |_, s| settled(s))
         .await;
 }
+
+#[tokio::test]
+async fn a_rejected_review_goes_back_to_a_sprout_with_the_comment() {
+    let host = Host::new().await;
+    // The second sprout continues on the branch the first one pushed.
+    host.on_run(&format!(
+        r#"prompt=$(cat)
+branch=$(grep -o 'td/g[0-9]*-t[0-9]*' <<<"$prompt" | head -1)
+git clone -q "$REMOTE" "$RUN_DIR/work"
+cd "$RUN_DIR/work"
+if git rev-parse -q --verify "origin/$branch" >/dev/null; then git checkout -q "$branch"; else git checkout -q -b "$branch"; fi
+git -c user.name=s -c user.email=s@example.com commit -q --allow-empty -m "$RUN"
+git push -q origin "$branch"
+echo '{}'"#,
+        answer("pushed", "stop")
+    ));
+    let task = host.task(Some("demo")).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until(&mut dispatcher, task.id, |_, s| settled(s))
+        .await;
+    host.store
+        .apply_task_command(
+            &Actor::Operator,
+            task.id,
+            TaskCommand::Reject {
+                comment: NonBlank::try_from("Call it --version.".to_owned()).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let task = host
+        .until(&mut dispatcher, task.id, |_, s| s.len() == 2 && settled(s))
+        .await;
+    assert!(
+        matches!(task.state, TaskState::Review { .. }),
+        "{:?}",
+        task.state
+    );
+    let prompt = host.read("runs/r2/task");
+    assert!(
+        prompt.contains("make these changes:\n\nCall it --version.\n"),
+        "{prompt}"
+    );
+    let log = Command::new("git")
+        .args([
+            "--git-dir",
+            host.remote.to_str().unwrap(),
+            "log",
+            "--format=%s",
+            "td/g1-t1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout), "r2\nr1\nstart\n");
+}

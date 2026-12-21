@@ -223,12 +223,31 @@ pub enum Party {
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum TaskCommand {
     Accept,
-    Claim { agent: AgentName, run: RunId },
-    Ask { on: Party, question: String },
-    Answer { answer: NonBlank },
-    SubmitForReview { branch: String, pr: Option<String> },
-    Finish { outcome: String },
-    Fail { reason: String },
+    Claim {
+        agent: AgentName,
+        run: RunId,
+    },
+    Ask {
+        on: Party,
+        question: String,
+    },
+    Answer {
+        answer: NonBlank,
+    },
+    /// Sends a task in review back to work, with what to change.
+    Reject {
+        comment: NonBlank,
+    },
+    SubmitForReview {
+        branch: String,
+        pr: Option<String>,
+    },
+    Finish {
+        outcome: String,
+    },
+    Fail {
+        reason: String,
+    },
     Cancel,
 }
 
@@ -531,6 +550,7 @@ impl TaskCommand {
             TaskCommand::Claim { .. } => "Claim",
             TaskCommand::Ask { .. } => "Ask",
             TaskCommand::Answer { .. } => "Answer",
+            TaskCommand::Reject { .. } => "Reject",
             TaskCommand::SubmitForReview { .. } => "SubmitForReview",
             TaskCommand::Finish { .. } => "Finish",
             TaskCommand::Fail { .. } => "Fail",
@@ -567,6 +587,7 @@ pub fn apply_task(state: &TaskState, cmd: TaskCommand) -> Result<TaskState, Tran
         (S::Open, C::Claim { agent, run }) => Ok(S::Running { agent, run }),
         (S::Running { .. }, C::Ask { on, question }) => Ok(S::Waiting { on, question }),
         (S::Waiting { .. }, C::Answer { .. }) => Ok(S::Open),
+        (S::Review { .. }, C::Reject { .. }) => Ok(S::Open),
         (S::Running { .. }, C::SubmitForReview { branch, pr }) => Ok(S::Review { branch, pr }),
         (S::Running { .. } | S::Review { .. }, C::Finish { outcome }) => Ok(S::Done { outcome }),
         (S::Running { .. }, C::Fail { reason }) => Ok(S::Failed { reason }),
@@ -637,6 +658,12 @@ mod tests {
         }
     }
 
+    fn reject() -> TaskCommand {
+        TaskCommand::Reject {
+            comment: NonBlank::try_from("use a flag".to_owned()).unwrap(),
+        }
+    }
+
     fn review() -> TaskState {
         TaskState::Review {
             branch: "fix".into(),
@@ -684,6 +711,7 @@ mod tests {
             (S::Open, claim(), running()),
             (running(), ask(), waiting()),
             (waiting(), answer(), S::Open),
+            (review(), reject(), S::Open),
             (running(), submit(), review()),
             (running(), finish(), done()),
             (review(), finish(), done()),
@@ -710,6 +738,7 @@ mod tests {
             (S::Open, finish(), "Open", "Finish"),
             (running(), claim(), "Running", "Claim"),
             (running(), answer(), "Running", "Answer"),
+            (running(), reject(), "Running", "Reject"),
             (waiting(), claim(), "Waiting", "Claim"),
             (review(), fail(), "Review", "Fail"),
             (review(), submit(), "Review", "SubmitForReview"),

@@ -71,6 +71,6 @@ export type NewComment = { body: string, };
 
 export type GoalCommand = { "kind": "Pause" } | { "kind": "Resume" } | { "kind": "Close", outcome: GoalOutcome, };
 
-export type TaskCommand = { "kind": "Accept" } | { "kind": "Claim", agent: AgentName, run: RunId, } | { "kind": "Ask", on: Party, question: string, } | { "kind": "Answer", answer: NonBlank, } | { "kind": "SubmitForReview", branch: string, pr: string | null, } | { "kind": "Finish", outcome: string, } | { "kind": "Fail", reason: string, } | { "kind": "Cancel" };
+export type TaskCommand = { "kind": "Accept" } | { "kind": "Claim", agent: AgentName, run: RunId, } | { "kind": "Ask", on: Party, question: string, } | { "kind": "Answer", answer: NonBlank, } | { "kind": "Reject", comment: NonBlank, } | { "kind": "SubmitForReview", branch: string, pr: string | null, } | { "kind": "Finish", outcome: string, } | { "kind": "Fail", reason: string, } | { "kind": "Cancel" };
 
 export type ErrorBody = { error: string, };
