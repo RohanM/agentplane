@@ -4,4 +4,5 @@ mod bindings;
 pub mod domain;
 pub mod mcp;
 pub mod store;
+pub mod trellis;
 mod web;

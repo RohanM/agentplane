@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Stands in for trellis in tests/trellis.rs. It appends its arguments to
+# $FAKE_DIR/argv, saves stdin for run, and behaves as $FAKE_DIR/mode says.
+set -euo pipefail
+printf '%s\n' "$*" >>"$FAKE_DIR/argv"
+mode=$(cat "$FAKE_DIR/mode" 2>/dev/null || echo ok)
+[[ "$1" == --as ]] || { echo "trellis: no --as" >&2; exit 1; }
+caller=$2; shift 2
+case "$mode:$1" in
+  refuse:*) echo "trellis: refused: $caller may not $1" >&2; exit 3 ;;
+  ok:spawn) echo "spawning $caller-$3" >&2; echo "$caller-$3" ;;
+  ok:destroy) echo "destroyed $2" ;;
+  ok:run)
+    if [[ " $* " == *" --cancel "* ]]; then echo "cancelled"; exit 0; fi
+    cat >"$FAKE_DIR/stdin"
+    from=1
+    set -- "$@"
+    while (( $# )); do [[ "$1" == --from ]] && from=$2; shift; done
+    for n in 1 2 3 4; do (( n >= from )) && echo "{\"line\":$n}"; done
+    echo "run warning" >&2
+    exit "$(cat "$FAKE_DIR/exit" 2>/dev/null || echo 0)" ;;
+  *) echo "trellis: unexpected $mode:$1" >&2; exit 1 ;;
+esac
