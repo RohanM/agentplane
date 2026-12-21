@@ -35,6 +35,10 @@ An owner agent would fix both, but it needs a container it never uses.
   creates its user and service.
 
 ## Consequences
+- The first profiles (operator, 2026-12-21): `tendril` for the principal, which spawns `gardener`s (Claude
+  Opus, up to 5 sprouts of `pi-dev` or `pi-claude`). Its `spawn_max` is 100, the highest trellis takes, so
+  `MAX_AGENTS` is the cap; it counts sprouts too, so Tendril must leave room for them. A model chosen at
+  spawn comes later.
 - A compromised Tendril can spawn, run and destroy within its principal's limits and burn its agents'
   budgets. It can't act as any agent outside `td-*`, change profiles, the gateway or secrets, or reach
   `kill-all`.

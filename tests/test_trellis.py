@@ -1173,6 +1173,16 @@ class Principal(PolicyCase):
         self.assertEqual([a["name"] for a in self.status()["agents"]], [])
         self.assertFalse((self.ap.agents / "td").exists())
 
+    def test_the_repos_tendril_and_gardener_profiles(self):
+        self.set_max_agents(20)
+        self.ap.run("principal", "add", "td", "tendril", check=True)
+        gardener = self.as_spawn("td", "gardener", "g1")
+        for i in range(5):
+            self.as_spawn(gardener, ("pi-dev", "pi-claude")[i % 2], f"s{i}")
+        self.refused("--as", gardener, "spawn", "pi-dev", "s5", match="spawn_max")
+        self.refused("--as", gardener, "spawn", "pi-web", "w", match=f"{gardener} may not spawn pi-web")
+        self.refused("--as", "td", "spawn", "pi-lead", "l", match="td may not spawn pi-lead")
+
     def test_refusals(self):
         self.ap.run("principal", "add", "td", "t-boss", check=True)
         for args, match in ((("principal", "add", "td", "t-boss"), "td already exists"),
