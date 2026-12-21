@@ -12,8 +12,9 @@ export const login = "e2e@example.com";
 /**
  * Starts two real `tendril serve`s, each on a fresh database and a free port.
  * TENDRIL_URL runs no sprouts. TENDRIL_DISPATCH_URL dispatches to the fake
- * Trellis host in tests/fixtures, whose runs print the lines in
- * e2e/fake-run.sh. It builds nothing.
+ * Trellis host in tests/fixtures, whose sprouts run e2e/fake-run.sh and whose
+ * gardeners run e2e/fake-wake.sh, which calls Tendril's MCP server as the
+ * gateway would. It builds nothing.
  */
 export default async function startTendrils() {
   for (const [path, build] of [
@@ -25,8 +26,10 @@ export default async function startTendrils() {
   const plain = await startTendril([]);
   const fake = mkdtempSync(join(tmpdir(), "tendril-e2e-fake-"));
   copyFileSync(join(root, "web/e2e/fake-run.sh"), join(fake, "on-run"));
-  const trellis = `env FAKE_DIR=${fake} ${join(root, "tests/fixtures/fake-trellis-host")}`;
-  const dispatching = await startTendril(["--trellis", trellis]);
+  copyFileSync(join(root, "web/e2e/fake-wake.sh"), join(fake, "on-wake"));
+  const mcp = `127.0.0.1:${await freePort()}`;
+  const trellis = `env FAKE_DIR=${fake} TENDRIL_MCP=http://${mcp}/mcp ${join(root, "tests/fixtures/fake-trellis-host")}`;
+  const dispatching = await startTendril(["--trellis", trellis, "--mcp-listen", mcp]);
   process.env.TENDRIL_URL = plain.url;
   process.env.TENDRIL_DISPATCH_URL = dispatching.url;
 
