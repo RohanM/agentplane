@@ -69,7 +69,7 @@ below).
 | `resolver/` | DNS resolver (query logging) for `web`-mode agents. |
 | `images/zeroclaw/` | ZeroClaw agent image (checksum-verified release binary). |
 | `images/pi/` | pi agent image (npm lockfile-pinned, ADR 0012), and its skill library (`skills/`, ADR 0033): `orchestrate`, an issue to a merged pull request (ADR 0032). Every pi agent also gets pstack (`pstack/`, `bin/vendor-pstack`), a todo tool and pi's own subagents in its container (ADR 0035). |
-| `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, skills (`PROFILE_KEYS` in `bin/render.py` lists every key; any other is refused). `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing trellis (ADR 0021, `docs/sandbox-dev.md`). |
+| `profiles/` | Agent profiles: kind (`zeroclaw`/`pi`), network mode (`web`/`sealed`), models, budget, skills (`PROFILE_KEYS` in `bin/render.py` lists every key; any other is refused). `pi-claude`: pi on Claude via the operator's subscription (ADR 0017). `pi-dev`: pi developing trellis (ADR 0021, `docs/sandbox-dev.md`). `gardener`: a Tendril gardener on Claude Opus, up to 5 sprouts (ADR 0043). `tendril`: the grants of Tendril's principal (ADR 0040). |
 | `site.example/` | Template for host-specific config. Copy it to `site/` (gitignored), or keep it elsewhere and pass `--site`. |
 | `tests/` | `tests/run.sh`: the offline suite, no docker or sudo (ADR 0022). `sudo tests/smoke.sh`: host smoke tests against the live install (ADR 0031). Run from the clone: `install.sh` doesn't copy `tests/`. |
 | `docs/` | Architecture, decision records (`docs/decisions/`), and the [publishing checklist](docs/publishing.md). |
