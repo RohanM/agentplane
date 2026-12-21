@@ -11,8 +11,8 @@ use tempfile::TempDir;
 
 use tendril::dispatch::{Config, Dispatcher};
 use tendril::domain::{
-    Actor, AgentName, GoalId, ItemRef, NewGoal, NewTask, NonBlank, Party, RunId, RunStage, Task,
-    TaskCommand, TaskId, TaskState,
+    Actor, AgentName, GoalCommand, GoalId, GoalOutcome, ItemRef, NewGoal, NewTask, NonBlank, Party,
+    RunId, RunStage, Task, TaskCommand, TaskId, TaskState, WakeRecord, WakeStage,
 };
 use tendril::store::Store;
 use tendril::trellis::Trellis;
@@ -43,6 +43,7 @@ impl Host {
         git(dir.path(), &["init", "-q", "-b", "main", "seed"]);
         git(&seed, &["commit", "-q", "--allow-empty", "-m", "start"]);
         git(&seed, &["push", "-q", remote.to_str().unwrap(), "main"]);
+        std::fs::create_dir_all(dir.path().join("fake")).unwrap();
         Host { dir, store, remote }
     }
 
@@ -100,6 +101,7 @@ impl Host {
             principal: name("td"),
             repos,
             max_runs,
+            sprout_profile: "sprout".to_owned().try_into().unwrap(),
             poll: Duration::from_millis(50),
         };
         Dispatcher::new(self.store.clone(), trellis, config)
@@ -564,4 +566,301 @@ echo '{}'"#,
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&log.stdout), "r2\nr1\nstart\n");
+}
+
+impl Host {
+    fn on_wake(&self, script: &str) {
+        std::fs::create_dir_all(self.fake()).unwrap();
+        let script = format!(
+            "set -euo pipefail\nwait_for() {{ until [[ -e \"$FAKE_DIR/$1\" ]]; do sleep 0.05; done; }}\n{script}"
+        );
+        std::fs::write(self.fake().join("on-wake"), script).unwrap();
+    }
+
+    async fn goal(&self, schedule: Option<&str>) -> GoalId {
+        let new = NewGoal {
+            title: "Ship".into(),
+            charter: "Ship it.".into(),
+            gardener_profile: "gardener".to_owned().try_into().unwrap(),
+            schedule: schedule.map(str::to_owned),
+        };
+        self.store
+            .create_goal(&Actor::Operator, new)
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// Steps until `done` holds for the goal's wakes (newest first), for at most 10 s.
+    async fn until_wakes(
+        &self,
+        dispatcher: &mut Dispatcher,
+        goal: GoalId,
+        done: impl Fn(&[WakeRecord]) -> bool,
+    ) -> Vec<WakeRecord> {
+        for _ in 0..200 {
+            dispatcher.step().await.unwrap();
+            let wakes = self.store.goal_wakes(goal).await.unwrap();
+            if done(&wakes) {
+                return wakes;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "gave up waiting on the wakes of {goal}: {:?}\nargv:\n{}",
+            self.store.goal_wakes(goal).await.unwrap(),
+            self.read("argv")
+        );
+    }
+
+    /// Moves every wake of the goal `seconds` into the past, through the
+    /// database file, as the clock would.
+    async fn backdate_wakes(&self, goal: GoalId, seconds: i64) {
+        let pool = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}",
+            self.dir.path().join("tendril.db").display()
+        ))
+        .await
+        .unwrap();
+        for wake in self.store.goal_wakes(goal).await.unwrap() {
+            let earlier = wake.started_at - jiff::SignedDuration::from_secs(seconds);
+            sqlx::query("UPDATE wakes SET started_at = ? WHERE id = ?")
+                .bind(earlier.to_string())
+                .bind(wake.id.0[1..].parse::<i64>().unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+    }
+
+    /// Steps a few more times, to show that nothing else happens.
+    async fn idle(&self, dispatcher: &mut Dispatcher) {
+        for _ in 0..5 {
+            dispatcher.step().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+fn settled_wakes(n: usize) -> impl Fn(&[WakeRecord]) -> bool {
+    move |wakes| wakes.len() == n && wakes.iter().all(|w| w.stage == WakeStage::Settled)
+}
+
+#[tokio::test]
+async fn a_new_goal_wakes_its_gardener_once() {
+    let host = Host::new().await;
+    host.on_run("true");
+    let goal = host.goal(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    let wakes = host
+        .until_wakes(&mut dispatcher, goal, settled_wakes(1))
+        .await;
+    host.idle(&mut dispatcher).await;
+
+    assert_eq!(host.read("wakes"), "w1\n", "one wake, and no more");
+    assert_eq!(wakes[0].outcome.as_deref(), Some("Nothing to do."));
+    assert_eq!(host.calls("--as td spawn gardener g1 --tag goal G-1"), 1);
+    assert_eq!(host.calls("--as td run td-g1 --json --id w1"), 1);
+    assert_eq!(host.agents(), ["td-g1"]);
+    let prompt = host.read("runs/w1/task");
+    assert!(prompt.contains("gardener of goal G-1: Ship"), "{prompt}");
+    assert!(
+        prompt.contains("The operator created this goal."),
+        "{prompt}"
+    );
+    let goal = host.store.goal(goal).await.unwrap();
+    assert_eq!(goal.gardener, Some(name("td-g1")));
+}
+
+#[tokio::test]
+async fn what_the_gardener_does_never_wakes_it_but_how_its_tasks_end_does() {
+    let host = Host::new().await;
+    host.on_run(&format!(
+        "cat >/dev/null\necho '{}'",
+        answer("it is 42", "stop")
+    ));
+    host.on_wake("cat >/dev/null\nif [[ $RUN == w1 ]]; then wait_for planned; fi");
+    let goal = host.goal(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until_wakes(&mut dispatcher, goal, |w| w.len() == 1)
+        .await;
+    // The gardener plans a task through the MCP server, which does exactly this.
+    let new = NewTask {
+        goal,
+        title: "Find the answer".into(),
+        brief: "What is it?".into(),
+        profile: "sprout".to_owned().try_into().unwrap(),
+        repo: None,
+        blocked_by: vec![],
+        discovered_from: None,
+        proposed: false,
+    };
+    let task = host
+        .store
+        .create_task(&Actor::Agent(name("td-g1")), new)
+        .await
+        .unwrap();
+    host.store
+        .set_journal(&Actor::Agent(name("td-g1")), goal, "Plan: one task.".into())
+        .await
+        .unwrap();
+    host.touch("planned");
+
+    host.until(&mut dispatcher, task.id, |t, _| {
+        matches!(t.state, TaskState::Done { .. })
+    })
+    .await;
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(2))
+        .await;
+    host.idle(&mut dispatcher).await;
+    assert_eq!(host.read("wakes"), "w1\nw2\n");
+    let prompt = host.read("runs/w2/task");
+    assert!(prompt.contains("Plan: one task."), "the journal:\n{prompt}");
+    assert!(prompt.contains("- T-1 [Done] Find the answer"), "{prompt}");
+    assert!(
+        prompt.contains("is done. The sprout's report:\n\n> it is 42\n"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("added T-1"),
+        "its own task is not news:\n{prompt}"
+    );
+    assert!(
+        !prompt.contains("created this goal"),
+        "w1 read that:\n{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn an_operator_comment_during_a_wake_goes_in_the_next_one() {
+    let host = Host::new().await;
+    host.on_wake("cat >/dev/null\nif [[ $RUN == w1 ]]; then wait_for go; fi");
+    let goal = host.goal(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until_wakes(&mut dispatcher, goal, |w| w.len() == 1)
+        .await;
+    host.store
+        .add_comment(
+            &Actor::Operator,
+            ItemRef::Goal(goal),
+            "How is it going?".into(),
+        )
+        .await
+        .unwrap();
+    host.touch("go");
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(2))
+        .await;
+    assert!(!host.read("runs/w1/task").contains("How is it going?"));
+    let prompt = host.read("runs/w2/task");
+    assert!(
+        prompt.contains("Reply with tendril_comment on the goal:\n\nHow is it going?\n"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_mid_wake_reattaches_to_the_same_wake() {
+    let host = Host::new().await;
+    host.on_wake("cat >/dev/null\necho '{\"type\":\"turn_start\"}'\nwait_for release");
+    let goal = host.goal(None).await;
+    let mut first = host.dispatcher(2);
+    for _ in 0..200 {
+        first.step().await.unwrap();
+        if host.lines("w1").await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(host.lines("w1").await.len(), 2, "the wake started");
+    drop(first);
+    host.touch("release");
+    let mut second = host.dispatcher(2);
+    host.until_wakes(&mut second, goal, settled_wakes(1)).await;
+    assert_eq!(host.read("wakes"), "w1\n");
+    assert!(
+        host.read("argv")
+            .contains("run td-g1 --json --id w1 --from 3")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_wake_is_recorded_and_not_retried() {
+    let host = Host::new().await;
+    host.on_wake(&format!("cat >/dev/null\necho '{}'", answer("", "error")));
+    let goal = host.goal(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    let wakes = host
+        .until_wakes(&mut dispatcher, goal, settled_wakes(1))
+        .await;
+    host.idle(&mut dispatcher).await;
+    assert_eq!(host.read("wakes"), "w1\n");
+    assert!(wakes[0].outcome.as_deref().unwrap().contains("\"error\""));
+    let events = host.store.item_events(ItemRef::Goal(goal)).await.unwrap();
+    assert!(events.iter().any(|e| e.kind == "WakeFailed"));
+}
+
+#[tokio::test]
+async fn a_paused_goal_sleeps_and_a_closed_goal_loses_its_gardener() {
+    let host = Host::new().await;
+    let goal = host.goal(None).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(1))
+        .await;
+    host.store
+        .apply_goal_command(&Actor::Operator, goal, GoalCommand::Pause)
+        .await
+        .unwrap();
+    host.store
+        .add_comment(&Actor::Operator, ItemRef::Goal(goal), "Still there?".into())
+        .await
+        .unwrap();
+    host.idle(&mut dispatcher).await;
+    assert_eq!(host.read("wakes"), "w1\n", "a paused goal does not wake");
+
+    host.store
+        .apply_goal_command(&Actor::Operator, goal, GoalCommand::Resume)
+        .await
+        .unwrap();
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(2))
+        .await;
+    let prompt = host.read("runs/w2/task");
+    assert!(
+        prompt.contains("resumed this goal") && prompt.contains("Still there?"),
+        "{prompt}"
+    );
+
+    host.store
+        .apply_goal_command(
+            &Actor::Operator,
+            goal,
+            GoalCommand::Close {
+                outcome: GoalOutcome::Achieved,
+            },
+        )
+        .await
+        .unwrap();
+    host.idle(&mut dispatcher).await;
+    assert_eq!(host.calls("--as td destroy td-g1"), 1);
+    assert!(host.agents().is_empty());
+    assert_eq!(host.store.goal(goal).await.unwrap().gardener, None);
+}
+
+#[tokio::test]
+async fn a_schedule_wakes_the_gardener_after_its_period() {
+    let host = Host::new().await;
+    let goal = host.goal(Some("1m")).await;
+    let mut dispatcher = host.dispatcher(2);
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(1))
+        .await;
+    host.idle(&mut dispatcher).await;
+    assert_eq!(host.read("wakes"), "w1\n", "not due yet");
+    // A minute passes: move the last wake back instead of waiting.
+    host.backdate_wakes(goal, 61).await;
+    host.until_wakes(&mut dispatcher, goal, settled_wakes(2))
+        .await;
+    assert!(
+        host.read("runs/w2/task")
+            .contains("This is a scheduled wake.")
+    );
 }

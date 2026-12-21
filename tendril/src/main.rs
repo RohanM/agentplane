@@ -11,14 +11,15 @@ use tracing_subscriber::prelude::*;
 
 use tendril::api::{self, AllowedLogins};
 use tendril::dispatch::{self, Dispatcher};
-use tendril::domain::{AgentName, RepoName};
+use tendril::domain::{AgentName, ProfileName, RepoName};
 use tendril::mcp;
 use tendril::store::Store;
 use tendril::trellis::Trellis;
 
 const USAGE: &str = "usage: tendril serve --db <path> --listen 127.0.0.1:<port> --allow-login <login>... \
      [--mcp-listen <addr>:<port>] \
-     [--trellis <command> [--principal <name>] [--repo <name>=<url>]... [--max-sprouts <n>]]";
+     [--trellis <command> [--principal <name>] [--repo <name>=<url>]... [--max-sprouts <n>] \
+     [--sprout-profile <profile>]]";
 
 struct Serve {
     db: PathBuf,
@@ -67,6 +68,7 @@ fn parse_args(args: &[&str]) -> Result<Serve, String> {
     };
     let (mut db, mut listen, mut logins, mut mcp_listen) = (None, None, Vec::new(), None);
     let (mut trellis, mut principal, mut repos, mut max_runs) = (None, None, BTreeMap::new(), None);
+    let mut sprout_profile = None;
     for pair in flags.chunks(2) {
         match pair {
             ["--db", path] => db = Some(PathBuf::from(path)),
@@ -116,6 +118,12 @@ fn parse_args(args: &[&str]) -> Result<Serve, String> {
                     .map_err(|e| format!("--repo {pair}: {e}"))?;
                 repos.insert(name, url.to_owned());
             }
+            ["--sprout-profile", name] => {
+                sprout_profile = Some(
+                    ProfileName::try_from((*name).to_owned())
+                        .map_err(|e| format!("--sprout-profile: {e}"))?,
+                );
+            }
             ["--max-sprouts", n] => {
                 max_runs = Some(
                     n.parse::<usize>()
@@ -137,11 +145,20 @@ fn parse_args(args: &[&str]) -> Result<Serve, String> {
                 },
                 repos,
                 max_runs: max_runs.unwrap_or(2),
+                sprout_profile: sprout_profile.unwrap_or_else(|| {
+                    ProfileName::try_from("sprout".to_owned()).expect("sprout is a valid name")
+                }),
                 poll: Duration::from_secs(5),
             },
         )),
-        None if principal.is_some() || !repos.is_empty() || max_runs.is_some() => {
-            return Err("--principal, --repo and --max-sprouts need --trellis".to_owned());
+        None if principal.is_some()
+            || !repos.is_empty()
+            || max_runs.is_some()
+            || sprout_profile.is_some() =>
+        {
+            return Err(
+                "--principal, --repo, --max-sprouts and --sprout-profile need --trellis".to_owned(),
+            );
         }
         None => None,
     };

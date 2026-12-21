@@ -13,14 +13,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
+use jiff::Timestamp;
 use serde::Deserialize;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use crate::domain::{
-    Actor, AgentName, Event, Goal, GoalId, ItemRef, RepoName, RunRecord, RunStage, Task,
-    TaskCommand, TaskId, TaskState,
+    Actor, AgentName, Event, Goal, GoalId, GoalState, ItemRef, ProfileName, RepoName, RunId,
+    RunRecord, RunStage, Task, TaskCommand, TaskId, TaskState, WakeRecord,
 };
+use crate::garden;
 use crate::store::{Store, StoreError};
 use crate::trellis::{RunEnd, Tag, Trellis, TrellisError};
 
@@ -32,6 +34,8 @@ pub struct Config {
     pub repos: BTreeMap<RepoName, String>,
     /// The most sprouts alive at once.
     pub max_runs: usize,
+    /// The profile a gardener is told to give the tasks it creates.
+    pub sprout_profile: ProfileName,
     /// How often the dispatcher looks again when nothing has changed.
     pub poll: Duration,
 }
@@ -379,7 +383,22 @@ impl Dispatcher {
                 Err(error) => return Err(error.into()),
             }
         }
-        if live.is_empty() {
+        let wakes = self.store.live_wakes().await?;
+        let goals: Vec<Goal> = self
+            .store
+            .goals()
+            .await?
+            .into_iter()
+            .map(|g| g.goal)
+            .collect();
+        let due = self.due_wakes(&goals, &wakes).await?;
+        let closing: Vec<&Goal> = goals
+            .iter()
+            .filter(|g| matches!(g.state, GoalState::Closed { .. }) && g.gardener.is_some())
+            .filter(|g| !live.iter().any(|r| r.goal == g.id))
+            .filter(|g| !wakes.iter().any(|w| w.goal == g.id))
+            .collect();
+        if live.is_empty() && wakes.is_empty() && due.is_empty() && closing.is_empty() {
             return Ok(());
         }
         let mut agents = self.trellis.status(&self.config.principal).await?;
@@ -393,6 +412,151 @@ impl Dispatcher {
             if let Err(error) = result {
                 tracing::warn!("dispatcher: {} on {}: {error}", run.id.0, run.task);
             }
+        }
+        for wake in wakes {
+            self.drive_wake(wake);
+        }
+        for (goal, after, through) in due {
+            if let Err(error) = self.wake(goal, after, through, &mut agents).await {
+                tracing::warn!("dispatcher: waking the gardener of {}: {error}", goal.id);
+            }
+        }
+        for goal in closing {
+            if let Err(error) = self.retire_gardener(goal, &agents).await {
+                tracing::warn!(
+                    "dispatcher: destroying the gardener of {}: {error}",
+                    goal.id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Active goals with no wake running whose gardener has something to read,
+    /// or whose schedule is due, each with its digest window.
+    async fn due_wakes<'g>(
+        &self,
+        goals: &'g [Goal],
+        wakes: &[WakeRecord],
+    ) -> Result<Vec<(&'g Goal, i64, i64)>> {
+        let through = self.store.last_seq().await?;
+        let mut due = Vec::new();
+        for goal in goals {
+            if goal.state != GoalState::Active || wakes.iter().any(|w| w.goal == goal.id) {
+                continue;
+            }
+            let last = self.store.goal_wakes(goal.id).await?.into_iter().next();
+            let after = last.as_ref().map_or(0, |w| w.through_seq);
+            let gardener = gardener_name(&self.config.principal, goal.id);
+            let events = self
+                .store
+                .wake_events(goal.id, &gardener, after, through)
+                .await?;
+            let scheduled = garden::schedule_due(
+                goal.schedule.as_deref(),
+                last.map(|w| w.started_at),
+                Timestamp::now(),
+            );
+            if !events.is_empty() || scheduled {
+                due.push((goal, after, through));
+            }
+        }
+        Ok(due)
+    }
+
+    /// Makes sure the goal's gardener exists, then starts a wake. A refusal
+    /// to spawn it ends the wake at once, so its digest is not retried.
+    async fn wake(
+        &mut self,
+        goal: &Goal,
+        after: i64,
+        through: i64,
+        agents: &mut BTreeMap<AgentName, bool>,
+    ) -> Result<()> {
+        let spawned = self.ensure_gardener(goal, agents).await;
+        let gardener = gardener_name(&self.config.principal, goal.id);
+        if let Err(DispatchError::Trellis(TrellisError::Refused(_))) | Ok(()) = &spawned {
+            let wake = self
+                .store
+                .start_wake(goal.id, &gardener, after, through)
+                .await?;
+            if let Err(DispatchError::Trellis(TrellisError::Refused(reason))) = spawned {
+                let outcome = format!("Trellis refused to spawn the gardener: {reason}");
+                return Ok(self.store.settle_wake(&wake.id, false, outcome).await?);
+            }
+            self.drive_wake(wake);
+            return Ok(());
+        }
+        spawned
+    }
+
+    fn drive_wake(&mut self, wake: WakeRecord) {
+        if self.drivers.contains_key(&wake.id.0) {
+            return;
+        }
+        let id = wake.id.0.clone();
+        let driver = WakeDriver {
+            store: self.store.clone(),
+            trellis: self.trellis.clone(),
+            config: self.config.clone(),
+            wake,
+        };
+        let name = id.clone();
+        let handle = tokio::spawn(async move {
+            if let Err(error) = driver.drive().await {
+                tracing::warn!("dispatcher: {name}: {error}");
+            }
+        });
+        self.drivers.insert(id, handle);
+    }
+
+    /// A closed goal's gardener has nothing left to do once its sprouts are
+    /// gone. Destroying it also removes anything it still owns.
+    async fn retire_gardener(&self, goal: &Goal, agents: &BTreeMap<AgentName, bool>) -> Result<()> {
+        let Some(gardener) = &goal.gardener else {
+            return Ok(());
+        };
+        if agents.contains_key(gardener) {
+            self.trellis
+                .destroy(&self.config.principal, gardener)
+                .await?;
+        }
+        Ok(self.store.release_gardener(goal.id).await?)
+    }
+
+    /// Spawns the goal's gardener unless Trellis has it, and names it on the
+    /// goal.
+    async fn ensure_gardener(
+        &self,
+        goal: &Goal,
+        agents: &mut BTreeMap<AgentName, bool>,
+    ) -> Result<()> {
+        let gardener = gardener_name(&self.config.principal, goal.id);
+        match agents.get(&gardener) {
+            Some(true) => {}
+            Some(false) => return Err(DispatchError::HalfMade(gardener)),
+            None => {
+                let goal_tag = goal.id.to_string();
+                let name = self
+                    .trellis
+                    .spawn(
+                        &self.config.principal,
+                        &goal.gardener_profile,
+                        &gardener_suffix(goal.id),
+                        &[Tag("goal", &goal_tag)],
+                    )
+                    .await?;
+                if name != gardener {
+                    return Err(TrellisError::BadName(name.to_string()).into());
+                }
+                // Later steps in this pass share the gardener.
+                agents.insert(name, true);
+            }
+        }
+        if goal.gardener.is_none() {
+            self.store
+                .assign_gardener(&Actor::Tendril, goal.id, gardener)
+                .await?;
         }
         Ok(())
     }
@@ -431,31 +595,7 @@ impl Dispatcher {
     ) -> Result<()> {
         let goal_tag = goal.id.to_string();
         let task_tag = task.id.to_string();
-        match agents.get(&run.gardener) {
-            Some(true) => {}
-            Some(false) => return Err(DispatchError::HalfMade(run.gardener.clone())),
-            None => {
-                let name = self
-                    .trellis
-                    .spawn(
-                        &self.config.principal,
-                        &goal.gardener_profile,
-                        &gardener_suffix(goal.id),
-                        &[Tag("goal", &goal_tag)],
-                    )
-                    .await?;
-                if name != run.gardener {
-                    return Err(TrellisError::BadName(name.to_string()).into());
-                }
-                // Later runs in this pass share the gardener.
-                agents.insert(name, true);
-            }
-        }
-        if goal.gardener.is_none() {
-            self.store
-                .assign_gardener(&Actor::Tendril, goal.id, run.gardener.clone())
-                .await?;
-        }
+        self.ensure_gardener(goal, agents).await?;
         match agents.get(&run.sprout) {
             Some(true) => return Ok(()),
             // A spawn that stopped part-way. The sprout owns nothing, so
@@ -572,7 +712,7 @@ impl Driver {
                 .await?;
             return Ok(());
         }
-        let mut reader = match self
+        let reader = match self
             .trellis
             .run(&run.gardener, &run.sprout, &run.id, from, None, &prompt)
             .await
@@ -580,27 +720,11 @@ impl Driver {
             Ok(reader) => reader,
             Err(error) => return self.refused_or(error).await,
         };
-        while let Some((number, line)) = reader.next_line().await? {
-            self.store
-                .add_run_line(&run.id, number, &stored_text(line))
-                .await?;
-        }
-        let end = match reader.finish().await {
+        let end = match read_to_end(&self.store, &run.id, reader).await? {
             Ok(end) => end,
             Err(error) => return self.refused_or(error).await,
         };
-        let message_ends = self
-            .store
-            .last_run_lines(&run.id, r#"{"type":"message_end""#, 20)
-            .await?;
-        let exit = self
-            .store
-            .last_run_lines(&run.id, r#"{"type":"trellis_exit""#, 1)
-            .await?;
-        let ending = Ending {
-            answer: last_answer(message_ends.iter().map(String::as_str)),
-            cancelled: was_cancelled(exit.first().map(String::as_str)),
-        };
+        let ending = ending(&self.store, &run.id).await?;
         // Ask the remote only when the branch decides the outcome.
         let clean = end == RunEnd::Exited
             && ending
@@ -635,6 +759,100 @@ impl Driver {
                         reason: format!("Trellis refused the run: {reason}"),
                     },
                     None,
+                )
+                .await?),
+            error => Err(error.into()),
+        }
+    }
+}
+
+/// Stores every line of a run as it comes, then says how the run ended.
+async fn read_to_end(
+    store: &Store,
+    run: &RunId,
+    mut reader: crate::trellis::Run,
+) -> Result<std::result::Result<RunEnd, TrellisError>> {
+    while let Some((number, line)) = reader.next_line().await? {
+        store.add_run_line(run, number, &stored_text(line)).await?;
+    }
+    Ok(reader.finish().await)
+}
+
+/// What the stored log says about how the run ended.
+async fn ending(store: &Store, run: &RunId) -> Result<Ending> {
+    let message_ends = store
+        .last_run_lines(run, r#"{"type":"message_end""#, 20)
+        .await?;
+    let exit = store
+        .last_run_lines(run, r#"{"type":"trellis_exit""#, 1)
+        .await?;
+    Ok(Ending {
+        answer: last_answer(message_ends.iter().map(String::as_str)),
+        cancelled: was_cancelled(exit.first().map(String::as_str)),
+    })
+}
+
+/// Reads one gardener wake to its end and settles it. The gardener acts
+/// through the MCP tools while it runs; the run's end only says whether it
+/// finished cleanly.
+struct WakeDriver {
+    store: Store,
+    trellis: Trellis,
+    config: Config,
+    wake: WakeRecord,
+}
+
+impl WakeDriver {
+    async fn drive(self) -> Result<()> {
+        let wake = &self.wake;
+        let goal = self.store.goal(wake.goal).await?;
+        let tasks = self.store.goal_tasks(goal.id).await?;
+        let events = self
+            .store
+            .wake_events(goal.id, &wake.gardener, wake.after_seq, wake.through_seq)
+            .await?;
+        let setting = garden::Setting {
+            sprout_profile: &self.config.sprout_profile,
+            repos: self.config.repos.keys().collect(),
+        };
+        let prompt = garden::prompt(&goal, &tasks, &garden::digest(&events, &tasks), &setting);
+        let from = self.store.next_run_line(&wake.id).await?;
+        let caller = &self.config.principal;
+        let reader = match self
+            .trellis
+            .run(caller, &wake.gardener, &wake.id, from, None, &prompt)
+            .await
+        {
+            Ok(reader) => reader,
+            Err(error) => return self.refused_or(error).await,
+        };
+        let end = match read_to_end(&self.store, &wake.id, reader).await? {
+            Ok(end) => end,
+            Err(error) => return self.refused_or(error).await,
+        };
+        let ending = ending(&self.store, &wake.id).await?;
+        let (ok, outcome) = match verdict(end, &ending, None) {
+            TaskCommand::Fail { reason } => (false, reason),
+            _ => (
+                true,
+                ending
+                    .answer
+                    .map(|a| a.text)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "The gardener finished.".to_owned()),
+            ),
+        };
+        Ok(self.store.settle_wake(&wake.id, ok, outcome).await?)
+    }
+
+    async fn refused_or(&self, error: TrellisError) -> Result<()> {
+        match error {
+            TrellisError::Refused(reason) => Ok(self
+                .store
+                .settle_wake(
+                    &self.wake.id,
+                    false,
+                    format!("Trellis refused the run: {reason}"),
                 )
                 .await?),
             error => Err(error.into()),

@@ -203,6 +203,24 @@ impl Store {
         })
     }
 
+    /// Clears a goal's gardener once Trellis no longer has it.
+    pub async fn release_gardener(&self, id: GoalId) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let goal = fetch_goal(&mut *tx, id).await?;
+        sqlx::query("UPDATE goals SET gardener = NULL WHERE id = ?")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        record_event(
+            &mut tx,
+            ItemRef::Goal(id),
+            "GardenerDestroyed",
+            &goal.gardener,
+        )
+        .await?;
+        self.commit(tx).await
+    }
+
     pub async fn set_journal(&self, actor: &Actor, id: GoalId, journal: String) -> Result<Goal> {
         let mut tx = self.begin().await?;
         let goal = fetch_goal(&mut *tx, id).await?;

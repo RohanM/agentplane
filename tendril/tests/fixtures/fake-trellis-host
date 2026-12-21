@@ -4,13 +4,21 @@
 # run (ADR 0042) is started once, runs detached from the reader, logs to
 # runs/<id>/log, and can be reattached from any line.
 #
-# A run executes $FAKE_DIR/on-run with the task on stdin, RUN and RUN_DIR set.
-# Its stdout lines are pi's lines. Every call appends its arguments to argv.
+# A sprout's run (r*) executes $FAKE_DIR/on-run, and a gardener's wake (w*)
+# $FAKE_DIR/on-wake, with the prompt on stdin, RUN and RUN_DIR set. Their
+# stdout lines are pi's lines. A wake with no on-wake just ends cleanly.
+# Starts are listed in starts (runs) and wakes. Every call appends its
+# arguments to argv.
 set -euo pipefail
 [[ "$1" == __runner ]] || printf '%s\n' "$*" >>"$FAKE_DIR/argv"
 if [[ "$1" == __runner ]]; then
-  dir=$2 code=0
-  RUN=$3 RUN_DIR=$dir bash "$FAKE_DIR/on-run" <"$dir/task" >>"$dir/log" || code=$?
+  dir=$2 code=0 script=$FAKE_DIR/on-run
+  if [[ $3 == w* ]]; then script=$FAKE_DIR/on-wake; fi
+  if [[ -e "$script" ]]; then
+    RUN=$3 RUN_DIR=$dir bash "$script" <"$dir/task" >>"$dir/log" || code=$?
+  else
+    echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Nothing to do."}],"stopReason":"stop"}}' >>"$dir/log"
+  fi
   cancelled=false; [[ -e "$dir/cancelled" ]] && cancelled=true
   echo "{\"type\":\"trellis_exit\",\"code\":$code,\"cancelled\":$cancelled}" >>"$dir/log"
   echo "$code" >"$dir/exit"
@@ -68,7 +76,7 @@ case "$1" in
     if [[ ! -e "$dir/log" ]]; then
       mkdir -p "$dir"
       cat >"$dir/task"
-      echo "$id" >>"$FAKE_DIR/starts"
+      if [[ $id == w* ]]; then echo "$id" >>"$FAKE_DIR/wakes"; else echo "$id" >>"$FAKE_DIR/starts"; fi
       echo "$agent" >"$dir/agent"
       echo "{\"type\":\"trellis_run\",\"run\":\"$id\",\"agent\":\"$agent\"}" >"$dir/log"
       # Its own process group, as Trellis's runner has: killing the reader
