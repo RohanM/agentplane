@@ -1,6 +1,6 @@
 # Tendril design
 
-Status: 2026-12-21. Phases 1, 2, 2b, 3a and 4 of the build order are built, phase 4 against a fake Trellis host, and the UI runs on the host behind Tailscale. All five Trellis changes are merged in Trellis (ADRs 0039 to 0043). "Build order" has progress and next steps.
+Status: 2026-12-21. Phases 1 to 6 of the build order are built, except 3b, which is a host check. Phases 4 and 5 are tested against a fake Trellis host, and the UI runs on the host behind Tailscale. All five Trellis changes are merged in Trellis (ADRs 0039 to 0043). "Build order" has progress and next steps.
 
 Tendril runs agents toward goals. You give it a goal. An agent holds that goal over days or weeks, splits it into tasks, and starts agents to do the tasks. You watch and steer all of it from a web UI.
 
@@ -224,8 +224,8 @@ Each phase ends in a check you can run. `scripts/check.sh` runs every automated 
 | 2b. Login check | Built 2026-12-21. The host check is open. |
 | 3. Agents reach Tendril | 3a built 2026-12-21. 3b waits on the host: Trellis deployed with `TENDRIL_USER`, and a profile with `grants.tendril`. |
 | 4. The dispatcher | Built 2026-12-21 against a fake Trellis host. The host check waits on the Trellis deploy. |
-| 5. Gardeners | Trellis change 5 needs no code. After 4. |
-| 6. Review and the inbox actions | After 4, so there is work to review |
+| 5. Gardeners | Built 2026-12-21 against a fake Trellis host. The host check waits on the Trellis deploy. |
+| 6. Review and the inbox actions | Built 2026-12-21. Landed before the 2b host check, which still has to pass before the actions are deployed. |
 
 1. **Tracker core.** Types, SQLite schema and its first migration, both state machines, the ready query, and the HTTP API. Check: tests drive the API through a goal with three tasks, one blocking the others, and assert the ready set at each step.
 2. **Read-only UI with a live feed.** Inbox, goals, goal page, task page. Check: a change made through the API appears in an open browser without a reload. A Playwright test does this against the real binary.
@@ -246,15 +246,28 @@ Each phase ends in a check you can run. `scripts/check.sh` runs every automated 
    - **Transcript.** The task page shows each run's messages, tool calls, tool results and exit, polled from `/api/runs/<run>/lines` while the run is live. It shows whole messages, not the live token stream.
    - **Checks.** `tests/dispatch.rs` runs the dispatcher against `tests/fixtures/fake-trellis-host`, which keeps agents and detached runs on disk the way Trellis does, and a real git remote. The tests cover review, restart mid-run, no repo, no push, model error, cancel before and during a run, a question and its answer, a refused spawn, and the sprout cap. `web/e2e/dispatch.spec.ts` runs the binary with `--trellis` on the fake host and watches the transcript fill in.
 5. **Gardeners.** Wakes, the journal, and chat. Trellis change 5. Check: a goal with the charter "add a `--version` flag to Trellis" produces tasks, runs them, and answers a comment.
+
+   Built in the dispatcher's loop, so gardener spawns never race the sprouts' spawns.
+   - **What wakes a gardener.** The goal is created or resumed. The operator comments on the goal or one of its tasks. A task under the goal is created by someone else (an operator task, a sprout's proposal), asks a question, goes to review, ends, fails or is cancelled. Nothing the gardener did itself wakes it, and neither does a claim, which follows every task it creates. A goal with a `schedule` (a number and a unit: `30m`, `6h`, `1d`, `1w`) also wakes once a period has passed since its last wake. Paused and closed goals don't wake.
+   - **A wake.** A row in `wakes` fixes the digest as the goal's events in `(after_seq, through_seq]`. The next wake starts after `through_seq`, so events that arrive during a wake go into the next one, and a restart reattaches to the same wake (`w<n>` in Trellis) with `--from`. Tendril runs `trellis --as td run td-g<goal>`, with a prompt of the charter, the journal, the task list, the digest, and how to act. Operator text goes in as is; text an agent wrote goes in quoted. The gardener acts only through the MCP tools. Its run's end marks the wake ended or failed. A failed wake is recorded on the goal and not retried. A refused gardener spawn fails the wake at once.
+   - **The journal** is the gardener's memory. The prompt asks it to rewrite the journal before it stops.
+   - **Chat** is comments on the goal. The digest asks the gardener to reply with `tendril_comment`.
+   - **Closing a goal** destroys its gardener once none of its sprouts or wakes is live, and clears `gardener`.
+   - **Flags.** `--sprout-profile` (default `sprout`) is the profile the gardener is told to give its tasks. The prompt also lists the `--repo` names.
+   - **UI.** The goal page shows each wake's transcript, with the same view as a sprout's run.
+   - **Checks.** `tests/dispatch.rs` covers the first wake, the gardener's own actions not waking it while its tasks' endings do, a comment during a wake going in the next one, a restart mid-wake, a failed wake, pause, resume and close, and the schedule. `garden.rs` unit tests cover the digest's quoting and the prompt.
 6. **Review and the inbox actions.** Approve, reject with a comment, and answer a question from the UI.
+
+   Built. The inbox and the task page offer what each state allows: answer a question to the operator, approve a review (`Finish`) or send it back (`Reject`, a new command from `Review` to `Open` with a comment), accept or decline a proposed task, and cancel. The next sprout on a sent-back task continues on the same branch, with the comment as the changes to make. Goals take comments and can be paused, resumed or closed. Writes need a JSON body, which a page on another site cannot send through the browser without a CORS preflight that Tendril never answers. `tests/api.rs` pins that. `web/e2e/actions.spec.ts` drives every action in a browser.
 
 ### Next steps
 
 1. **2b on the host.** Restart Tendril with `--allow-login <your login>`. It will not start without one. The first start also runs migration 0003 on the live database. `scripts/seed.sh` now takes the login as a second argument, and the Vite dev server sends `TENDRIL_LOGIN` (default `dev@localhost`), so start a dev Tendril with that login. Then, as a forgery check, start a second Tendril with only `--allow-login forged@example.com` behind a spare `tailscale serve` port, and curl it with `-H 'Tailscale-User-Login: forged@example.com'`. A 403 means Tailscale replaced the header. Both steps need `sudo tailscale serve`.
 2. **Deploy Trellis** with `TENDRIL_USER` and `TENDRIL_PRINCIPAL` set, add the principal with `trellis principal add td <profile>`, and give a test profile `grants.tendril`.
-3. **3b on the host.** Run Tendril with `--mcp-listen <gateway-ip>:3101`. Assign a test agent `td-*` as a goal's gardener, then have it list its goal and post a comment through the gateway. rmcp checks the `Host` header against the listen address. The tests send exactly that, so if the gateway sends another `Host`, every call fails here first.
+3. **3b on the host.** Run Tendril with `--mcp-listen <gateway-ip>:3101` and `--trellis` (step 4). Create a goal: Tendril spawns its gardener and wakes it, and the gardener should read its goal and post a comment through the gateway. rmcp checks the `Host` header against the listen address. The tests send exactly that, so if the gateway sends another `Host`, every call fails here first.
 4. **Phase 4 on the host.** After step 2, give the gardener profile a `spawn` grant for the sprout profile, and the sprout profile `grants.git` for the test repo and `grants.tendril`. Restart Tendril with `--trellis 'sudo -n -u trellis /usr/local/bin/trellis' --repo <name>=https://github.com/<owner>/<repo>`, and make sure Tendril's user can `git ls-remote` that URL. File a task with that repo, watch it reach `Review` with the branch on GitHub, then restart Tendril during a second task's run and check that `trellis status` shows one sprout. Trellis's own host TODOs for ADR 0042 (gVisor, `setsid`, `flock`, a pty from sudo) are checked by this step too.
-5. **Later: conversation between gardener and sprout.** The operator chose fixed branch names on 2026-12-21, and expects to rework how a gardener and a sprout talk back and forth. Today a sprout asks, exits, and a new sprout gets the answer in its prompt.
+5. **Phase 5 on the host.** File the check's goal ("add a `--version` flag to Trellis") with no tasks. Watch the gardener plan tasks, the sprouts run them, and the gardener reply to a comment. The gardener profile needs `grants.tendril` and a `spawn` grant for the sprout profile. `docs/trellis-changes-needed.md` lists every grant and every Trellis behaviour Tendril relies on.
+6. **Later: conversation between gardener and sprout.** The operator chose fixed branch names on 2026-12-21, and expects to rework how a gardener and a sprout talk back and forth. Today a sprout asks, exits, and a new sprout gets the answer in its prompt.
 
 ## Decisions for the operator
 
