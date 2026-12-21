@@ -4,7 +4,7 @@ Kept by the unattended runs of 2026-12-21. Phases 4 to 6 found no Trellis code c
 
 ## Configuration on the host
 
-Trellis ADR 0044 (pull request open on 2026-12-21) does all of this, and `scripts/host-setup.sh` applies it (`docs/host.md`):
+Trellis ADR 0044 does all of this, in the same repo since ADR 0045,, and `scripts/host-setup.sh` applies it (`docs/host.md`):
 
 - **Tendril's principal** `td`, with the `tendril` profile, and `TENDRIL_USER=tendril` and `TENDRIL_PRINCIPAL=td` in the site config. The principal's profile spawns `gardener` and `sprout`.
 - **The gardener profile** spawns `sprout`, and holds `grants.tendril` and push on each sprout repo, so it dominates `sprout`.

@@ -52,6 +52,13 @@ class Parts(unittest.TestCase):
         }
         self.assertEqual(self.d.unapproved([a, b, c, d], pulls.get, ["RohanM"]), [b, c, d])
 
+    def test_a_tendril_only_commit_needs_no_approver(self):
+        a, b, c = "a" * 40, "b" * 40, "c" * 40
+        files = {a: ["tendril/src/main.rs", "tendril/docs/host.md"],
+                 b: ["tendril/src/main.rs", "trellis/install.sh"],     # touches what runs as root
+                 c: ["tendril-evil/x", ".github/workflows/checks.yml"]}
+        self.assertEqual(self.d.unapproved([a, b, c], lambda sha: [], ["RohanM"], files.get), [b, c])
+
     def test_check_passed(self):
         run = {"name": "tests", "status": "completed", "conclusion": "success"}
         self.assertTrue(self.d.check_passed({"check_runs": [run]}, "tests"))
@@ -102,9 +109,10 @@ class Deploy(unittest.TestCase):
         self.d.reload = lambda: True
         self.config = self.d.load_config(CONFIG)
 
-    def commit(self, text):
-        (self.origin / "f").write_text(text)
-        git(self.origin, "add", "f")
+    def commit(self, text, path="f"):
+        (self.origin / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.origin / path).write_text(text)
+        git(self.origin, "add", path)
         git(self.origin, "commit", "-q", "-m", text)
         return git(self.origin, "rev-parse", "HEAD")
 
@@ -135,6 +143,15 @@ class Deploy(unittest.TestCase):
         self.deploy()
         self.assertEqual(self.installs, [("two", False)])
         self.assertEqual(self.deployed(), two)
+
+    def test_deploys_past_an_agents_tendril_only_merge(self):
+        two = self.commit("ui fix", "tendril/web/app.ts")
+        self.merged[two] = "trellis-app[bot]"
+        three = self.commit("three")
+        self.merged[three] = "RohanM"
+        self.checks[three] = "success"
+        self.deploy()
+        self.assertEqual(self.deployed(), three)
 
     def test_check_mode_records_nothing(self):
         two = self.commit("two")

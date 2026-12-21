@@ -15,13 +15,13 @@ operator's GitHub login or sudo.
 
 ## Setting it up, once
 
-The operator runs `scripts/host-setup.sh` with sudo. It needs the Trellis pull request that adds `trellis-deploy`
-(Trellis ADR 0044) merged, a release build, and the old Tendril stopped:
+The operator runs `scripts/host-setup.sh` with sudo. It needs `trellis-deploy` (Trellis ADR 0044) on GitHub's
+`main`, a release build, and the old Tendril stopped:
 
 ```
 pnpm --dir web build && cargo build --release
-sudo scripts/host-setup.sh --owner <github-login> --allow-login <tailscale-login> --db <old tendril.db> --check
-sudo scripts/host-setup.sh --owner <github-login> --allow-login <tailscale-login> --db <old tendril.db>
+sudo scripts/host-setup.sh --repo <owner>/<repo> --allow-login <tailscale-login> --db <old tendril.db> --check
+sudo scripts/host-setup.sh --repo <owner>/<repo> --allow-login <tailscale-login> --db <old tendril.db>
 ```
 
 It:
@@ -44,8 +44,9 @@ It:
 | `sudo trellis-deploy [--check]` | installs Trellis's `main`, once an approver merged every commit since the last deploy and `tests` passed |
 | `sudo trellis-deploy add-repo <name>` | maps `<name>` in Trellis's `GITHUB_REPOS`, then deploys |
 
-A new repo for sprouts takes both `add-repo`s, push grants for it on the `sprout`, `gardener` and `tendril` profiles
-(a Trellis pull request), and the GitHub App installed on it.
+Tendril and Trellis share one repo (Trellis ADR 0045), which tasks name `trellis`, so sprouts already work on both.
+Another repo for sprouts takes both `add-repo`s, push grants for it on the `sprout`, `gardener` and `tendril` profiles,
+and the GitHub App installed on it.
 
 ## What this trusts
 

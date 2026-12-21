@@ -2,8 +2,8 @@
 # One-time host setup, run by the operator with sudo (docs/host.md). Afterwards Claude can deploy Trellis
 # (trellis-deploy) and Tendril (tendril-ctl) without the operator's password. Idempotent: a rerun changes only what
 # differs, and --check shows what it would change.
-#   sudo scripts/host-setup.sh --owner <github-login> --allow-login <login> [--db <old tendril.db>] [--check]
-# Before it: merge the Trellis pull request that adds trellis-deploy, build Tendril
+#   sudo scripts/host-setup.sh --repo <owner>/<repo> --allow-login <login> [--db <old tendril.db>] [--check]
+# <owner>/<repo> is the GitHub repo holding trellis/ and tendril/. Before it: have trellis-deploy on its main, build Tendril
 # (pnpm --dir web build && cargo build --release), and stop any Tendril already on 127.0.0.1:7777.
 set -euo pipefail
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -17,12 +17,12 @@ STATE=/var/lib/tendril
 USER_NAME=tendril
 PRINCIPAL=td
 
-CHECK=0 OWNER="" LOGIN="" OLD_DB=""
+CHECK=0 REPO="" LOGIN="" OLD_DB=""
 usage() { sed -n '5,7p' "$0"; }
 while (( $# )); do
   case "$1" in
     --check) CHECK=1 ;;
-    --owner) OWNER=${2:?}; shift ;;
+    --repo) REPO=${2:?}; shift ;;
     --allow-login) LOGIN=${2:?}; shift ;;
     --db) OLD_DB=${2:?}; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -52,7 +52,9 @@ preflight() {
   [[ $EUID -eq 0 ]] || die "run with sudo"
   OPERATOR=${SUDO_USER:-}
   [[ "$OPERATOR" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$OPERATOR" != root ]] || die "run with sudo from the operator's account"
-  [[ "$OWNER" =~ ^[A-Za-z0-9-]{1,39}$ ]] || die "--owner <github-login> is required: the owner of the trellis and tendril repos"
+  [[ "$REPO" =~ ^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$ ]] \
+    || die "--repo <owner>/<repo> is required: the GitHub repo that holds trellis/ and tendril/"
+  OWNER=${REPO%%/*}
   [[ "$LOGIN" =~ ^[^[:space:]]+$ ]] || die "--allow-login <login> is required: the Tailscale login Tendril lets in"
   local t
   for t in git sqlite3 systemctl visudo python3 runuser ss; do command -v "$t" >/dev/null || die "$t is missing"; done
@@ -66,7 +68,7 @@ preflight() {
   NET_MCP_SUBNET=$(setting NET_MCP_SUBNET "$TR_ETC/site.env")
   MCP_HOST=$(python3 -I -c 'import ipaddress,sys; print(ipaddress.ip_network(sys.argv[1]).network_address + 1)' \
     "$NET_MCP_SUBNET") || die "NET_MCP_SUBNET in $TR_ETC/site.env is not a subnet"
-  ok "operator $OPERATOR, GitHub owner $OWNER, Tendril's MCP address $MCP_HOST:3101"
+  ok "operator $OPERATOR, repo $REPO, Tendril's MCP address $MCP_HOST:3101"
 }
 
 # Trellis's site config names Tendril's user and principal (Trellis ADR 0040), and opts in to trellis-deploy
@@ -85,7 +87,7 @@ trellis_site() {
     run install -m 0640 -o root -g trellis "$tmp" "$TR_ETC/site.env"
   fi
   rm -f "$tmp"
-  printf 'REPO=%s/trellis\nAPPROVERS="%s"\nCHECK=tests\nOPERATOR=%s\n' "$OWNER" "$OWNER" "$OPERATOR" \
+  printf 'REPO=%s\nAPPROVERS="%s"\nCHECK=tests\nOPERATOR=%s\n' "$REPO" "$OWNER" "$OPERATOR" \
     | put "$TR_ETC/deploy.env" 0644 root
 }
 
@@ -114,16 +116,16 @@ trellis_deploy() {
   local src=$DEPLOY_STATE/src
   run install -d -m 0700 -o root -g root "$DEPLOY_STATE"
   if (( CHECK )); then
-    run git clone "https://github.com/$OWNER/trellis.git" "$src"
+    run git clone "https://github.com/$REPO.git" "$src"
     echo "    note: --check stops here for Trellis: it would install that clone's main and record it as deployed"
     return
   fi
-  [[ -d $src/.git ]] || git clone --quiet --no-checkout "https://github.com/$OWNER/trellis.git" "$src"
+  [[ -d $src/.git ]] || git clone --quiet --no-checkout "https://github.com/$REPO.git" "$src"
   git -C "$src" fetch --quiet origin main
   git -C "$src" checkout --quiet --force --detach origin/main
-  [[ -f $src/host/trellis-deploy ]] || die "GitHub's main has no host/trellis-deploy yet: merge the Trellis pull request first"
-  log "Trellis install.sh at $(git -C "$src" rev-parse --short HEAD)"
-  SUDO_USER=$OPERATOR "$src/install.sh" --site "$TR_ETC"
+  [[ -f $src/trellis/host/trellis-deploy ]] || die "GitHub's main has no trellis/host/trellis-deploy yet: merge that pull request first"
+  log "trellis/install.sh at $(git -C "$src" rev-parse --short HEAD)"
+  SUDO_USER=$OPERATOR "$src/trellis/install.sh" --site "$TR_ETC"
   git -C "$src" rev-parse HEAD >"$DEPLOY_STATE/deployed"
   runuser -u trellis -- /usr/local/sbin/trellis reload
 }
@@ -135,8 +137,8 @@ tendril_files() {
   if [[ -f $ETC/tendril.env ]]; then
     ok "$ETC/tendril.env kept (repos added by tendril-ctl add-repo)"
   else
-    printf 'ALLOW_LOGIN=%s\nMCP_LISTEN=%s:3101\nPRINCIPAL=%s\nSPROUT_PROFILE=sprout\nMAX_SPROUTS=1\nTENDRIL_REPOS="--repo trellis=https://github.com/%s/trellis"\n' \
-      "$LOGIN" "$MCP_HOST" "$PRINCIPAL" "$OWNER" | put "$ETC/tendril.env" 0644 root
+    printf 'ALLOW_LOGIN=%s\nMCP_LISTEN=%s:3101\nPRINCIPAL=%s\nSPROUT_PROFILE=sprout\nMAX_SPROUTS=1\nTENDRIL_REPOS="--repo trellis=https://github.com/%s"\n' \
+      "$LOGIN" "$MCP_HOST" "$PRINCIPAL" "$REPO" | put "$ETC/tendril.env" 0644 root
   fi
   put /usr/local/sbin/tendril-ctl 0755 root <"$REPO_DIR/host/tendril-ctl"
   put /etc/systemd/system/tendril.service 0644 root <"$REPO_DIR/host/tendril.service"

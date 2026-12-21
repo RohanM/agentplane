@@ -30,6 +30,41 @@ struct Host {
     remote: PathBuf,
 }
 
+/// Trellis's sudoers rule for Tendril (trellis/host/sudoers.d/trellis-tendril), with the principal `td`: the
+/// arguments sudo lets Tendril's user pass to `trellis`. sudo matches the arguments joined by spaces.
+fn sudoers_rule() -> regex::Regex {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../trellis/host/sudoers.d/trellis-tendril"
+    );
+    let text = std::fs::read_to_string(path).expect("Trellis's sudoers rule for Tendril");
+    let rule = text
+        .lines()
+        .find(|l| l.starts_with("@TENDRIL_USER@"))
+        .expect("the rule's line");
+    let (_, pattern) = rule
+        .split_once("/usr/local/sbin/trellis ")
+        .expect("the rule names trellis");
+    regex::Regex::new(&pattern.replace("@TENDRIL_PRINCIPAL@", "td")).expect("the rule's regex")
+}
+
+/// Every command a test made Tendril send Trellis must be one Trellis's sudoers rule allows on the host, or the
+/// dispatcher works here and is refused there.
+impl Drop for Host {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let rule = sudoers_rule();
+        for call in self.read("argv").lines() {
+            assert!(
+                rule.is_match(call),
+                "Trellis's sudoers rule for Tendril refuses: trellis {call}"
+            );
+        }
+    }
+}
+
 impl Host {
     async fn new() -> Host {
         let dir = tempfile::tempdir().unwrap();

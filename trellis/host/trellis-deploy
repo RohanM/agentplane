@@ -4,7 +4,8 @@
   sudo trellis-deploy [--check]        deploy main: every PR merged since the last deploy must have been merged
                                        by an approver, and the required check must have passed on main
   sudo trellis-deploy add-repo <name>  map <name> to <owner>/<name> in GITHUB_REPOS (site.env), then deploy
-It installs only what is on GitHub's main, from its own root-owned clone, never from a working tree."""
+It installs only what is on GitHub's main, from its own root-owned clone, never from a working tree. The repo holds
+trellis/ and tendril/ (ADR 0045): it installs trellis/, and a commit that changes only tendril/ needs no approver."""
 import fcntl
 import json
 import os
@@ -70,11 +71,19 @@ def load_config(text):
     return config
 
 
-def unapproved(commits, pulls_of, approvers):
+# What install.sh installs: everything but Tendril, which runs unprivileged and deploys on its own (ADR 0045).
+UNPRIVILEGED = ("tendril/",)
+
+
+def unapproved(commits, pulls_of, approvers, changed=lambda sha: None):
     """The commits on main that no approver merged: each must be the merge commit of a pull request merged by an
-    approver. pulls_of(sha) gives the full pull requests (GitHub's GET /pulls/N) associated with a commit."""
+    approver, unless every file it changes is under UNPRIVILEGED (changed(sha) lists them, or gives None).
+    pulls_of(sha) gives the full pull requests (GitHub's GET /pulls/N) associated with a commit."""
     bad = []
     for sha in commits:
+        files = changed(sha)
+        if files and all(f.startswith(UNPRIVILEGED) for f in files):
+            continue
         ok = any(p.get("merged_by") and p["merged_by"].get("login") in approvers and p.get("merge_commit_sha") == sha
                  for p in pulls_of(sha))
         if not ok:
@@ -144,7 +153,10 @@ def deploy(config, check, before_install=None):
         return [github(f"repos/{config['repo']}/pulls/{p['number']}")
                 for p in github(f"repos/{config['repo']}/commits/{sha}/pulls")]
 
-    bad = unapproved(commits, pulls_of, config["approvers"])
+    def changed(sha):
+        return git("diff", "--name-only", f"{sha}^1", sha, cwd=src).split()
+
+    bad = unapproved(commits, pulls_of, config["approvers"], changed)
     if bad:
         raise Refused("not merged through a pull request by an approver ("
                       + ", ".join(config["approvers"]) + "): " + ", ".join(s[:12] for s in bad))
@@ -167,7 +179,7 @@ def deploy(config, check, before_install=None):
 
 
 def run_install(src, check, operator):
-    args = [str(src / "install.sh"), "--site", str(TR_ETC)] + (["--check"] if check else [])
+    args = [str(src / "trellis" / "install.sh"), "--site", str(TR_ETC)] + (["--check"] if check else [])
     return subprocess.run(args, env=dict(ENV, SUDO_USER=operator)).returncode == 0
 
 

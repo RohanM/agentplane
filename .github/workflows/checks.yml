@@ -1,5 +1,6 @@
-# The required check on main (ADR 0032, "Git and GitHub"): tests/run.sh, the suite of ADR 0022.
-# The ruleset on main requires the status check named "tests" (this job).
+# The required check on main (ADR 0032, "Git and GitHub"): Trellis's trellis/tests/run.sh, the suite of ADR 0022,
+# then Tendril's tendril/scripts/check.sh (ADR 0045). The ruleset on main requires the status check named "tests"
+# (this job), so both are one job: a second required check, or one skipped by path, would leave pull requests waiting.
 name: checks
 
 on:
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,5 +33,16 @@ jobs:
 
       # run.sh downloads the agentgateway, gh, Node and pi releases pinned in versions.env and checks them.
       # --strict: any skipped test fails the run, so a failed download or a missing tool can't pass unseen.
-      - name: tests/run.sh --strict
-        run: tests/run.sh --strict
+      - name: trellis/tests/run.sh --strict
+        run: trellis/tests/run.sh --strict
+
+      # Tendril: Rust from tendril/rust-toolchain.toml (rustup is in the image), pnpm at the version web/package.json
+      # names, and Chromium with its system libraries for the end-to-end tests.
+      - name: Install Tendril's tools
+        run: |
+          npm install -g "$(node -p 'require("./tendril/web/package.json").packageManager')"
+          pnpm --dir tendril/web install --frozen-lockfile
+          pnpm --dir tendril/web exec playwright install --with-deps chromium
+
+      - name: tendril/scripts/check.sh
+        run: tendril/scripts/check.sh
