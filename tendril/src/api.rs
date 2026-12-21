@@ -113,9 +113,9 @@ impl IntoResponse for ApiError {
         use StoreError as S;
         let status = match &self {
             ApiError::BadRequest(_)
-            | ApiError::Store(S::UnknownReference(_) | S::ForeignBlocker { .. }) => {
-                StatusCode::BAD_REQUEST
-            }
+            | ApiError::Store(
+                S::UnknownReference(_) | S::ForeignBlocker { .. } | S::BadSchedule(_),
+            ) => StatusCode::BAD_REQUEST,
             ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
             ApiError::NoRoute | ApiError::Store(S::NotFound(_) | S::NoRun(_)) => {
                 StatusCode::NOT_FOUND

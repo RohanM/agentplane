@@ -447,6 +447,53 @@ pub struct RunRecord {
     pub stage: RunStage,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+pub enum WakeStage {
+    /// The wake's digest is fixed and its run is started or about to be.
+    Started,
+    /// The gardener's run ended.
+    Settled,
+}
+
+impl WakeStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeStage::Started => "Started",
+            WakeStage::Settled => "Settled",
+        }
+    }
+}
+
+impl FromStr for WakeStage {
+    type Err = InvalidStage;
+
+    fn from_str(s: &str) -> Result<Self, InvalidStage> {
+        match s {
+            "Started" => Ok(WakeStage::Started),
+            "Settled" => Ok(WakeStage::Settled),
+            _ => Err(InvalidStage(s.to_owned())),
+        }
+    }
+}
+
+/// One time Tendril woke a goal's gardener, to read the goal's events in
+/// `(after_seq, through_seq]`. It runs as `id` in Trellis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct WakeRecord {
+    pub id: RunId,
+    pub goal: GoalId,
+    pub gardener: AgentName,
+    #[ts(type = "number")]
+    pub after_seq: i64,
+    #[ts(type = "number")]
+    pub through_seq: i64,
+    #[ts(type = "string")]
+    pub started_at: Timestamp,
+    pub stage: WakeStage,
+    /// How the run ended, once it has.
+    pub outcome: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct RunLine {
     #[ts(type = "number")]

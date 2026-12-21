@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use crate::domain::{
     Actor, AgentName, Caller, Comment, Event, Goal, GoalCommand, GoalId, GoalState, GoalSummary,
     InboxItem, ItemRef, NewGoal, NewTask, RunId, RunLine, RunRecord, RunStage, Task, TaskCommand,
-    TaskId, TaskState, TransitionError, apply_goal, apply_task,
+    TaskId, TaskState, TransitionError, WakeRecord, WakeStage, apply_goal, apply_task,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +35,8 @@ pub enum StoreError {
     AgentBusy(AgentName),
     #[error("no run {0:?}")]
     NoRun(RunId),
+    #[error("schedule {0:?} is not a number and a unit (m, h, d or w), such as 6h")]
+    BadSchedule(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -99,6 +101,11 @@ impl Store {
     }
 
     pub async fn create_goal(&self, actor: &Actor, new: NewGoal) -> Result<Goal> {
+        if let Some(schedule) = &new.schedule
+            && crate::garden::parse_schedule(schedule).is_none()
+        {
+            return Err(StoreError::BadSchedule(schedule.clone()));
+        }
         let mut tx = self.begin().await?;
         let id = sqlx::query_scalar(
             "INSERT INTO goals (title, charter, gardener_profile, schedule, state) \
@@ -459,8 +466,8 @@ impl Store {
     /// a reattach that repeats lines changes nothing. It does not tick the
     /// event feed: run lines are not events.
     pub async fn add_run_line(&self, run: &RunId, line: u64, text: &str) -> Result<()> {
-        sqlx::query("INSERT OR IGNORE INTO run_lines (run_id, line, text) VALUES (?, ?, ?)")
-            .bind(run_key(run))
+        sqlx::query("INSERT OR IGNORE INTO run_lines (run, line, text) VALUES (?, ?, ?)")
+            .bind(&run.0)
             .bind(line as i64)
             .bind(text)
             .execute(&self.pool)
@@ -471,8 +478,8 @@ impl Store {
     /// The number of the first line not stored yet.
     pub async fn next_run_line(&self, run: &RunId) -> Result<u64> {
         let last: i64 =
-            sqlx::query_scalar("SELECT COALESCE(MAX(line), 0) FROM run_lines WHERE run_id = ?")
-                .bind(run_key(run))
+            sqlx::query_scalar("SELECT COALESCE(MAX(line), 0) FROM run_lines WHERE run = ?")
+                .bind(&run.0)
                 .fetch_one(&self.pool)
                 .await?;
         Ok(last as u64 + 1)
@@ -480,9 +487,9 @@ impl Store {
 
     pub async fn run_lines(&self, run: &RunId, after: i64, limit: i64) -> Result<Vec<RunLine>> {
         Ok(sqlx::query_as(
-            "SELECT line, text FROM run_lines WHERE run_id = ? AND line > ? ORDER BY line LIMIT ?",
+            "SELECT line, text FROM run_lines WHERE run = ? AND line > ? ORDER BY line LIMIT ?",
         )
-        .bind(run_key(run))
+        .bind(&run.0)
         .bind(after)
         .bind(limit)
         .fetch_all(&self.pool)
@@ -497,10 +504,10 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<String>> {
         Ok(sqlx::query_scalar(
-            "SELECT text FROM run_lines WHERE run_id = ? AND substr(text, 1, length(?)) = ? \
+            "SELECT text FROM run_lines WHERE run = ? AND substr(text, 1, length(?)) = ? \
              ORDER BY line DESC LIMIT ?",
         )
-        .bind(run_key(run))
+        .bind(&run.0)
         .bind(prefix)
         .bind(prefix)
         .bind(limit)
@@ -517,6 +524,94 @@ impl Store {
         .bind(task.0)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// The goal's events in `(after, through]` that wake its gardener, oldest
+    /// first. What the gardener did itself never wakes it.
+    pub async fn wake_events(
+        &self,
+        goal: GoalId,
+        gardener: &AgentName,
+        after: i64,
+        through: i64,
+    ) -> Result<Vec<Event>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM events WHERE seq > ? AND seq <= ? AND actor != ? AND ( \
+               (item = ? AND (kind IN ('Created', 'Resume') \
+                 OR (kind = 'Commented' AND actor = 'operator'))) \
+               OR (item IN (SELECT 'T-' || id FROM tasks WHERE goal_id = ?) \
+                 AND (kind IN ('Created', 'Ask', 'SubmitForReview', 'Finish', 'Fail', 'Cancel') \
+                   OR (kind = 'Commented' AND actor = 'operator')))) \
+             ORDER BY seq",
+        )
+        .bind(after)
+        .bind(through)
+        .bind(Actor::Agent(gardener.clone()).to_string())
+        .bind(ItemRef::Goal(goal).to_string())
+        .bind(goal.0)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Fixes a wake's digest as `(after, through]` and records it. At most one
+    /// wake per goal is started at a time.
+    pub async fn start_wake(
+        &self,
+        goal: GoalId,
+        gardener: &AgentName,
+        after: i64,
+        through: i64,
+    ) -> Result<WakeRecord> {
+        let mut tx = self.begin().await?;
+        let key: i64 = sqlx::query_scalar(
+            "INSERT INTO wakes (goal_id, gardener, after_seq, through_seq, started_at, stage) \
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(goal.0)
+        .bind(gardener.as_str())
+        .bind(after)
+        .bind(through)
+        .bind(Timestamp::now().to_string())
+        .bind(WakeStage::Started.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        let wake = fetch_wake(&mut *tx, key).await?;
+        record_event(&mut tx, ItemRef::Goal(goal), "GardenerWoken", &wake.id).await?;
+        self.commit(tx).await?;
+        Ok(wake)
+    }
+
+    /// Ends a wake with `outcome`, a sentence for the operator.
+    pub async fn settle_wake(&self, wake: &RunId, ok: bool, outcome: String) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let record = fetch_wake(&mut *tx, wake_key(wake)).await?;
+        sqlx::query("UPDATE wakes SET stage = ?, outcome = ? WHERE id = ?")
+            .bind(WakeStage::Settled.as_str())
+            .bind(&outcome)
+            .bind(wake_key(wake))
+            .execute(&mut *tx)
+            .await?;
+        let kind = if ok { "WakeEnded" } else { "WakeFailed" };
+        record_event(&mut tx, ItemRef::Goal(record.goal), kind, &outcome).await?;
+        self.commit(tx).await
+    }
+
+    pub async fn live_wakes(&self) -> Result<Vec<WakeRecord>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM wakes WHERE stage = 'Started' ORDER BY id")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    /// The goal's wakes, newest first.
+    pub async fn goal_wakes(&self, goal: GoalId) -> Result<Vec<WakeRecord>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM wakes WHERE goal_id = ? ORDER BY id DESC")
+                .bind(goal.0)
+                .fetch_all(&self.pool)
+                .await?,
+        )
     }
 
     pub async fn ready(&self) -> Result<Vec<Task>> {
@@ -608,6 +703,21 @@ fn run_key(run: &RunId) -> i64 {
         .strip_prefix('r')
         .and_then(|n| n.parse().ok())
         .unwrap_or(-1)
+}
+
+fn wake_key(wake: &RunId) -> i64 {
+    wake.0
+        .strip_prefix('w')
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(-1)
+}
+
+async fn fetch_wake(db: impl SqliteExecutor<'_>, key: i64) -> Result<WakeRecord> {
+    sqlx::query_as("SELECT * FROM wakes WHERE id = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await?
+        .ok_or(StoreError::NoRun(RunId(format!("w{key}"))))
 }
 
 async fn fetch_run(db: impl SqliteExecutor<'_>, key: i64) -> Result<RunRecord> {
@@ -828,6 +938,21 @@ impl FromRow<'_, SqliteRow> for RunRecord {
             gardener: parse(row, "gardener")?,
             sprout: parse(row, "sprout")?,
             stage: parse(row, "stage")?,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for WakeRecord {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<WakeRecord> {
+        Ok(WakeRecord {
+            id: RunId(format!("w{}", row.try_get::<i64, _>("id")?)),
+            goal: GoalId(row.try_get("goal_id")?),
+            gardener: parse(row, "gardener")?,
+            after_seq: row.try_get("after_seq")?,
+            through_seq: row.try_get("through_seq")?,
+            started_at: parse(row, "started_at")?,
+            stage: parse(row, "stage")?,
+            outcome: row.try_get("outcome")?,
         })
     }
 }
