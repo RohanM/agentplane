@@ -246,8 +246,8 @@ class Grants(RenderCase):
             "p", network="web", grants={"spawn": ["child"], "spawn_max": 2, "control": ["lead-*", "x"],
                                         "git": {"trellis": "push"}, "notify": True}))["grants"]
         self.assertEqual(g, {"spawn": ["child"], "spawn_max": 2, "control": ["lead-*", "x"],
-                             "git": {"trellis": "push"}, "notify": True})
-        none = {"spawn": [], "spawn_max": 0, "control": [], "git": {}, "notify": False}
+                             "git": {"trellis": "push"}, "notify": True, "tendril": False})
+        none = {"spawn": [], "spawn_max": 0, "control": [], "git": {}, "notify": False, "tendril": False}
         self.assertEqual(self.render.load_profile(self.profile("q"))["grants"], none)
         self.assertEqual(self.render.load_profile(self.profile("r", grants=None))["grants"], none)
 
@@ -277,6 +277,7 @@ class Grants(RenderCase):
             ({"git": {"trellis": None}}, "must be read, push or merge"),
             ({"git": {"Owner/Repo": "read"}}, "grants.git repo"),
             ({"notify": "true"}, "grants.notify must be true or false"),
+            ({"tendril": 1}, "grants.tendril must be true or false"),
             ({"message": ["owner"]}, "grants.message needs trellis's messages, which aren't built yet"),
             ({"triggers": True}, "grants.triggers needs trellis's triggers"),
             ({"spawns": ["child"]}, "unknown key grants.spawns"),
@@ -465,7 +466,7 @@ class PiMcp(RenderCase):
     def test_which_grants_the_broker_serves(self):
         self.write("child.yaml", yaml.safe_dump(variant()))
         for grants, served in (({"spawn": ["child"], "spawn_max": 1}, True), ({"control": ["x-*"]}, True),
-                               ({"notify": True}, True), ({"notify": False}, False),
+                               ({"notify": True}, True), ({"notify": False}, False), ({"tendril": True}, True),
                                ({"git": {"trellis": "merge"}}, False), ({}, False)):
             with self.subTest(grants=grants):
                 p = self.write("p.yaml", yaml.safe_dump(variant(grants=grants)))
@@ -485,14 +486,14 @@ class Gateway(RenderCase):
 
     REPOS = "trellis=Acme/agent.plane tools=acme/tools"
 
-    def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24", repos=REPOS):
-        """cmd_gateway's last five arguments: trellis's notify key file and the site's Telegram ID (ADR 0029),
-        whether the gateway has the Claude token (ADR 0034), and the site's NET_MCP_SUBNET and GITHUB_REPOS
-        (ADR 0032)."""
+    def notify_args(self, chat_id="123456789", claude="yes", subnet="172.30.30.0/24", repos=REPOS, tendril=""):
+        """cmd_gateway's last six arguments: trellis's notify key file and the site's Telegram ID (ADR 0029),
+        whether the gateway has the Claude token (ADR 0034), the site's NET_MCP_SUBNET and GITHUB_REPOS
+        (ADR 0032), and its TENDRIL_USER (ADR 0039)."""
         f = self.tmp / "notify_key"
         if not f.exists():
             f.write_text(self.NOTIFY_KEY)
-        return f, chat_id, claude, subnet, repos
+        return f, chat_id, claude, subnet, repos, tendril
 
     def agent(self, name, profile, tok=None, token_file=True):
         d = self.tmp / "agents" / name
@@ -548,9 +549,9 @@ class Gateway(RenderCase):
             with self.subTest(key=bad):
                 self.write("bad_key", bad)
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
-                          self.tmp / "bad_key", "123456789", "yes", "172.30.30.0/24", self.REPOS, match="token")
+                          self.tmp / "bad_key", "123456789", "yes", "172.30.30.0/24", self.REPOS, "", match="token")
         self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES, self.tmp / "nope",
-                  "123456789", "yes", "172.30.30.0/24", self.REPOS)
+                  "123456789", "yes", "172.30.30.0/24", self.REPOS, "")
 
     def test_keys_models_and_budgets_per_profile(self):
         toks = {n: token(i + 1) for i, n in enumerate(("aa", "bb", "cc", "dd"))}
@@ -589,9 +590,11 @@ class Gateway(RenderCase):
                 self.assertNotRegex(line, r"@[A-Z_]+@")
 
     def test_broker_target(self):
-        # ADR 0032: the one MCP target; the gateway names the caller in a header it sets from the key
+        # ADR 0032: the one MCP target without Tendril; the gateway names the caller in a header it sets from the
+        # key. ADR 0039: failOpen and prefixed tool names, with one target or two.
         self.agent("aa", "pi-web")
         _, cfg = self.gateway()
+        self.assertEqual((cfg["mcp"]["failureMode"], cfg["mcp"]["prefixMode"]), ("failOpen", "always"))
         target, = cfg["mcp"]["targets"]
         self.assertEqual(target["name"], "broker")
         self.assertEqual(target["mcp"], {"host": "http://172.30.30.1:3100/mcp"})
@@ -604,6 +607,32 @@ class Gateway(RenderCase):
             with self.subTest(subnet=bad):
                 self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", PROFILES,
                           *self.notify_args(subnet=bad), match="NET_MCP_SUBNET")
+
+    def test_tendril_target(self):
+        # ADR 0039: with TENDRIL_USER, a second target on port 3101, a short timeout, and an allow rule per agent
+        # whose profile has grants.tendril; without it, nothing of Tendril's at all
+        self.write("gardener.yaml", yaml.safe_dump(variant(grants={"tendril": True})))
+        profiles = self.tmp / "profiles"
+        profiles.mkdir()
+        for f in [*PROFILES.glob("*.yaml"), self.tmp / "gardener.yaml"]:
+            (profiles / f.name).write_text(f.read_text())
+        self.agent("aa", "pi-web")
+        self.agent("gg", "gardener")
+        without = self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles, *self.notify_args())
+        self.assertNotIn("tendril", "\n".join(l for l in without.splitlines() if not l.lstrip().startswith("#")))
+        cfg = yaml.safe_load(self.call(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles,
+                                       *self.notify_args(tendril="tendril")))
+        broker, tendril = cfg["mcp"]["targets"]
+        self.assertEqual(broker, yaml.safe_load(without)["mcp"]["targets"][0])
+        self.assertEqual(tendril, {"name": "tendril", "mcp": {"host": "http://172.30.30.1:3101/mcp"}, "policies": {
+            "transformations": {"request": {"set": {"x-trellis-agent": "apiKey.user"}}},
+            "http": {"requestTimeout": "10s"}}})
+        self.assertEqual(cfg["mcp"]["policies"]["mcpAuthorization"]["rules"],
+                         ["false", 'mcp.tool.target == "broker"', 'apiKey.user == "gg" && mcp.tool.target == "tendril"'])
+        for bad in ("Tendril", "x y", "a" * 33, "-x", 'x"'):
+            with self.subTest(user=bad):
+                self.dies(self.render.cmd_gateway, self.TEMPLATE, self.tmp / "agents", profiles,
+                          *self.notify_args(tendril=bad), match="TENDRIL_USER")
 
     def claude_route(self, cfg):
         route, = [m for m in cfg["llm"]["models"] if m["name"] == "claude-*"]
@@ -834,7 +863,7 @@ class Gateway(RenderCase):
         base = self.TEMPLATE.read_text()
         # each placeholder on exactly one non-comment line
         for ph in ("@AGENT_LLM_KEYS@", "@AGENT_MCP_KEYS@", "@MCP_RULES@", "@MODEL_CATALOG@", "@AGENT_TELEGRAM_KEYS@",
-                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@", "@BROKER_URL@", "@GITHUB_KEYS@",
+                   "@NOTIFY_KEYS@", "@NOTIFY_CHAT_ID@", "@CLAUDE_AUTH@", "@MCP_TARGETS@", "@GITHUB_KEYS@",
                    "@GITHUB_RULES@"):
             with self.subTest(placeholder=ph, case="missing"):
                 t = self.write("t.yaml", "\n".join(l for l in base.splitlines()
@@ -950,7 +979,7 @@ class StatusJson(RenderCase):
         # ADR 0032: the owner, and the grants of the agent's profile
         self.assertEqual((out["agents"][0]["owner"], out["agents"][0]["grants"]),
                          ("operator", {"spawn": ["pi-dev", "pi-claude"], "spawn_max": 3, "control": [],
-                                       "git": {"trellis": "merge"}, "notify": True}))
+                                       "git": {"trellis": "merge"}, "notify": True, "tendril": False}))
         self.assertIsNone(out["agents"][2]["owner"])
         self.assertIn("pi-dev", out["profiles"])
         self.assertEqual((out["killed"], out["killed_since"]), (False, None))

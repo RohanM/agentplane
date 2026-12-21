@@ -96,8 +96,9 @@ class Firewall(unittest.TestCase):
                          {("DOCKER-USER", "-i br-tr-web", "TR-WEB-EGRESS"), ("INPUT", "-i br-tr-web", "TR-WEB-INPUT"),
                           ("DOCKER-USER", "-i br-tr-sealed", "TR-SEALED-FWD"),
                           ("INPUT", "-i br-tr-sealed", "TR-SEALED-INPUT"),
-                          ("INPUT", "-p tcp --dport 3100", "TR-BROKER-INPUT")})
-        self.assertEqual(len(jumps), 5)
+                          ("INPUT", "-p tcp --dport 3100", "TR-BROKER-INPUT"),
+                          ("INPUT", "-p tcp --dport 3101", "TR-BROKER-INPUT")})
+        self.assertEqual(len(jumps), 6)
 
         def v(parent, iface, *packet):
             """Our verdict for a new connection arriving on iface, through every jump in parent that it meets;
@@ -150,14 +151,16 @@ class Firewall(unittest.TestCase):
                 self.assertEqual(v("INPUT", br, host, proto, port), "DROP", (br, proto, port))
 
     def test_broker_port_is_the_gateway_networks_alone(self):
-        # ADR 0032: the broker trusts the gateway's header, so only br-tr-mcp (the gateway) may connect
+        # ADR 0032, 0039: the broker and Tendril trust the gateway's header, so only br-tr-mcp (the gateway) may
+        # connect, whether or not the site has Tendril
         v = self.rules()
-        self.assertEqual(v("INPUT", "br-tr-mcp", BROKER, "tcp", 3100), "ACCEPT")
-        for iface in ("lo", "br-tr-web", "br-tr-sealed", "br-tr-egress", "docker0", "eno1", "tailscale0"):
-            for dst in (BROKER, "127.0.0.1", "192.168.1.10"):
-                with self.subTest(iface=iface, dst=dst):
-                    self.assertEqual(v("INPUT", iface, dst, "tcp", 3100), "DROP")
-        self.assertEqual(v("INPUT", "br-tr-mcp", "192.168.1.10", "tcp", 3100), "DROP")
+        for port in (3100, 3101):
+            self.assertEqual(v("INPUT", "br-tr-mcp", BROKER, "tcp", port), "ACCEPT")
+            for iface in ("lo", "br-tr-web", "br-tr-sealed", "br-tr-egress", "docker0", "eno1", "tailscale0"):
+                for dst in (BROKER, "127.0.0.1", "192.168.1.10"):
+                    with self.subTest(iface=iface, dst=dst, port=port):
+                        self.assertEqual(v("INPUT", iface, dst, "tcp", port), "DROP")
+            self.assertEqual(v("INPUT", "br-tr-mcp", "192.168.1.10", "tcp", port), "DROP")
         self.assertEqual(v("INPUT", "eno1", "192.168.1.10", "tcp", 22), "RETURN")   # nothing else changes
         self.assertEqual(v("INPUT", "br-tr-web", BROKER, "tcp", 22), "DROP")
 
@@ -167,8 +170,11 @@ class Firewall(unittest.TestCase):
         subnet = re.search(r"^NET_MCP_SUBNET=(.*)$", SITE_ENV, re.M).group(1)
         addr, port = test_broker.load_broker().listen_addr(subnet)
         self.assertEqual((addr, port), (BROKER, 3100))
-        self.assertEqual(load_render().broker_url(subnet), f"http://{addr}:{port}/mcp")
+        render = load_render()
+        self.assertEqual(str(render.mcp_host(subnet)), addr)
+        self.assertEqual(render.BROKER_PORT, port)
         self.assertIn(f"BROKER_PORT={port} ", Path(FW).read_text())
+        self.assertIn(f"TENDRIL_PORT={render.TENDRIL_PORT} ", Path(FW).read_text())
 
     def test_uninstall_removes_every_jump(self):
         # uninstall.sh keeps its own copy of the list (it can't rely on /opt/trellis still being there)

@@ -31,7 +31,7 @@ echo "==> firewall"
 # parent chain | match | our chain  (must match host/firewall/web-firewall.sh)
 for spec in "DOCKER-USER|-i br-tr-web|TR-WEB-EGRESS" "INPUT|-i br-tr-web|TR-WEB-INPUT" \
             "DOCKER-USER|-i br-tr-sealed|TR-SEALED-FWD" "INPUT|-i br-tr-sealed|TR-SEALED-INPUT" \
-            "INPUT|-p tcp --dport 3100|TR-BROKER-INPUT"; do
+            "INPUT|-p tcp --dport 3100|TR-BROKER-INPUT" "INPUT|-p tcp --dport 3101|TR-BROKER-INPUT"; do
   IFS='|' read -r parent match ch <<<"$spec"
   # shellcheck disable=SC2086   # match is several words, and none is a glob
   while iptables -w -D "$parent" $match -j "$ch" 2>/dev/null; do :; done

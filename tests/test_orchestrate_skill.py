@@ -11,6 +11,9 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from support import REPO, data_mkdtemp
@@ -77,16 +80,50 @@ class Verdict(unittest.TestCase):
                 self.assertNotEqual(self.verdict(verdict_block(nonce=nonce), nonce).returncode, 0)
 
 
+class Prefixer(BaseHTTPRequestHandler):
+    """Stands in for the gateway's prefixMode always (ADR 0039): a tools/call for broker_<tool> goes to the broker
+    as <tool>. Everything else passes through unchanged."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if body.get("method") == "tools/call":
+            body["params"]["name"] = body["params"]["name"].removeprefix("broker_")
+        data = json.dumps(body).encode()
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length")}
+        req = urllib.request.Request(self.server.upstream, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                status, out, rh = r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            status, out, rh = e.code, e.read(), e.headers
+        self.send_response(status)
+        for k, v in rh.items():
+            if k.lower() in ("content-type", "mcp-session-id"):
+                self.send_header(k, v)
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
 class WaitJob(test_broker.BrokerCase):
-    """wait-job against the broker served by BrokerCase (stub trellis), with an mcp.json pointing at it."""
+    """wait-job against the broker served by BrokerCase (stub trellis), with an mcp.json pointing at it through
+    Prefixer."""
 
     def setUp(self):
         super().setUp()
         self.agent_dir = self.data / "pi-agent"
         self.agent_dir.mkdir()
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Prefixer)
+        proxy.upstream = f"http://127.0.0.1:{self.port}/mcp"
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
         # The gateway sets x-trellis-agent from the key; with the broker served directly, mcp.json sends it.
         (self.agent_dir / "mcp.json").write_text(json.dumps({"mcpServers": {"trellis": {
-            "url": f"http://127.0.0.1:{self.port}/mcp", "exposure": "direct", "timeout": 900,
+            "url": f"http://127.0.0.1:{proxy.server_address[1]}/mcp", "exposure": "direct", "timeout": 900,
             "headers": {"Authorization": "Bearer " + "a" * 64, "x-trellis-agent": "lead"}}}}))
 
     def wait_job(self, job, *opts, env_dir=None):

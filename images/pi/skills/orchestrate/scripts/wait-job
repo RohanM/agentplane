@@ -114,7 +114,7 @@ def main(argv):
     try:
         mcp.connect()
         while True:
-            is_error, text = mcp.call("result", {"job": job})
+            is_error, text = mcp.call("broker_result", {"job": job})
             try:
                 r = json.loads(text)
             except ValueError:

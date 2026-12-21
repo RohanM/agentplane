@@ -8,9 +8,9 @@ templates need no quoting or escaping.
   profile        <profile.yaml>                        shell assignments for trellis (NETWORK=... etc.)
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
   pi-models      <profile.yaml> <token-file>          pi's models.json                (kind: pi)
-  pi-mcp         <profile.yaml> <token-file>          pi's mcp.json: the broker's tools, with a grant (kind: pi)
+  pi-mcp         <profile.yaml> <token-file>          pi's mcp.json: the broker's and Tendril's tools, with a grant
   gateway        <template> <agents-dir> <profiles-dir> <notify-key-file> <telegram-id> <claude-token: yes|no>
-                 <net-mcp-subnet> <github-repos>
+                 <net-mcp-subnet> <github-repos> <tendril-user, or "">
   notify-body    <telegram-id>                         Telegram sendMessage JSON for trellis notify (text on stdin)
   ps             <agents> <stats> <budgets> <profiles-dir> <since> <gateway-started>   (gateway log on stdin)
   status-json    <profiles-dir> <killed-since|->       trellis status --json (states on stdin; ADR 0028)
@@ -63,8 +63,18 @@ MCP_DENY_ALL = ["false"]
 # host/firewall/web-firewall.sh opens to that bridge alone.
 BROKER_RULE = 'mcp.tool.target == "broker"'
 BROKER_PORT = 3100
-# pi's MCP client (pi 1.10.0, docs/mcp.md in its npm package): a pi agent whose grants the broker serves gets
-# the broker's tools as direct tools (mcp__trellis__spawn, ...), through the gateway's MCP listener, its
+# Tendril (ADR 0039): an optional second MCP target, on the same address, port TENDRIL_PORT (the firewall guards
+# it as it does the broker's). Rendered only when the site names TENDRIL_USER, and allowed only to agents whose
+# profile has grants.tendril. Its timeout is short: with failureMode failOpen, a Tendril that accepts and never
+# answers delays every agent's MCP connect by this much (agentgateway#4652), so its tools must answer quickly.
+TENDRIL_RULE = 'apiKey.user == "{name}" && mcp.tool.target == "tendril"'
+TENDRIL_PORT = 3101
+TENDRIL_TIMEOUT = "10s"
+BROKER_TIMEOUT = "900s"   # spawn and destroy can take minutes (the default is 10 s)
+SITE_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+# pi's MCP client (pi 1.10.0, docs/mcp.md in its npm package): a pi agent whose grants the broker or Tendril
+# serves gets their tools as direct tools (mcp__trellis__broker_spawn, ...: the gateway prefixes each tool with
+# its target's name, ADR 0039), through the gateway's MCP listener, its
 # gateway token as the bearer key. timeout: pi's default is 60 s per request; an --as spawn may wait 5 minutes
 # for the spawn lock and then build, so it matches the gateway's requestTimeout for the broker (900 s).
 PI_MCP_SERVER = {"url": "http://gateway:3000/mcp", "exposure": "direct", "timeout": 900}
@@ -157,7 +167,7 @@ PROFILE_KEYS = {
     "kind": None, "network": None, "memory": None, "pids": None, "channel": None, "skills": None, "subagents": None,
     "mcp_tools": None, "models": {"model"}, "budget": {"usd_per_day", "tokens_per_day"},
     "claude_code": {"enabled", "model"},
-    "grants": {"spawn", "spawn_max", "control", "git", "notify", "message", "triggers"},
+    "grants": {"spawn", "spawn_max", "control", "git", "notify", "tendril", "message", "triggers"},
 }
 
 
@@ -217,9 +227,12 @@ def load_grants(p, where):
     notify = g.get("notify", False)
     if not isinstance(notify, bool):
         raise RenderError(f"{where}: grants.notify must be true or false (unquoted), not {notify!r}")
+    tendril = g.get("tendril", False)
+    if not isinstance(tendril, bool):
+        raise RenderError(f"{where}: grants.tendril must be true or false (unquoted), not {tendril!r}")
     return {"spawn": spawn, "spawn_max": spawn_max or 0,
             "control": name_list(g.get("control"), PATTERN_RE, f"{where}: grants.control"),
-            "git": git, "notify": notify}
+            "git": git, "notify": notify, "tendril": tendril}
 
 
 def covers(patterns, name):
@@ -245,6 +258,7 @@ POWER = (
     ("grants.git", lambda p: {(repo, lv) for repo, level in p["grants"]["git"].items()
                               for lv in GIT_LEVELS[:GIT_LEVELS.index(level) + 1]}),
     ("grants.notify", lambda p: p["grants"]["notify"]),
+    ("grants.tendril", lambda p: p["grants"]["tendril"]),
 )
 
 
@@ -443,10 +457,10 @@ def cmd_pi_mcp(profile_path, token_file):
     if p["kind"] != "pi":
         raise RenderError(f"{profile_path}: pi-mcp needs a kind: pi profile")
     # Always written and mounted read-only, as models.json is, so the agent's MCP servers are the profile's:
-    # none without a broker grant. The token is a 64-hex literal, so pi's ${NAME} and !command header
+    # none without a broker or Tendril grant. The token is a 64-hex literal, so pi's ${NAME} and !command header
     # values can't trigger.
     servers = {}
-    if broker_grants(p["grants"]):
+    if broker_grants(p["grants"]) or p["grants"]["tendril"]:
         servers["trellis"] = {**PI_MCP_SERVER, "headers": {"Authorization": f"Bearer {read_token(token_file)}"}}
     sys.stdout.write(json.dumps({"mcpServers": servers}, indent=2) + "\n")
 
@@ -511,16 +525,32 @@ def notify_chat_id(telegram_id):
     return int(telegram_id)
 
 
-def broker_url(subnet):
-    """The broker's MCP URL, from the site's NET_MCP_SUBNET: the subnet's first address, which Docker gives the
-    bridge (install.sh creates tr-mcp with --subnet alone). bin/broker.py binds the same address."""
+def mcp_host(subnet):
+    """The host's address on tr-mcp, from the site's NET_MCP_SUBNET: the subnet's first address, which Docker
+    gives the bridge (install.sh creates tr-mcp with --subnet alone). bin/broker.py binds the same address."""
     try:
         net = ipaddress.IPv4Network(subnet)
     except ValueError:
         raise RenderError(f"invalid NET_MCP_SUBNET (site.env): {subnet!r}")
     if net.prefixlen > 30:
         raise RenderError(f"NET_MCP_SUBNET (site.env) is too small for a bridge: {subnet}")
-    return f"http://{net.network_address + 1}:{BROKER_PORT}/mcp"
+    return net.network_address + 1
+
+
+def mcp_target(name, url, timeout):
+    """One target of the gateway's MCP listener. The gateway sets x-trellis-agent to the agent its key names,
+    replacing any value the client sent, and removes the agent's token: the target trusts that header alone."""
+    return {"name": name, "mcp": {"host": url},
+            "policies": {"transformations": {"request": {"set": {"x-trellis-agent": "apiKey.user"}}},
+                         "http": {"requestTimeout": timeout}}}
+
+
+def mcp_targets(subnet, tendril):
+    host = mcp_host(subnet)
+    targets = [mcp_target("broker", f"http://{host}:{BROKER_PORT}/mcp", BROKER_TIMEOUT)]
+    if tendril:
+        targets.append(mcp_target("tendril", f"http://{host}:{TENDRIL_PORT}/mcp", TENDRIL_TIMEOUT))
+    return targets
 
 
 def github_repos(text):
@@ -569,8 +599,13 @@ def cmd_github_grants(path, github_repos_text):
 
 
 def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id, claude_token, mcp_subnet,
-                github_repos_text):
+                github_repos_text, tendril_user=""):
     llm_keys, mcp_keys, telegram_keys = [], [], []
+    # TENDRIL_USER (site.env, ADR 0039): set when Tendril runs on this host. Its MCP target and allow rules exist
+    # only then, so a host without Tendril renders as before.
+    if tendril_user:
+        check(SITE_USER_RE, tendril_user, "TENDRIL_USER (site.env)")
+    mcp_rules = MCP_DENY_ALL + [BROKER_RULE]
     # ADR 0032 step 4: keys and rules on the GitHub listener, for agents with a git grant only. The keys are the
     # agent's token in both forms clients send: gh's `token <t>`, and git's Basic base64(x-access-token:<t>).
     repos = github_repos(github_repos_text)
@@ -607,6 +642,8 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
                          "window": {"rolling": "24h"}, "onBudgetExceeded": "Block"}],
         })
         mcp_keys.append({"key": token, "metadata": {"user": name}})
+        if p["grants"]["tendril"] and tendril_user:
+            mcp_rules.append(TENDRIL_RULE.format(name=name))
         if p["telegram"]:
             telegram_keys.append({"key": telegram_key(name, token), "metadata": {"user": name}})
         # A grant GITHUB_REPOS doesn't map is left out with a warning, not refused: one agent's grant must never
@@ -638,7 +675,7 @@ def cmd_gateway(template, agents_dir, profiles_dir, notify_key_file, telegram_id
     # JSON is valid YAML flow syntax, so this needs no YAML quoting rules. Comment lines may mention the
     # placeholders; only code lines are substituted, and each placeholder must appear on exactly one.
     for placeholder, value in (("@AGENT_LLM_KEYS@", llm_keys), ("@AGENT_MCP_KEYS@", mcp_keys),
-                               ("@MCP_RULES@", MCP_DENY_ALL + [BROKER_RULE]), ("@BROKER_URL@", broker_url(mcp_subnet)),
+                               ("@MCP_RULES@", mcp_rules), ("@MCP_TARGETS@", mcp_targets(mcp_subnet, bool(tendril_user))),
                                ("@MODEL_CATALOG@", [{"inline": load_catalog()}]),
                                ("@AGENT_TELEGRAM_KEYS@", telegram_keys), ("@NOTIFY_KEYS@", notify_keys),
                                ("@NOTIFY_CHAT_ID@", chat_id),
@@ -942,7 +979,7 @@ def cmd_status_json(profiles_dir, killed_since):
 
 
 COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
-            "pi-models": (cmd_pi_models, 2), "pi-mcp": (cmd_pi_mcp, 2), "gateway": (cmd_gateway, 8),
+            "pi-models": (cmd_pi_models, 2), "pi-mcp": (cmd_pi_mcp, 2), "gateway": (cmd_gateway, 9),
             "notify-body": (cmd_notify_body, 1), "ps": (cmd_ps, 6),
             "status-json": (cmd_status_json, 2), "dominates": (cmd_dominates, 2),
             "github-request": (cmd_github_request, 1), "github-creds": (cmd_github_creds, 0),

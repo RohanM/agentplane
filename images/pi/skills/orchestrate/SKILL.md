@@ -59,7 +59,7 @@ In the files under `references/`, `{{REPO}}` is `NAME`, `{{BRANCH}}` is `TASK`, 
 
 ## Tools
 The trellis MCP tools act as you, and trellis refuses what your grants don't allow. With pi's MCP client
-they're named `mcp__trellis__<tool>`, with `-` written `_`:
+they're named `mcp__trellis__broker_<tool>`, with `-` written `_`:
 - `spawn(profile, suffix)` returns the new agent's name, `<your name>-<suffix>`.
 - `send-in(agent, repo)` copies the branches of your `/workspace/<repo>` into the agent's. `fetch-out(agent,
   repo)` copies the agent's branches into your `W`, as `refs/remotes/operator/*`.

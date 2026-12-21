@@ -167,9 +167,11 @@ on tr-web, tr-sealed, tr-mcp and tr-egress, with no host ports and admin on the 
     (`x-trellis-token` for Claude Code). Per-agent `allowedModels`, daily USD and token budgets (ADR
     0015). JSON access logs, token metrics.
   - `:3000` MCP: per-agent bearer token, tools denied unless the profile allows them (ADR 0024), tool
-    arguments logged. One backend: the broker, agents' lifecycle tools (ADR 0032), a host service on the
-    host's `tr-mcp` address. `fetch` and `search` come with the first `sealed` agent that needs them, on a
-    network of their own (only the gateway may share `tr-mcp` with the broker).
+    arguments logged. Backends: the broker, agents' lifecycle tools (ADR 0032), a host service on the
+    host's `tr-mcp` address; and Tendril's tools, for agents with `grants.tendril`, when the site has Tendril
+    (ADR 0039). A backend that is down is left out (`failOpen`), and every tool is named `<backend>_<tool>`.
+    `fetch` and `search` come with the first `sealed` agent that needs them, on a network of their own (only
+    the gateway may share `tr-mcp` with the broker and Tendril).
   - `:4100` Telegram: the bot token stays in the gateway (ADR 0007); only an agent with the Telegram channel
     may use it, with its own key, and at most one such agent exists (ADR 0024).
   - `:4101` notify: `trellis notify` only, not reachable from agents (ADR 0029).
