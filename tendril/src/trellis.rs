@@ -3,9 +3,11 @@
 //! repeats a check. Every argument here is a parsed name or id, so nothing an
 //! agent wrote reaches the command line.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::process::Stdio;
 
+use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
@@ -32,6 +34,8 @@ pub enum TrellisError {
     Failed { code: Option<i32>, stderr: String },
     #[error("trellis printed {0:?}, not an agent name")]
     BadName(String),
+    #[error("trellis status printed JSON Tendril cannot read: {0}")]
+    BadStatus(#[from] serde_json::Error),
     #[error("running trellis: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -84,6 +88,28 @@ impl Trellis {
         let stdout = self.output(caller, &args).await?;
         let name = stdout.trim().to_owned();
         AgentName::try_from(name.clone()).map_err(|_| TrellisError::BadName(name))
+    }
+
+    /// The agents `caller` may see, each with whether its spawn finished.
+    /// A half-made agent is listed with `false` (`trellis status --json`,
+    /// schema 1). Names Tendril cannot parse are left out.
+    pub async fn status(&self, caller: &AgentName) -> Result<BTreeMap<AgentName, bool>> {
+        #[derive(Deserialize)]
+        struct Status {
+            agents: Vec<Agent>,
+        }
+        #[derive(Deserialize)]
+        struct Agent {
+            name: String,
+            complete: bool,
+        }
+        let stdout = self.output(caller, &["status", "--json"]).await?;
+        let status: Status = serde_json::from_str(&stdout)?;
+        Ok(status
+            .agents
+            .into_iter()
+            .filter_map(|a| Some((AgentName::try_from(a.name).ok()?, a.complete)))
+            .collect())
     }
 
     pub async fn destroy(&self, caller: &AgentName, agent: &AgentName) -> Result<()> {

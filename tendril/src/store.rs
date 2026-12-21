@@ -13,8 +13,8 @@ use tokio::sync::watch;
 
 use crate::domain::{
     Actor, AgentName, Caller, Comment, Event, Goal, GoalCommand, GoalId, GoalState, GoalSummary,
-    InboxItem, ItemRef, NewGoal, NewTask, Task, TaskCommand, TaskId, TaskState, TransitionError,
-    apply_goal, apply_task,
+    InboxItem, ItemRef, NewGoal, NewTask, RunId, RunLine, RunRecord, RunStage, Task, TaskCommand,
+    TaskId, TaskState, TransitionError, apply_goal, apply_task,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +33,8 @@ pub enum StoreError {
     ForeignBlocker { blocker: TaskId, goal: GoalId },
     #[error("agent {0} already gardens a goal or runs a task")]
     AgentBusy(AgentName),
+    #[error("no run {0:?}")]
+    NoRun(RunId),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -341,6 +343,180 @@ impl Store {
         Ok(Task { state, ..task })
     }
 
+    /// Ready tasks with no sprout still on them, oldest first. A task whose
+    /// last sprout is not destroyed yet waits, so two never share a name.
+    pub async fn dispatchable(&self) -> Result<Vec<Task>> {
+        Ok(sqlx::query_as(select_tasks!(
+            "WHERE t.id IN (SELECT id FROM ready_tasks) \
+             AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.id AND r.stage != 'Destroyed') \
+             ORDER BY t.id"
+        ))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Claims `task` for a new run by `sprout`, which `gardener` will spawn,
+    /// and records the run. Both happen or neither does.
+    pub async fn claim_run(
+        &self,
+        task: TaskId,
+        gardener: &AgentName,
+        sprout: &AgentName,
+    ) -> Result<RunRecord> {
+        let mut tx = self.begin().await?;
+        let key: i64 = sqlx::query_scalar(
+            "INSERT INTO runs (task_id, gardener, sprout, stage) VALUES (?, ?, ?, ?) RETURNING id",
+        )
+        .bind(task.0)
+        .bind(gardener.as_str())
+        .bind(sprout.as_str())
+        .bind(RunStage::Claimed.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        let run = run_id(key);
+        let current = fetch_task(&mut *tx, task).await?;
+        let state = apply_task(
+            &current.state,
+            TaskCommand::Claim {
+                agent: sprout.clone(),
+                run: run.clone(),
+            },
+        )?;
+        if !is_ready(&mut *tx, task).await? {
+            return Err(StoreError::NotReady(task));
+        }
+        sqlx::query("UPDATE tasks SET state = ? WHERE id = ?")
+            .bind(Json(&state))
+            .bind(task.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| busy_if_taken(e, &state))?;
+        record(
+            &mut tx,
+            &Actor::Tendril,
+            ItemRef::Task(task),
+            "Claim",
+            &state,
+        )
+        .await?;
+        let record = fetch_run(&mut *tx, key).await?;
+        self.commit(tx).await?;
+        Ok(record)
+    }
+
+    /// Every run whose sprout may still exist, oldest first.
+    pub async fn live_runs(&self) -> Result<Vec<RunRecord>> {
+        Ok(sqlx::query_as(
+            "SELECT r.*, t.goal_id FROM runs r JOIN tasks t ON t.id = r.task_id \
+             WHERE r.stage != 'Destroyed' ORDER BY r.id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Moves a run on to `stage`, recording it on the run's task.
+    pub async fn set_run_stage(&self, run: &RunId, stage: RunStage) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let record = fetch_run(&mut *tx, run_key(run)).await?;
+        set_stage(&mut tx, &record, stage).await?;
+        self.commit(tx).await
+    }
+
+    /// Ends a run: applies `cmd` to its task if the task is still running
+    /// this run, adds `report` as the sprout's comment, and marks the run
+    /// settled. The task may have moved on (the sprout asked a question, or
+    /// the operator cancelled it); then only the report and the stage change.
+    pub async fn settle_run(
+        &self,
+        run: &RunId,
+        cmd: TaskCommand,
+        report: Option<String>,
+    ) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let record = fetch_run(&mut *tx, run_key(run)).await?;
+        let task = fetch_task(&mut *tx, record.task).await?;
+        let item = ItemRef::Task(record.task);
+        if let Some(body) = report.filter(|b| !b.trim().is_empty()) {
+            insert_comment(&mut tx, &Actor::Agent(record.sprout.clone()), item, body).await?;
+        }
+        if matches!(&task.state, TaskState::Running { run: r, .. } if r == run) {
+            let kind = cmd.kind();
+            let state = apply_task(&task.state, cmd)?;
+            sqlx::query("UPDATE tasks SET state = ? WHERE id = ?")
+                .bind(Json(&state))
+                .bind(record.task.0)
+                .execute(&mut *tx)
+                .await?;
+            record_event(&mut tx, item, kind, &state).await?;
+        }
+        set_stage(&mut tx, &record, RunStage::Settled).await?;
+        self.commit(tx).await
+    }
+
+    /// Stores line `line` of a run's log. A line already stored is kept, so
+    /// a reattach that repeats lines changes nothing. It does not tick the
+    /// event feed: run lines are not events.
+    pub async fn add_run_line(&self, run: &RunId, line: u64, text: &str) -> Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO run_lines (run_id, line, text) VALUES (?, ?, ?)")
+            .bind(run_key(run))
+            .bind(line as i64)
+            .bind(text)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The number of the first line not stored yet.
+    pub async fn next_run_line(&self, run: &RunId) -> Result<u64> {
+        let last: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(line), 0) FROM run_lines WHERE run_id = ?")
+                .bind(run_key(run))
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(last as u64 + 1)
+    }
+
+    pub async fn run_lines(&self, run: &RunId, after: i64, limit: i64) -> Result<Vec<RunLine>> {
+        Ok(sqlx::query_as(
+            "SELECT line, text FROM run_lines WHERE run_id = ? AND line > ? ORDER BY line LIMIT ?",
+        )
+        .bind(run_key(run))
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The last `limit` stored lines that start with `prefix`, newest first.
+    pub async fn last_run_lines(
+        &self,
+        run: &RunId,
+        prefix: &str,
+        limit: i64,
+    ) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT text FROM run_lines WHERE run_id = ? AND substr(text, 1, length(?)) = ? \
+             ORDER BY line DESC LIMIT ?",
+        )
+        .bind(run_key(run))
+        .bind(prefix)
+        .bind(prefix)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The task's runs, newest first.
+    pub async fn task_runs(&self, task: TaskId) -> Result<Vec<RunRecord>> {
+        Ok(sqlx::query_as(
+            "SELECT r.*, t.goal_id FROM runs r JOIN tasks t ON t.id = r.task_id \
+             WHERE r.task_id = ? ORDER BY r.id DESC",
+        )
+        .bind(task.0)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn ready(&self) -> Result<Vec<Task>> {
         Ok(sqlx::query_as(select_tasks!(
             "WHERE t.id IN (SELECT id FROM ready_tasks) ORDER BY t.id"
@@ -418,6 +594,64 @@ fn busy_if_taken(error: sqlx::Error, state: &TaskState) -> StoreError {
         }
         (error, _) => error.into(),
     }
+}
+
+/// Trellis run ids match `^[0-9a-z]{1,32}$`. Tendril's are `r` and the row id.
+fn run_id(key: i64) -> RunId {
+    RunId(format!("r{key}"))
+}
+
+fn run_key(run: &RunId) -> i64 {
+    run.0
+        .strip_prefix('r')
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(-1)
+}
+
+async fn fetch_run(db: impl SqliteExecutor<'_>, key: i64) -> Result<RunRecord> {
+    sqlx::query_as(
+        "SELECT r.*, t.goal_id FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = ?",
+    )
+    .bind(key)
+    .fetch_optional(db)
+    .await?
+    .ok_or(StoreError::NoRun(run_id(key)))
+}
+
+async fn set_stage(conn: &mut SqliteConnection, run: &RunRecord, stage: RunStage) -> Result<()> {
+    sqlx::query("UPDATE runs SET stage = ? WHERE id = ?")
+        .bind(stage.as_str())
+        .bind(run_key(&run.id))
+        .execute(&mut *conn)
+        .await?;
+    #[derive(Serialize)]
+    struct Stage<'a> {
+        run: &'a RunId,
+        sprout: &'a AgentName,
+    }
+    let data = Stage {
+        run: &run.id,
+        sprout: &run.sprout,
+    };
+    record_event(conn, ItemRef::Task(run.task), stage_event(stage), &data).await
+}
+
+fn stage_event(stage: RunStage) -> &'static str {
+    match stage {
+        RunStage::Claimed => "RunClaimed",
+        RunStage::Spawned => "SproutSpawned",
+        RunStage::Settled => "RunSettled",
+        RunStage::Destroyed => "SproutDestroyed",
+    }
+}
+
+async fn record_event(
+    conn: &mut SqliteConnection,
+    item: ItemRef,
+    kind: &str,
+    data: &impl Serialize,
+) -> Result<()> {
+    record(conn, &Actor::Tendril, item, kind, data).await
 }
 
 async fn fetch_goal(db: impl SqliteExecutor<'_>, id: GoalId) -> Result<Goal> {
@@ -579,6 +813,28 @@ impl FromRow<'_, SqliteRow> for InboxItem {
             task: Task::from_row(row)?,
             goal_title: row.try_get("goal_title")?,
             changed_at: parse(row, "changed_at")?,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for RunRecord {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<RunRecord> {
+        Ok(RunRecord {
+            id: run_id(row.try_get("id")?),
+            task: TaskId(row.try_get("task_id")?),
+            goal: GoalId(row.try_get("goal_id")?),
+            gardener: parse(row, "gardener")?,
+            sprout: parse(row, "sprout")?,
+            stage: parse(row, "stage")?,
+        })
+    }
+}
+
+impl FromRow<'_, SqliteRow> for RunLine {
+    fn from_row(row: &SqliteRow) -> sqlx::Result<RunLine> {
+        Ok(RunLine {
+            line: row.try_get("line")?,
+            text: row.try_get("text")?,
         })
     }
 }

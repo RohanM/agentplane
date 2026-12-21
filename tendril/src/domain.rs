@@ -58,7 +58,9 @@ pub struct InvalidId(String);
 
 macro_rules! name_type {
     ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+        #[derive(
+            Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS,
+        )]
         #[serde(try_from = "String", into = "String")]
         #[ts(type = "string")]
         pub struct $name(String);
@@ -369,6 +371,67 @@ impl Caller {
     pub fn actor(&self) -> Actor {
         Actor::Agent(self.agent().clone())
     }
+}
+
+/// Where the dispatcher is with one sprout. Each stage is reached only after
+/// the step before it is done in Trellis, so a restart resumes from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+pub enum RunStage {
+    /// The task is `Running` with this run. The sprout may not exist yet.
+    Claimed,
+    /// The sprout exists, and the run is started or about to be.
+    Spawned,
+    /// The run ended and its outcome is on the task.
+    Settled,
+    /// The sprout is gone.
+    Destroyed,
+}
+
+impl RunStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunStage::Claimed => "Claimed",
+            RunStage::Spawned => "Spawned",
+            RunStage::Settled => "Settled",
+            RunStage::Destroyed => "Destroyed",
+        }
+    }
+}
+
+impl FromStr for RunStage {
+    type Err = InvalidStage;
+
+    fn from_str(s: &str) -> Result<Self, InvalidStage> {
+        match s {
+            "Claimed" => Ok(RunStage::Claimed),
+            "Spawned" => Ok(RunStage::Spawned),
+            "Settled" => Ok(RunStage::Settled),
+            "Destroyed" => Ok(RunStage::Destroyed),
+            _ => Err(InvalidStage(s.to_owned())),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid run stage {0:?}")]
+pub struct InvalidStage(String);
+
+/// One sprout's run of a task: `gardener` spawned `sprout`, which runs as
+/// `id` in Trellis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: RunId,
+    pub task: TaskId,
+    pub goal: GoalId,
+    pub gardener: AgentName,
+    pub sprout: AgentName,
+    pub stage: RunStage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct RunLine {
+    pub line: i64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

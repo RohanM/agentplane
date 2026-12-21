@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Stands in for trellis in tests/dispatch.rs, keeping state in $FAKE_DIR as
+# Trellis keeps it on the host: agents/<name> exist until destroyed, and a
+# run (ADR 0042) is started once, runs detached from the reader, logs to
+# runs/<id>/log, and can be reattached from any line.
+#
+# A run executes $FAKE_DIR/on-run with the task on stdin, RUN and RUN_DIR set.
+# Its stdout lines are pi's lines. Every call appends its arguments to argv.
+set -euo pipefail
+[[ "$1" == __runner ]] || printf '%s\n' "$*" >>"$FAKE_DIR/argv"
+if [[ "$1" == __runner ]]; then
+  dir=$2 code=0
+  RUN=$3 RUN_DIR=$dir bash "$FAKE_DIR/on-run" <"$dir/task" >>"$dir/log" || code=$?
+  cancelled=false; [[ -e "$dir/cancelled" ]] && cancelled=true
+  echo "{\"type\":\"trellis_exit\",\"code\":$code,\"cancelled\":$cancelled}" >>"$dir/log"
+  echo "$code" >"$dir/exit"
+  exit 0
+fi
+[[ "$1" == --as ]] || { echo "trellis: no --as" >&2; exit 1; }
+caller=$2; shift 2
+agents=$FAKE_DIR/agents
+mkdir -p "$agents" "$FAKE_DIR/runs"
+
+case "$1" in
+  status)
+    printf '{"schema":1,"agents":['
+    sep=
+    for f in "$agents"/*; do
+      [[ -e "$f" ]] || continue
+      printf '%s{"name":"%s","complete":%s}' "$sep" "$(basename "$f")" "$(cat "$f")"
+      sep=,
+    done
+    printf ']}\n' ;;
+  spawn)
+    name=$caller-$3
+    if [[ -e "$FAKE_DIR/refuse-spawn" || -e "$agents/$name" ]]; then
+      echo "trellis: refused: $caller may not spawn $name" >&2; exit 3
+    fi
+    echo true >"$agents/$name"
+    echo "$name" ;;
+  destroy)
+    # Destroying an agent stops its container, and every run in it.
+    for d in "$FAKE_DIR"/runs/*/; do
+      [[ -e "$d/agent" && "$(cat "$d/agent")" == "$2"* && ! -e "$d/exit" ]] || continue
+      kill -KILL -- "-$(cat "$d/pid")" 2>/dev/null || true
+    done
+    rm -f "$agents/$2" "$agents/$2"-* ;;
+  run)
+    agent=$2; shift 2
+    id= from=1 cancel=false
+    while (( $# )); do
+      case "$1" in
+        --id) id=$2; shift ;;
+        --from) from=$2; shift ;;
+        --cancel) cancel=true ;;
+      esac
+      shift
+    done
+    dir=$FAKE_DIR/runs/$id
+    if $cancel; then
+      [[ -e "$dir/log" ]] || { echo "trellis-run: no run $id" >&2; exit 1; }
+      [[ -e "$dir/exit" ]] && exit 0
+      touch "$dir/cancelled"
+      pid=$(cat "$dir/pid")
+      pgrep -g "$pid" | grep -vx "$pid" | xargs -r kill -TERM 2>/dev/null || true
+      exit 0
+    fi
+    if [[ ! -e "$dir/log" ]]; then
+      mkdir -p "$dir"
+      cat >"$dir/task"
+      echo "$id" >>"$FAKE_DIR/starts"
+      echo "$agent" >"$dir/agent"
+      echo "{\"type\":\"trellis_run\",\"run\":\"$id\",\"agent\":\"$agent\"}" >"$dir/log"
+      # Its own process group, as Trellis's runner has: killing the reader
+      # leaves it running.
+      setsid "$0" __runner "$dir" "$id" </dev/null >/dev/null 2>&1 &
+      echo $! >"$dir/pid"
+    fi
+    next=$from
+    while :; do
+      ended=false; [[ -e "$dir/exit" ]] && ended=true
+      total=$(wc -l <"$dir/log")
+      if (( total >= next )); then sed -n "${next},${total}p" "$dir/log"; next=$((total + 1)); fi
+      $ended && break
+      sleep 0.05
+    done
+    [[ "$(cat "$dir/exit")" == 0 ]] && exit 0
+    exit 5 ;;
+  *) echo "trellis: unexpected $1" >&2; exit 1 ;;
+esac

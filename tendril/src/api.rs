@@ -116,7 +116,9 @@ impl IntoResponse for ApiError {
                 StatusCode::BAD_REQUEST
             }
             ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
-            ApiError::NoRoute | ApiError::Store(S::NotFound(_)) => StatusCode::NOT_FOUND,
+            ApiError::NoRoute | ApiError::Store(S::NotFound(_) | S::NoRun(_)) => {
+                StatusCode::NOT_FOUND
+            }
             ApiError::Store(
                 S::Transition(_) | S::NotReady(_) | S::GoalClosed(_) | S::AgentBusy(_),
             ) => StatusCode::CONFLICT,
