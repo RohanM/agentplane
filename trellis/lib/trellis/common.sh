@@ -75,7 +75,12 @@ ZC_UID=10001            # the images' agent user (zc, pi); agents never run as t
 HELPER_IMAGE=""         # image for the one-shot chown/wipe containers; spawn/destroy set the agent's own
 
 # render COMMAND ARGS...: profile parsing and config rendering (bin/render.py validates every value).
-render() { python3 -I "$TR_OPT/bin/render.py" "$@"; }
+# Loaded as a module, not run as a script, so Python uses the bytecode install.sh compiles instead of compiling
+# the whole file on every call. Loaded by path: sys.path stays as -I leaves it.
+render() {
+  python3 -I -c 'import importlib.util as u, sys; s = u.spec_from_file_location("render", sys.argv.pop(1))
+m = u.module_from_spec(s); s.loader.exec_module(m); m.main()' "$TR_OPT/bin/render.py" "$@"
+}
 
 # ensure_image TAG DIR BUILD_ARG=VALUE...: build images/DIR once per tag (versions are in the tag).
 ensure_image() {

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """trellis renderer: profile YAML -> agent config (ZeroClaw or pi) and gateway key lists.
 
-Called by trellis as `python3 -I /opt/trellis/bin/render.py <command> ...`. It writes to stdout and
-never touches Docker. Every value it substitutes is checked against a strict pattern first, so the
-templates need no quoting or escaping.
+Called by trellis as `render <command> ...` (lib/trellis/common.sh), which loads this file as a module and
+calls main(); `python3 -I render.py <command> ...` is the same. It writes to stdout and never touches Docker.
+Every value it substitutes is checked against a strict pattern first, so the templates need no quoting or
+escaping.
 
   profile        <profile.yaml>                        shell assignments for trellis (NETWORK=... etc.)
   agent-config   <template> <profile.yaml> <name> <token-file> <telegram-id>   (kind: zeroclaw)
@@ -28,6 +29,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
+
+# libyaml's parser when PyYAML has it (Ubuntu's python3-yaml does): the same safe constructor and resolver,
+# about ten times faster than the pure-Python parser.
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 # An agent name, or a prefix of names ending in * (grants.control, ADR 0032).
@@ -273,7 +278,7 @@ def escalations(a, b):
 def load_profile(path, _spawned_by=()):
     path = Path(path)
     try:
-        p = yaml.safe_load(path.read_text())
+        p = yaml.load(path.read_text(), Loader=YAML_LOADER)
     except (OSError, yaml.YAMLError) as e:
         raise RenderError(f"{path}: {e}")
     if not isinstance(p, dict):
@@ -1002,7 +1007,8 @@ COMMANDS = {"profile": (cmd_profile, 1), "agent-config": (cmd_agent_config, 5),
             "github-request": (cmd_github_request, 1), "github-creds": (cmd_github_creds, 0),
             "github-grants": (cmd_github_grants, 2)}
 
-if __name__ == "__main__":
+
+def main():
     try:
         if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or len(sys.argv) - 2 != COMMANDS[sys.argv[1]][1]:
             raise RenderError(f"usage: render.py {{{'|'.join(COMMANDS)}}} ARGS (see the docstring)")
@@ -1011,3 +1017,7 @@ if __name__ == "__main__":
     except RenderError as e:
         print(f"render: {e}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
