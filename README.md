@@ -59,7 +59,7 @@ below).
 |---|---|
 | `versions.env` | Every pinned version and checksum. Updates are deliberate PRs. |
 | `install.sh` / `uninstall.sh` | Idempotent host setup (gVisor, the `trellis` and `trellis-broker` users, networks, firewall, units, sudoers). |
-| `bin/trellis` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume`, `notify`, `github-token`. |
+| `bin/trellis` | The only interface to the stack: `status`, `ps`, `up`, `down`, `reload`, `logs`, `diag`, `spawn`, `recreate`, `destroy`, `principal`, `attach`, `run`, `push`, `pull`, `bundle-in`, `bundle-out`, `kill-all`, `resume`, `notify`, `github-token`. |
 | `lib/trellis/` | trellis's code by area (common, gateway, resolver, agents, lifecycle, workspace, bundle, killswitch, commands, notify, policy, github), sourced from the installed copy. `shellcheck -x bin/trellis` checks it all. |
 | `bin/agent-fetch` | Run by you, in your clone: fetch an agent's branches (`trellis bundle-out`), checked, into `refs/agents/<agent>/*` (ADR 0020). |
 | `bin/claude-token` | Run by you: mint the operator's Claude Code token (`claude setup-token`) and store it for the gateway (ADR 0017, 0034). |

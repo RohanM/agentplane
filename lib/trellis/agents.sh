@@ -25,6 +25,7 @@
 # containers that exist (an agent directory whose profile file is gone, e.g. a spawn that failed early).
 agent_kind() {
   local kind="" prof=""
+  [[ ! -e "$AGENTS_DIR/$1/principal" ]] || { echo principal; return; }   # ADR 0040
   [[ -r "$AGENTS_DIR/$1/kind" ]] && kind=$(<"$AGENTS_DIR/$1/kind")
   case "$kind" in zeroclaw|pi) echo "$kind"; return ;; esac
   [[ -r "$AGENTS_DIR/$1/profile" ]] && prof=$(<"$AGENTS_DIR/$1/profile")

@@ -79,8 +79,12 @@ status_json() {
       kind=$(agent_kind "$name"); c=$(agent_container "$name" "$kind")
       prof=$(cat "$AGENTS_DIR/$name/profile" 2>/dev/null || echo -)
       complete=false; [[ -e "$AGENTS_DIR/$name/token" ]] && complete=true
-      unit=$(systemctl is-active "trellis-$(agent_unit "$name" "$kind").service" 2>/dev/null || true)
-      running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null) || running=absent
+      if [[ "$kind" == principal ]]; then   # ADR 0040: no container and no unit, ever
+        complete=true c="" unit=none running=absent
+      else
+        unit=$(systemctl is-active "trellis-$(agent_unit "$name" "$kind").service" 2>/dev/null || true)
+        running=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null) || running=absent
+      fi
       printf 'agent\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$prof" "$complete" "$unit" "$c" "$running" \
         "$(owner_of "$name")"
     done < <(kill_agent_names | LC_ALL=C sort -u)

@@ -62,6 +62,8 @@ usage: trellis [--as <agent>] <command> [args]
   recreate <agent>             rebuild the agent's container from its current profile and image
                                (e.g. a rebuilt image); keeps workspace, state and gateway token
   destroy <name> [--keep-workspace]   also destroys every agent it owns, children first (ADR 0032)
+  principal add <name> <profile>   an identity for --as with the profile's grants, and no container, token
+                               or gateway key (ADR 0040); destroy removes it
   attach <agent>               pi agents: join the agent's tmux session (pi's terminal UI); Ctrl-b d detaches
   run <agent> [--json] [--in <repo>] < task   pi agents: one-shot task from stdin, output to stdout;
                                --in starts pi in /workspace/<repo> (loads its CLAUDE.md)
@@ -107,6 +109,7 @@ case "$cmd" in
   recreate) cmd_recreate "$@" ;;
   diag)     cmd_diag "$@" ;;
   destroy)  cmd_destroy "$@" ;;
+  principal) cmd_principal "$@" ;;
   attach)   cmd_attach "$@" ;;
   run)      cmd_run "$@" ;;
   push)     cmd_push "$@" ;;
