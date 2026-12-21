@@ -1,0 +1,4 @@
+# Pinned, as Trellis pins every version (trellis/CLAUDE.md): CI and agents' images build with this one.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

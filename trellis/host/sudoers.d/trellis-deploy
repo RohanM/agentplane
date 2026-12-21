@@ -1,0 +1,6 @@
+# Installed by trellis install.sh only when /etc/trellis/deploy.env exists (ADR 0044). @OPERATOR@ is replaced with
+# the installing user. The operator may run trellis-deploy as root, and with these arguments only: it installs
+# trellis from the GitHub repo's main, and only commits an approver merged there, after the required check passed.
+# An anchored regex for add-repo, as in host/sudoers.d/trellis (sudo >= 1.9.10).
+@OPERATOR@ ALL=(root) NOPASSWD: /usr/local/sbin/trellis-deploy "", /usr/local/sbin/trellis-deploy --check, \
+                                /usr/local/sbin/trellis-deploy ^add-repo [a-z][a-z0-9-]{0,30}$

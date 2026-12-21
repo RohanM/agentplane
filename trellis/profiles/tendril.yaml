@@ -1,0 +1,23 @@
+# Profile: Tendril's principal (ADR 0040), made with `trellis principal add td tendril`. A principal has no
+# container, key or unit, so only its grants matter: Tendril may start gardeners, up to spawn_max at once, and
+# acting as a gardener, that gardener's sprouts. The rest is here because a profile needs it, and because a
+# principal must dominate every profile it spawns (ADR 0032): each value is at least gardener's, and
+# grants.spawn holds gardener's own spawn list too.
+kind: pi
+network: web
+memory: 2g
+pids: 1024
+models:
+  model: deepseek-v4.1-flash
+claude_code:
+  enabled: true
+  model: claude-opus-5-5
+budget:
+  usd_per_day: 300
+  tokens_per_day: 500000000
+mcp_tools: []
+grants:
+  spawn: [gardener, pi-dev, pi-claude, sprout]
+  spawn_max: 100           # the highest trellis takes: MAX_AGENTS (site.env), which counts sprouts too, is the cap
+  tendril: true
+  git: {trellis: push}     # dominates gardener's, as above

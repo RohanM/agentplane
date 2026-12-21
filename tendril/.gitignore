@@ -1,0 +1,12 @@
+/target
+/web/node_modules
+/web/dist
+*.db
+*.db-shm
+*.db-wal
+/web/test-results
+/web/playwright-report
+/web/blob-report
+
+# Local working log of unattended runs
+/decisions.tsv

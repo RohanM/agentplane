@@ -1,0 +1,23 @@
+# Profile: a Tendril gardener (ADR 0043), spawned by Tendril's principal: a pi agent on Claude Opus that holds a
+# long-running goal, stays up between runs, and splits the goal into tasks run by sprouts it spawns (pi-dev,
+# pi-claude). Its sprouts are named <agent>-<suffix>, owned by it, and destroyed with it. It must dominate every
+# profile in grants.spawn (render.py checks it), so its limits and budget are at least pi-claude's.
+# A first cut (operator, 2026-12-21): one model; choosing the model at spawn comes later.
+kind: pi
+network: web               # tr-web: egress allowed; LAN/host/metadata firewalled; DNS logged
+memory: 2g
+pids: 1024
+models:                    # OpenCode Go, still configured: the gateway key allows it, and /model can switch to it
+  model: deepseek-v4.1-flash
+claude_code:
+  enabled: true
+  model: claude-opus-5-5   # pi starts on claude-bridge/<model>
+budget:                    # ADR 0015; must be at least pi-claude's, which it spawns
+  usd_per_day: 300
+  tokens_per_day: 500000000
+mcp_tools: []
+grants:                    # ADR 0032: what it may do through trellis --as (the broker)
+  spawn: [pi-dev, pi-claude, sprout]
+  spawn_max: 5             # live sprouts at once; Tendril may hold a gardener to fewer
+  tendril: true            # Tendril's MCP tools through the gateway (ADR 0039)
+  git: {trellis: push}     # not used by the gardener itself: it must dominate the sprouts it spawns
