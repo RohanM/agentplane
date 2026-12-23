@@ -192,6 +192,10 @@ install_files() {
     --from0 --exclude-from="$untracked" \
     "$REPO_DIR/" "$TR_OPT/"
   rm -f "$untracked"
+  # render.py's bytecode, which the trellis user can't write: without it, Python compiles render.py on every
+  # render call (common.sh). The rsync above removes the old one. A stale or missing one only costs time.
+  # TODO: not yet run on the host; verify with `ls /opt/trellis/bin/__pycache__` after an install.
+  run python3 -I -m py_compile "$TR_OPT/bin/render.py"
   run chmod 0755 "$TR_OPT/bin/trellis"
   if [[ -L /usr/local/sbin/trellis ]]; then ok "trellis symlink"; else
     run ln -sf "$TR_OPT/bin/trellis" /usr/local/sbin/trellis
