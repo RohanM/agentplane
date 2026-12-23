@@ -20,4 +20,4 @@ grants:                    # ADR 0032: what it may do through trellis --as (the 
   spawn: [pi-dev, pi-claude, sprout]
   spawn_max: 5             # live sprouts at once; Tendril may hold a gardener to fewer
   tendril: true            # Tendril's MCP tools through the gateway (ADR 0039)
-  git: {trellis: push}     # not used by the gardener itself: it must dominate the sprouts it spawns
+  git: {pergola: push}     # not used by the gardener itself: it must dominate the sprouts it spawns

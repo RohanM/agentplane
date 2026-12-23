@@ -1,4 +1,6 @@
-# Trellis and Tendril
+# Pergola
+
+Trellis and Tendril, side by side.
 
 Two projects that run one person's software agents on one Linux host.
 

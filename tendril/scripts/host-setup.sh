@@ -55,6 +55,7 @@ preflight() {
   [[ "$REPO" =~ ^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$ ]] \
     || die "--repo <owner>/<repo> is required: the GitHub repo that holds trellis/ and tendril/"
   OWNER=${REPO%%/*}
+  NAME=${REPO#*/}   # the repo's short name in grants, GITHUB_REPOS and Tendril's --repo
   [[ "$LOGIN" =~ ^[^[:space:]]+$ ]] || die "--allow-login <login> is required: the Tailscale login Tendril lets in"
   local t
   for t in git sqlite3 systemctl visudo python3 runuser ss; do command -v "$t" >/dev/null || die "$t is missing"; done
@@ -71,18 +72,27 @@ preflight() {
   ok "operator $OPERATOR, repo $REPO, Tendril's MCP address $MCP_HOST:3101"
 }
 
-# Trellis's site config names Tendril's user and principal (Trellis ADR 0040), and opts in to trellis-deploy
-# (Trellis ADR 0044). From now on /etc/trellis/site.env is the site config: trellis-deploy installs with it.
+# Trellis's site config names Tendril's user and principal (Trellis ADR 0040), maps this repo in GITHUB_REPOS under
+# its own name, and opts in to trellis-deploy (Trellis ADR 0044). From now on /etc/trellis/site.env is the site
+# config: trellis-deploy installs with it.
 trellis_site() {
   log "Trellis site config"
-  local site tmp
+  local site tmp repos entry
   site=$(cat "$TR_ETC/site.env")
+  # GITHUB_REPOS keeps every other repo. It drops this repo under another name, and its name before the rename,
+  # trellis=<owner>/trellis (Trellis ADR 0045).
+  repos="$NAME=$REPO"
+  for entry in $(setting GITHUB_REPOS "$TR_ETC/site.env"); do
+    [[ "${entry#*=}" == "$REPO" || "$entry" == "trellis=$OWNER/trellis" || "${entry%%=*}" == "$NAME" ]] \
+      || repos="$repos $entry"
+  done
   tmp=$(mktemp)
-  printf '%s\n' "$site" | grep -v -E '^(TENDRIL_USER|TENDRIL_PRINCIPAL)=' >"$tmp" || true
-  printf 'TENDRIL_USER=%s\nTENDRIL_PRINCIPAL=%s\n' "$USER_NAME" "$PRINCIPAL" >>"$tmp"
+  printf '%s\n' "$site" | grep -v -E '^(TENDRIL_USER|TENDRIL_PRINCIPAL|GITHUB_REPOS)=' >"$tmp" || true
+  printf 'TENDRIL_USER=%s\nTENDRIL_PRINCIPAL=%s\nGITHUB_REPOS="%s"\n' "$USER_NAME" "$PRINCIPAL" "$repos" >>"$tmp"
   if [[ "$(setting TENDRIL_USER "$TR_ETC/site.env")" == "$USER_NAME" \
-     && "$(setting TENDRIL_PRINCIPAL "$TR_ETC/site.env")" == "$PRINCIPAL" ]]; then
-    ok "$TR_ETC/site.env names $USER_NAME and $PRINCIPAL"
+     && "$(setting TENDRIL_PRINCIPAL "$TR_ETC/site.env")" == "$PRINCIPAL" \
+     && "$(setting GITHUB_REPOS "$TR_ETC/site.env")" == "$repos" ]]; then
+    ok "$TR_ETC/site.env names $USER_NAME and $PRINCIPAL, and maps $NAME"
   else
     run install -m 0640 -o root -g trellis "$tmp" "$TR_ETC/site.env"
   fi
@@ -137,8 +147,8 @@ tendril_files() {
   if [[ -f $ETC/tendril.env ]]; then
     ok "$ETC/tendril.env kept (repos added by tendril-ctl add-repo)"
   else
-    printf 'ALLOW_LOGIN=%s\nMCP_LISTEN=%s:3101\nPRINCIPAL=%s\nSPROUT_PROFILE=sprout\nMAX_SPROUTS=1\nTENDRIL_REPOS="--repo trellis=https://github.com/%s"\n' \
-      "$LOGIN" "$MCP_HOST" "$PRINCIPAL" "$REPO" | put "$ETC/tendril.env" 0644 root
+    printf 'ALLOW_LOGIN=%s\nMCP_LISTEN=%s:3101\nPRINCIPAL=%s\nSPROUT_PROFILE=sprout\nMAX_SPROUTS=1\nTENDRIL_REPOS="--repo %s=https://github.com/%s"\n' \
+      "$LOGIN" "$MCP_HOST" "$PRINCIPAL" "$NAME" "$REPO" | put "$ETC/tendril.env" 0644 root
   fi
   put /usr/local/sbin/tendril-ctl 0755 root <"$REPO_DIR/host/tendril-ctl"
   put /etc/systemd/system/tendril.service 0644 root <"$REPO_DIR/host/tendril.service"

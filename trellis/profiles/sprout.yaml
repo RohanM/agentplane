@@ -23,5 +23,5 @@ skills:                    # ADR 0033: from images/pi/skills/; grill-me runs onl
   - grill-me
   - deslop                 # pstack's poteto-mode runs it before each commit (images/pi/pstack-pi.md)
 grants:                    # ADR 0032
-  git: {trellis: push}
+  git: {pergola: push}
   tendril: true

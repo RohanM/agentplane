@@ -16,8 +16,10 @@ Tendril, a second repo also needed its own GitHub App install, `GITHUB_REPOS` en
 - `trellis-deploy` (ADR 0044) runs `trellis/install.sh` from its clone. A commit on `main` that changes only files
   under `tendril/` needs no approver: nothing in it runs as root. Any other commit still does, `.github/` included.
 - The one required check, `tests`, runs `trellis/tests/run.sh` and then `tendril/scripts/check.sh`.
-- The repo keeps its GitHub App install, grants and ruleset: the `sprout` profile's `git: {trellis: push}` covers
-  Tendril too. `trellis` stays the repo's short name in grants until the operator renames the repo.
+- The repo keeps its GitHub App install, grants and ruleset: the `sprout` profile's push grant covers Tendril too.
+- Renamed by the operator to `pergola` the same day. Its short name in grants, `GITHUB_REPOS` and Tendril's `--repo`
+  is `pergola` too, so an agent's checkout is `/workspace/pergola`. Tendril's host setup maps it, and drops the
+  old `trellis=<owner>/trellis`.
 
 ## Consequences
 - An agent with push works on both, in one checkout; a root `CLAUDE.md` points it to each project's notes.
